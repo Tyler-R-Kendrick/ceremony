@@ -160,8 +160,14 @@ export default {
     guard("src/server/recipes/github.ts", "setup_url:"),
     guard(
       "src/server/recipes/github.ts",
-      'current.value.phase !== "uncertain"',
-      3,
+      "!this.restartable(context, current.value)",
+      2,
+      -2,
+    ),
+    guard(
+      "src/server/recipes/github.ts",
+      '["uncertain", "converting"].includes(value.phase) &&',
+      2,
     ),
   ].flat(),
   tap: {

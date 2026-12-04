@@ -400,6 +400,65 @@ test("expired unissued registration renews safely; issued registration enters re
   assert.equal((await f.github.prepare(f.context)).state, "complete");
 });
 
+test("registration restart rejects a missing or differently scoped handoff", async (t) => {
+  const f = await fixture(t);
+  const restart = () =>
+    f.store.transaction((tx) => f.github.restartRegistration(f.context, tx));
+  await assert.rejects(restart(), /GitHub registration restart unavailable/);
+
+  await f.github.prepare(f.context);
+  await f.store.transaction(async (tx) => {
+    const local = await tx.get<{ sharedSetup: string }>({
+      tenant: "tenant",
+      kind: "handoff",
+      id: `github:${f.context.runId}`,
+    });
+    const key = {
+      tenant: "tenant",
+      kind: "handoff" as const,
+      id: local!.value.sharedSetup,
+    };
+    const state = await tx.get<Record<string, unknown>>(key);
+    await tx.put(
+      key,
+      { ...state!.value, phase: "uncertain", scope: "another-scope" },
+      state!.revision,
+    );
+  });
+  await assert.rejects(restart(), /GitHub registration restart unavailable/);
+});
+
+test("registration restart permits an abandoned conversion but preserves an app for the selected account", async (t) => {
+  const f = await fixture(t);
+  await f.github.prepare(f.context);
+  const setSetup = (change: Record<string, unknown>) =>
+    f.store.transaction(async (tx) => {
+      const local = await tx.get<{ sharedSetup: string }>({
+        tenant: "tenant",
+        kind: "handoff",
+        id: `github:${f.context.runId}`,
+      });
+      const key = {
+        tenant: "tenant",
+        kind: "handoff" as const,
+        id: local!.value.sharedSetup,
+      };
+      const state = await tx.get<Record<string, unknown>>(key);
+      await tx.put(key, { ...state!.value, ...change }, state!.revision);
+    });
+  await setSetup({ phase: "converting" });
+  assert.equal(await f.github.registrationRestartAvailable(f.context), true);
+  await f.store.transaction((tx) =>
+    f.github.restartRegistration(f.context, tx),
+  );
+  await setSetup({ phase: "uncertain", app: f.app });
+  assert.equal(await f.github.registrationRestartAvailable(f.context), false);
+  await assert.rejects(
+    f.store.transaction((tx) => f.github.restartRegistration(f.context, tx)),
+    /GitHub registration restart unavailable/,
+  );
+});
+
 test("installation callback and protected artifact commit atomically across storage failure", async (t) => {
   const f = await fixture(t, true);
   let fail = true;
