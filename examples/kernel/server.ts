@@ -300,6 +300,13 @@ const page = `<!doctype html>
       * { box-sizing: border-box; margin: 0; }
       body { font-family: ui-monospace, "DejaVu Sans Mono", monospace; background: #f6f5f1; color: #1b1b18; }
       #stage { position: relative; width: 100%; background: #fff; --scale: 1; font-size: calc(16px * var(--scale)); line-height: 1.5; overflow: hidden; }
+      /*
+       * The layout is proved for characters from 0.6 to 0.62 of the font size,
+       * and "monospace" is any font the system likes: Consolas takes 0.55. The
+       * spacing makes a character take 0.61 in every fixed-width font. Each
+       * element has its own, because an inherited spacing is a fixed length.
+       */
+      #stage * { letter-spacing: calc(0.61em - 1ch); }
       #stage h1 { font-size: calc(20px * var(--scale)); line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
       #stage p { overflow-wrap: anywhere; }
       /* A shown value fills each line, as the layout counts it. */
