@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import fc from "fast-check";
+import { parse } from "yaml";
+import { Instrumenter } from "../node_modules/@stryker-mutator/instrumenter/dist/src/index.js";
+import { shardRange, withShard } from "../scripts/mutation-shard.js";
+import { fastFirst, KillOrder } from "../scripts/stryker-fast-first.mjs";
+
+const read = (path: string) =>
+  readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const profile = JSON.parse(read("stryker.config.json"));
+const { mutation } = parse(read(".github/workflows/verify.yml")).jobs;
+const targets: Array<{ target: string; file: string; shard?: string }> =
+  mutation.strategy.matrix.include;
+
+test("no mutation job may take longer than twenty minutes", () => {
+  // The limit is the requirement, not an estimate: a job that outgrows it
+  // fails, and the answer is another shard, not a bigger number.
+  assert.equal(mutation["timeout-minutes"], 20);
+  assert.ok(profile.dryRunTimeoutMinutes < 20);
+});
+
+test("every sharded target runs all of its shards", () => {
+  const files = new Map<string, string[]>();
+  for (const { file, shard } of targets)
+    files.set(file, [...(files.get(file) ?? []), shard ?? "1/1"]);
+  for (const [file, shards] of files) {
+    const count = shards.length;
+    assert.deepEqual(
+      shards.sort(),
+      Array.from({ length: count }, (_, at) => `${at + 1}/${count}`).sort(),
+      `${file} must run each of its ${count} shards once`,
+    );
+  }
+  assert.equal(
+    new Set(targets.map(({ target }) => target)).size,
+    targets.length,
+  );
+});
+
+const silent = new Proxy(
+  {},
+  { get: () => () => false },
+) as ConstructorParameters<typeof Instrumenter>[0];
+
+async function mutantsOf(file: string, range?: string) {
+  const [, from, to] = /:(\d+)-(\d+)$/.exec(range ?? "") ?? [];
+  // The same conversion Stryker's project reader makes of `file:from-to`.
+  const mutate = range
+    ? [
+        {
+          start: { line: Number(from) - 1, column: 0 },
+          end: { line: Number(to) - 1, column: Number.MAX_SAFE_INTEGER },
+        },
+      ]
+    : true;
+  const { mutants } = await new Instrumenter(silent).instrument(
+    [{ name: file, mutate, content: read(file) }],
+    { plugins: null, excludedMutations: [], ignorers: [] },
+  );
+  return mutants.map(({ location, mutatorName, replacement }) =>
+    JSON.stringify({ location, mutatorName, replacement }),
+  );
+}
+
+test("the shards of a file hold every mutant of it, each once", async () => {
+  // Stryker drops a mutant that crosses a range's edge without a word, so a
+  // bad cut would raise no error and lower no score. It would only stop
+  // testing something.
+  let sharded = 0;
+  for (const file of new Set(targets.map((target) => target.file))) {
+    const whole = (await mutantsOf(file)).sort();
+    assert.ok(whole.length > 0);
+    const configured = targets.filter((target) => target.file === file).length;
+    for (const count of new Set([configured, 2, 3])) {
+      const parts: string[] = [];
+      try {
+        for (let index = 1; index <= count; index++)
+          parts.push(
+            ...(await mutantsOf(
+              file,
+              shardRange(file, index, count, read(file)),
+            )),
+          );
+      } catch (error) {
+        // A file of a few statements has no third shard. One CI asks for must.
+        assert.notEqual(count, configured, String(error));
+        assert.match(String(error), /cannot be cut into/);
+        continue;
+      }
+      assert.deepEqual(parts.sort(), whole, `${file} in ${count}`);
+      if (count > 1) sharded++;
+    }
+  }
+  assert.ok(sharded >= 10, `only ${sharded} ways of sharding were compared`);
+});
+
+test("shards cover every line once and never cut a statement", () => {
+  const statement = fc.constantFrom(
+    "const a = 1;",
+    "const b = {\n  c: 1,\n  d: 2,\n};",
+    "function e() {\n  return 1;\n}",
+    "const f = 1; const g = {\n  h: 1,\n};",
+    "// a comment\n",
+  );
+  fc.assert(
+    fc.property(
+      fc.array(statement, { minLength: 1, maxLength: 20 }),
+      fc.integer({ min: 1, max: 5 }),
+      (statements, count) => {
+        const text = statements.join("\n");
+        const ranges: number[][] = [];
+        try {
+          for (let index = 1; index <= count; index++)
+            ranges.push(
+              shardRange("x.ts", index, count, text)
+                .slice("x.ts:".length)
+                .split("-")
+                .map(Number),
+            );
+        } catch (error) {
+          assert.match(String(error), /cannot be cut into/);
+          return;
+        }
+        assert.equal(ranges[0]?.[0], 1);
+        assert.equal(ranges.at(-1)?.[1], text.split("\n").length);
+        const lines = text.split("\n");
+        ranges.forEach(([from, to], at) => {
+          if (at) assert.equal(from, ranges[at - 1]![1]! + 1);
+          // Balanced braces on both sides mean no statement was cut.
+          const part = lines.slice(from! - 1, to).join("\n");
+          assert.equal(part.split("{").length, part.split("}").length);
+        });
+      },
+    ),
+  );
+});
+
+test("--shard becomes a range, and a malformed one is refused", () => {
+  assert.deepEqual(withShard(["--mutate", "a.ts"]), ["--mutate", "a.ts"]);
+  const file = "src/core/schema.ts";
+  assert.deepEqual(withShard(["--mutate", file, "--shard", "2/3"]), [
+    "--mutate",
+    shardRange(file, 2, 3),
+  ]);
+  for (const bad of ["0/3", "4/3", "x", ""])
+    assert.throws(() => withShard(["--mutate", file, "--shard", bad]));
+  assert.throws(() => withShard(["--shard", "1/2"]));
+});
+
+test("the order is always the same files, whatever has been seen", () => {
+  const file = fc.constantFrom("a", "b", "c", "d", "e");
+  fc.assert(
+    fc.property(
+      fc.array(fc.tuple(file, fc.nat(100_000), fc.boolean())),
+      fc.uniqueArray(file),
+      (seen, files) => {
+        const order = new KillOrder();
+        for (const [name, ms, killed] of seen) {
+          order.timed(name, ms);
+          order.tried(name, killed);
+        }
+        assert.deepEqual(order.order(files).sort(), [...files].sort());
+      },
+    ),
+  );
+});
+
+function fakeRunner(killers: Record<string, string>) {
+  const ran: string[] = [];
+  return {
+    ran,
+    testFiles: ["slow", "quick", "other"],
+    async runFile(
+      file: string,
+      options: { activeMutant?: string; dryRun?: boolean },
+    ) {
+      ran.push(file);
+      if (file === "slow") await new Promise((done) => setTimeout(done, 30));
+      const failed = killers[options.activeMutant ?? ""] === file;
+      return { testResult: failed ? { failureMessage: "killed" } : {} };
+    },
+    async mutantRun(options: {
+      activeMutant: string;
+      testFilter?: string[] | undefined;
+    }) {
+      for (const file of options.testFilter ?? this.testFiles)
+        if (
+          (await this.runFile(file, options)).testResult.failureMessage !==
+          undefined
+        )
+          return "killed";
+      return "survived";
+    },
+  };
+}
+
+test("a quick file that kills runs before a slow one, and a survivor runs them all", async () => {
+  const fake = fakeRunner({ one: "quick", two: "quick", three: "slow" });
+  const runner = fastFirst(fake);
+  for (const file of fake.testFiles)
+    await runner.runFile(file, { dryRun: true });
+  const run = async (activeMutant: string, testFilter?: string[]) => {
+    fake.ran.length = 0;
+    const verdict = await runner.mutantRun({ activeMutant, testFilter });
+    return { verdict, ran: [...fake.ran] };
+  };
+  await run("one");
+  assert.deepEqual(await run("two"), { verdict: "killed", ran: ["quick"] });
+  const slow = await run("three");
+  assert.equal(slow.verdict, "killed");
+  assert.equal(slow.ran.at(-1), "slow");
+  const survivor = await run("none");
+  assert.equal(survivor.verdict, "survived");
+  assert.deepEqual(survivor.ran.sort(), ["other", "quick", "slow"]);
+  assert.deepEqual((await run("none", ["other"])).ran, ["other"]);
+});
