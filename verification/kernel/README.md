@@ -95,6 +95,9 @@ missing values for whole ceremonies.
 `advance` through the same cases: a caller told to wait, a claim under a race,
 a stage kept for the caller that claimed it, changes already made when a
 second caller claims them, a failed probe for a missing value and a value
-dropped before its step begins. `tests/kernel/world.ts` drops values at random
+dropped before its step begins. `tests/kernel/model-readers.test.ts` covers
+`NeverBlank` for the other cases: a step is not called and a page is not opened
+while a value is missing, and a page shows the values that were found though the
+vault drops one before it opens. `tests/kernel/world.ts` drops values at random
 in every scripted run. When `run.ts` changes in one of the places in the
 tables, change the model first to match, then run `check.sh`.
