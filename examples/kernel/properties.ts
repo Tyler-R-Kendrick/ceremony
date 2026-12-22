@@ -24,12 +24,14 @@ const page = extract((state) => {
   const step = state.document.querySelector("ceremony-step");
   const html = state.document.documentElement.outerHTML;
   const copy = state.document.querySelector('[data-box="body"]');
-  const range = state.document.createRange();
-  if (copy?.firstChild) {
-    range.setStart(copy.firstChild, 0);
-    range.setEnd(copy.firstChild, 1);
-  }
-  const character = range.getBoundingClientRect().width;
+  /** What the first character of an element's text takes, in pixels. */
+  const characterOf = (element: Element | null): number => {
+    if (!element?.firstChild) return 0;
+    const range = state.document.createRange();
+    range.setStart(element.firstChild, 0);
+    range.setEnd(element.firstChild, 1);
+    return range.getBoundingClientRect().width;
+  };
   return {
     phase: body.dataset.phase ?? "",
     operator: body.dataset.operator ?? "",
@@ -42,7 +44,20 @@ const page = extract((state) => {
       html.includes(marker),
     ),
     /** Characters of the body's own font that fit on one of its lines. */
-    perLine: copy === null ? 0 : copy.getBoundingClientRect().width / character,
+    perLine:
+      copy === null
+        ? 0
+        : copy.getBoundingClientRect().width / characterOf(copy),
+    /** What a character takes in each piece of copy, as a share of its font size. */
+    advances: Array.from(
+      state.document.querySelectorAll(
+        "#stage h1, #stage [data-box=body], #stage button",
+      ),
+    ).map(
+      (element) =>
+        characterOf(element) /
+        Number.parseFloat(state.window.getComputedStyle(element).fontSize),
+    ),
     /** Where each control of the step is, in the order Tab reaches them. */
     stops: Array.from(
       state.document.querySelectorAll("#stage button, #stage input"),
@@ -114,7 +129,16 @@ export const shownValuesAreNeverCutOff = always(() =>
   ),
 );
 
-/** The layout counts a line in the narrowest font the page asks for. */
+/**
+ * The page spaces its letters so a character takes 0.61 of the font size,
+ * whatever the font: between the 0.6 and 0.62 the layout was proved for. The
+ * margin is tight enough that a font of 0.602 with no spacing fails.
+ */
+export const charactersAreAsWideAsProved = always(() =>
+  page.current.advances.every((advance) => Math.abs(advance - 0.61) < 0.005),
+);
+
+/** A line of the body holds no more characters than its rule allows. */
 export const bodyLinesAreShortEnoughToFollow = always(
   () => page.current.perLine < 76,
 );
