@@ -145,7 +145,7 @@ Scope, stated plainly:
   is too large to explore under unbounded faults and is checked against every
   combination of up to three. MCP authorization has close to two million states
   under unbounded faults, so the tests check up to four. The result reports the
-  bound (`faultDepth`). The other twenty flows are explored without one.
+  bound (`faultDepth`). The other twenty-six flows are explored without one.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
@@ -406,7 +406,12 @@ the steps that must not be repeated.
 A person's step that waits on something at the provider declares how long it
 stays open. A form that nothing waits for stays open until it is answered. The
 ending the clock records says only that nobody answered, so the same code or
-link is shown again until the provider says it is gone.
+link is shown again. Each unanswered deadline spends one of the step's attempts,
+three unless it declares another number; when they are spent the step leaves the
+plan, and a run with no other way fails.
+
+GitHub user access has no ending for `unverified_user_email`, which GitHub
+answers when the person has not verified their primary email address.
 
 ## The existing code
 
