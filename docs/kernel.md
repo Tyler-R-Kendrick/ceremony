@@ -141,10 +141,11 @@ Scope, stated plainly:
 - **Bounds.** By default the environment removes at most one fact per run
   (`invalidations`), and each operator's attempts are capped at two while
   checking. The properties depend on a budget running out, not on its size.
-- **Large ceremonies.** GitHub user access is too large to explore under
-  unbounded faults. It is checked against every combination of up to three
-  faults, and the result reports that bound (`faultDepth`). The other twelve
-  flows are explored without one.
+- **Large ceremonies.** Two flows are checked under a bound. GitHub user access
+  is too large to explore under unbounded faults and is checked against every
+  combination of up to three. MCP authorization has close to two million states
+  under unbounded faults, so the tests check up to four. The result reports the
+  bound (`faultDepth`). The other twenty flows are explored without one.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
@@ -301,7 +302,7 @@ Two things go past the original:
 `sheet.ts` lays out a ceremony interface and states its rules: gutters, target
 sizes of 44 px, clearance between neighbours, labels that fit their buttons.
 They are proved for every width from 320 to 1280 and every text scale from 1
-to 2, for all 17 interfaces the flows derive, in under two seconds each.
+to 2, for all 25 interfaces the flows derive, in under two seconds each.
 Without label wrapping the prover returns the phone and text size that cut a
 label off.
 
@@ -355,11 +356,13 @@ npm run test:bombadil    # needs Chromium; not part of npm test
 ## Flows declared
 
 GitHub App access and GitHub user access (`flows/github-app.ts`, three parts
-that compose by shared fact names), and eleven families in `flows/catalog.ts`:
+that compose by shared fact names), and twenty families in `flows/catalog.ts`:
 API key, HTTP Basic, OAuth authorization code with PKCE and refresh, device
 authorization, client credentials, token exchange, password with a second
-factor, magic link, passkey, federated sign-in, mutual TLS. These are models
-of the protocols. A connector binds one to a provider by supplying adapters
+factor, magic link, passkey, federated sign-in, mutual TLS, OpenID Connect with
+ID-token validation, auth.md anonymous start, auth.md claim, account
+registration, authenticator (TOTP) enrolment, MCP authorization, HTTP request
+signing, Web Bot Auth, and public access. These are models of the protocols. A connector binds one to a provider by supplying adapters
 for its machine steps; none is bound to a live provider yet.
 
 ## The existing code
