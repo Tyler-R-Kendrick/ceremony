@@ -42,6 +42,7 @@ export class Tape {
   readonly nodes: Node[] = [];
   readonly inputs = new Map<string, Ref>();
   readonly hints = new Map<Ref, Hint>();
+  private readonly products = new Map<string, Ref>();
 
   private push(node: Node): Ref {
     this.nodes.push(node);
@@ -112,7 +113,10 @@ export class Tape {
     return this.sum([[factor, a]], bias);
   }
 
-  /** A product; by a constant it is a weighted sum, so it still cancels. */
+  /**
+   * A product; by a constant it is a weighted sum, so it still cancels. The
+   * same product written twice is one node, so it cancels too.
+   */
   mul(a: Ref, b: Ref): Ref {
     const left = this.nodes[a] as Node;
     const right = this.nodes[b] as Node;
@@ -122,7 +126,10 @@ export class Tape {
     if (right.op === "sum" && right.terms.length === 0) {
       return this.affine(a, right.bias);
     }
-    return this.push({ op: "mul", a, b });
+    const key = `${a}*${b}`;
+    const product = this.products.get(key) ?? this.push({ op: "mul", a, b });
+    this.products.set(key, product);
+    return product;
   }
 
   relu(a: Ref): Ref {
