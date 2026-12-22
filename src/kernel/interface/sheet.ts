@@ -2,15 +2,17 @@
  * The layout of one ceremony interface, and the rules it must keep.
  *
  * A human step's interface (title, body, fields, actions) is laid out by one
- * straight-line program in the container's width and the reader's font scale.
- * The copy is the interface's own, so its lengths are constants of the
- * program. The rules below are quantities that must never go negative; they
- * are proved for every width and every scale in the stated range, not sampled.
+ * straight-line program in the container's width, the reader's font scale and
+ * the length of each value it shows. The copy is the interface's own, so its
+ * lengths are constants of the program; a shown value's length is an input,
+ * from nothing up to the longest its fact declares. The rules below are
+ * quantities that must never go negative; they are proved for every width,
+ * scale and length in the stated range, not sampled.
  */
-import type { InterfaceSpec } from "../ceremony.js";
+import { isBound, type InterfaceSpec } from "../ceremony.js";
 import { exact } from "./algebras.js";
 import { prove, type Domain, type Proof } from "./prove.js";
-import { run, Tape, type Ref } from "./tape.js";
+import { run, slice, Tape, type Ref } from "./tape.js";
 
 export interface BoxRefs {
   readonly x: Ref;
@@ -44,6 +46,10 @@ export interface SheetLayout {
 export interface SheetOptions {
   /** Let an action's label wrap inside its button. Off shows why it must. */
   readonly wrapActions?: boolean;
+  /** For each fact the interface shows, the most characters its value takes. */
+  readonly longest?: Readonly<Record<string, number>>;
+  /** Give a shown value the lines it needs. Off shows why it must. */
+  readonly wrapShown?: boolean;
   readonly domain?: Domain;
 }
 
@@ -127,7 +133,22 @@ export function sheetLayout(
   options: SheetOptions = {},
 ): SheetLayout {
   const wrapActions = options.wrapActions ?? true;
-  const domain = options.domain ?? SHEET_DOMAIN;
+  const wrapShown = options.wrapShown ?? true;
+  const shown = (spec.shows ?? []).map((fact) => {
+    const longest = options.longest?.[fact];
+    if (!isBound(longest)) {
+      throw new RangeError(
+        `the interface shows "${fact}" and is given no longest value for it`,
+      );
+    }
+    return { fact, longest };
+  });
+  const domain: Domain = {
+    ...(options.domain ?? SHEET_DOMAIN),
+    ...Object.fromEntries(
+      shown.map(({ fact, longest }) => [`length:${fact}`, [0, longest]]),
+    ),
+  };
   const [narrowest] = domain.width as readonly [number, number];
   const [, largest] = domain.scale as readonly [number, number];
   const t = new Tape();
@@ -208,6 +229,55 @@ export function sheetLayout(
   if (spec.body.length > 0) {
     last = text("body", spec.body, BODY_FONT, below(last, GAP));
     order.push(["body", last]);
+  }
+
+  /**
+   * A shown value breaks anywhere, so `k` lines hold `k` times the whole
+   * characters that fit on one. That is more than the room over the advance,
+   * less one, so the value needs a line past `k` only where its length
+   * reaches `k` times that.
+   */
+  const advance = t.affine(scale, CHARACTER * BODY_FONT);
+  const surePerLine = t.sum(
+    [
+      [1, content],
+      [-1, advance],
+    ],
+    -SPARE,
+  );
+  const fewestPerLine = Math.max(
+    1,
+    (smallestContent - SPARE) / (CHARACTER * BODY_FONT * largest) - 1,
+  );
+  for (const { fact, longest } of shown) {
+    const name = `shows:${fact}`;
+    const taken = t.mul(t.input(`length:${fact}`), advance);
+    const most = Math.floor(longest / fewestPerLine + 1e-6) + 1;
+    const wrapped = t.countUp(taken, surePerLine, most);
+    const count = wrapShown ? wrapped : t.constant(1);
+    // The rule counts one line past `most`, so it also proves that `most`
+    // lines are enough for the longest value.
+    const past = t.step(
+      t.sum([
+        [1, taken],
+        [-most, surePerLine],
+      ]),
+    );
+    const need = t.add(wrapped, past);
+    const box: BoxRefs = {
+      x: pad,
+      y: below(last, GAP),
+      width: content,
+      height: t.mul(count, t.affine(scale, LINE * BODY_FONT)),
+    };
+    boxes[name] = box;
+    order.push([name, box]);
+    rules.push({
+      name: `${name} holds its value`,
+      harm: `the value of "${fact}" is cut off`,
+      quantity: t.sub(count, need),
+    });
+    last = box;
   }
 
   const control = t.max(t.constant(TARGET), t.affine(scale, 2.75 * BODY_FONT));
@@ -472,10 +542,16 @@ export interface Measured {
   readonly height: number;
 }
 
-/** Where everything goes at one width and scale: what the renderer draws. */
+/**
+ * Where everything goes at one width, one scale and one `length:<fact>` for
+ * each value shown: what the renderer draws.
+ */
 export function measure(
   layout: SheetLayout,
-  at: { readonly width: number; readonly scale: number },
+  at: Readonly<Record<string, number>> & {
+    readonly width: number;
+    readonly scale: number;
+  },
 ): Measured {
   const values = run(layout.tape, exact, at);
   const read = (ref: Ref): number => values[ref] as number;
@@ -513,18 +589,51 @@ export type SheetProof =
       readonly within: Domain;
     };
 
-/** Every rule, for every width and scale in the layout's range. */
+/**
+ * Every rule, for every width, scale and length in the layout's range.
+ *
+ * The lines of a shown value move everything under it by the same amount, so
+ * its length cancels out of every rule but its own. Rules that rest on the
+ * same inputs are proved together, over the range of those inputs alone.
+ */
 export function proveSheet(layout: SheetLayout): SheetProof {
-  const proof: Proof = prove(
-    layout.tape,
-    layout.rules.map((rule) => rule.quantity),
-    layout.domain,
-  );
-  if (proof.status === "proved") {
-    return { status: "proved", rules: layout.rules.length, boxes: proof.boxes };
+  const groups = new Map<string, Rule[]>();
+  for (const rule of layout.rules) {
+    const inputs = [...slice(layout.tape, [rule.quantity]).tape.inputs.keys()];
+    const key = JSON.stringify(inputs.sort());
+    groups.set(key, [...(groups.get(key) ?? []), rule]);
   }
-  const rule = layout.rules[proof.quantity] as Rule;
-  return proof.status === "refuted"
-    ? { status: "refuted", rule, at: proof.at, value: proof.value }
-    : { status: "undecided", rule, within: proof.within };
+  let boxes = 0;
+  let undecided: SheetProof | undefined;
+  for (const rules of groups.values()) {
+    const { tape, wanted } = slice(
+      layout.tape,
+      rules.map((rule) => rule.quantity),
+    );
+    const proof: Proof = prove(
+      tape,
+      wanted,
+      Object.fromEntries(
+        Object.entries(layout.domain).filter(([name]) => tape.inputs.has(name)),
+      ),
+    );
+    boxes += proof.boxes;
+    if (proof.status === "proved") continue;
+    const rule = rules[proof.quantity] as Rule;
+    if (proof.status === "refuted") {
+      // An input the rule does not rest on may be anything in its range.
+      const least = Object.entries(layout.domain).map(([name, [lo]]) => [
+        name,
+        lo,
+      ]);
+      const at = { ...Object.fromEntries(least), ...proof.at };
+      return { status: "refuted", rule, at, value: proof.value };
+    }
+    undecided ??= {
+      status: "undecided",
+      rule,
+      within: { ...layout.domain, ...proof.within },
+    };
+  }
+  return undecided ?? { status: "proved", rules: layout.rules.length, boxes };
 }
