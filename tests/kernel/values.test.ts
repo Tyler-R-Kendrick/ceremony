@@ -26,6 +26,7 @@ import {
   type ValueType,
   type Vault,
 } from "../../src/kernel/index.js";
+import { asking } from "../../src/kernel/flows/access.js";
 import { catalog } from "../../src/kernel/flows/catalog.js";
 import {
   githubAppAccess,
@@ -621,3 +622,150 @@ for (const [flow, factName, whole] of [
     }
   });
 }
+
+/*
+ * A value that is good only for some access is kept with that access. These
+ * runs of `asking` store values directly, so each states what is held before.
+ */
+const EXPIRES = "2030-01-01T00:00:00Z";
+const reads = { scopes: ["read"] };
+const writes = { scopes: ["read", "write"] };
+
+/** Adapters of the code flow in which every token asked about is live. */
+const codeAdapters = (operators: Record<string, unknown> = {}) =>
+  ({
+    probes: {
+      client: async () => ({ held: true, value: { clientId: "client" } }),
+      accessToken: async ({
+        read,
+      }: {
+        read(name: string): Promise<unknown>;
+      }) => {
+        const value = await read("accessToken");
+        return value === undefined ? { held: false } : { held: true, value };
+      },
+    },
+    operators,
+  }) as never;
+
+test("a person who declines more access keeps what was approved before", async () => {
+  const vault = memoryVault();
+  const token = { token: "for-read", expiresAt: EXPIRES };
+  const less = asking(catalog.oauthAuthorizationCode, reads);
+  await less.view(vault).put("accessToken", token);
+  await less.view(vault).put("refreshToken", "refresh");
+
+  const more = asking(catalog.oauthAuthorizationCode, writes);
+  assert.equal(await more.view(vault).get("accessToken"), undefined);
+  const deps = {
+    runId: "more",
+    adapters: codeAdapters(),
+    journal: memoryJournal(),
+    vault,
+  };
+  const open = await more.advance(deps);
+  assert.ok(open.status === "awaiting");
+  const { requestId } = open.request;
+  const done = await more.advance(deps, { requestId, action: "cancel" });
+  assert.ok(done.status === "failed");
+  assert.deepEqual(await less.view(vault).get("accessToken"), token);
+  assert.equal(await less.view(vault).get("refreshToken"), "refresh");
+});
+
+test("an approval of one access is no answer to a request for another", async () => {
+  const deps = {
+    runId: "one-run",
+    adapters: codeAdapters(),
+    journal: memoryJournal(),
+    vault: memoryVault(),
+  };
+  const less = await asking(catalog.oauthAuthorizationCode, reads).advance(
+    deps,
+  );
+  assert.ok(less.status === "awaiting");
+  const more = await asking(catalog.oauthAuthorizationCode, writes).advance(
+    deps,
+    {
+      requestId: less.request.requestId,
+      outcome: "approved",
+      values: { authorizationCode: { code: "code", verifier: "verifier" } },
+    },
+  );
+  assert.equal(more.status, "awaiting");
+});
+
+test("a refresh answered with less than was asked goes back to the person", async () => {
+  const vault = memoryVault();
+  const more = asking(catalog.oauthAuthorizationCode, writes);
+  await more.view(vault).put("refreshToken", "refresh");
+  let refreshes = 0;
+  const status = await more.advance({
+    runId: "narrowed",
+    adapters: codeAdapters({
+      refresh: async () => {
+        refreshes += 1;
+        return {
+          outcome: "refreshed",
+          values: {
+            accessToken: { token: "less", expiresAt: EXPIRES, scope: "read" },
+            refreshToken: "next",
+          },
+        };
+      },
+    }),
+    journal: memoryJournal(),
+    vault,
+  });
+  assert.ok(status.status === "awaiting");
+  assert.equal(status.request.operator, "authorize");
+  assert.equal(refreshes, 1);
+});
+
+test("a device code is shown again only to a run that asks for exactly its access", async () => {
+  const vault = memoryVault();
+  const grant = { userCode: "OLD", verificationUri: "https://as.example/" };
+  await asking(catalog.oauthDevice, writes)
+    .view(vault)
+    .put("deviceGrant", grant);
+  const shown = async (access: { scopes: string[] }) => {
+    const status = await asking(catalog.oauthDevice, access).advance({
+      runId: access.scopes.join(),
+      adapters: codeAdapters({
+        startDevice: async () => ({
+          outcome: "started",
+          values: { deviceGrant: { ...grant, userCode: "NEW" } },
+        }),
+      }),
+      journal: memoryJournal(),
+      vault,
+    });
+    assert.ok(status.status === "awaiting");
+    return status.request.shows.deviceGrant;
+  };
+  assert.deepEqual(await shown(writes), grant);
+  assert.deepEqual(await shown(reads), { ...grant, userCode: "NEW" });
+});
+
+test("a value its validator refuses is refused for a run that asks for access too", async () => {
+  const { vault, puts } = recording();
+  const values = { accessToken: { token: "", expiresAt: BAD } };
+  const status = await asking(catalog.oauthClientCredentials, reads).advance({
+    runId: "refused",
+    adapters: {
+      probes: {
+        clientSecret: async () => ({
+          held: true,
+          value: { clientId: "client", clientSecret: "secret" },
+        }),
+        accessToken: async () => ({ held: false }),
+      },
+      operators: {
+        requestToken: async () => ({ outcome: "issued", values }),
+      },
+    } as never,
+    journal: memoryJournal(),
+    vault,
+  });
+  assert.equal(status.status, "failed");
+  assert.ok(!puts.some((put) => put.includes(BAD)));
+});
