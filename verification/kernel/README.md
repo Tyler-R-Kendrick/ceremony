@@ -1,14 +1,15 @@
 # Verification of the kernel's interpreter
 
 `src/kernel/model.ts` checks the controller against every world a declaration
-allows, with one caller and a vault that answers. The two models here cover
-what the interpreter, `src/kernel/run.ts`, does around the controller: several
-callers on one run, and values the vault no longer has.
+allows. With `controllers: 2` it also plays two callers whose machine steps are
+leased (`one-owner`). The two models here cover what the interpreter,
+`src/kernel/run.ts`, does around the controller: the leases, stages and claims of
+several callers on one run, and values the vault no longer has.
 
     verification/kernel/check.sh
 
 runs every config and compares it with the row it has in that script. It takes
-about four minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>`
+about five minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>`
 runs one.
 
 ## Leases.tla: leases, stages and claims
@@ -19,6 +20,7 @@ one step makes it, another uses it and may report it bad, which drops it.
 | Rule                  | What it says                                                                                          |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
 | `OneStepOut`          | While a machine step's lease runs, no other step of the run is out                                     |
+| `OneOwner`            | No call is made while another caller's step is out under a lease that runs                              |
 | `OneHandInVault`      | One caller at a time changes values in the vault                                                       |
 | `VaultFollowsJournal` | The vault holds what the journal says it holds, or the changes that make it so are staged where the journal names them |
 
@@ -30,7 +32,7 @@ one step makes it, another uses it and may report it bad, which drops it.
 | `Tidy`, `Sweep`                    | `sweep`, on a restart and in `commit`                                        |
 | `Recover`                          | `if (mind.pending !== null)`, for a machine step                             |
 | `Free`                             | `if (released) await deps.vault.delete(releasedKey)`                         |
-| `BeginStep`, `Reply`               | the main loop: `decide`, the `begin` entry, the adapter                      |
+| `BeginStep`, `Call`, `Reply`       | the main loop: `decide`, the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
 | `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
 | `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
 
@@ -91,7 +93,9 @@ missing values for whole ceremonies.
 
 ## What ties the models to the code
 
-`tests/kernel/run.test.ts` and `tests/kernel/review.test.ts` drive the real
+`tests/kernel/model-two-controllers.test.ts` drives the real `advance` with a
+journal that takes its time, on either side of a lease, and ties `OneOwner` to the
+code. `tests/kernel/run.test.ts` and `tests/kernel/review.test.ts` drive the real
 `advance` through the same cases: a caller told to wait, a claim under a race,
 a stage kept for the caller that claimed it, changes already made when a
 second caller claims them, a failed probe for a missing value and a value
