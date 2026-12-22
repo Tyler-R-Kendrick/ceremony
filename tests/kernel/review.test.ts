@@ -1244,8 +1244,8 @@ test("a field's label wraps like any other text, so a long label on a narrow pho
   assert.ok(spec);
   const layout = sheetLayout(spec);
   assert.equal(proveSheet(layout).status, "proved");
-  const narrow = measure(layout, { width: 320, scale: 2 });
-  const wide = measure(layout, { width: 1280, scale: 1 });
+  const narrow = measure(layout, { width: 320, scale: 2, advance: 0.62 });
+  const wide = measure(layout, { width: 1280, scale: 1, advance: 0.62 });
   const lineHeight = 1.5 * 16 * 2;
   assert.ok(
     (narrow.boxes["field:identifier"]?.height ?? 0) >= 2 * lineHeight + 88,
