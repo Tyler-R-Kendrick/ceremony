@@ -216,3 +216,21 @@ test("a quick file that kills runs before a slow one, and a survivor runs them a
   assert.deepEqual(survivor.ran.sort(), ["other", "quick", "slow"]);
   assert.deepEqual((await run("none", ["other"])).ran, ["other"]);
 });
+
+test("the file that ends an endless mutant keeps its first place", async () => {
+  const fake = Object.assign(fakeRunner({ one: "quick", two: "quick" }), {
+    options: { tap: { testFiles: ["slow", "*"] } },
+  });
+  const runner = fastFirst(fake);
+  await runner.mutantRun({ activeMutant: "one" });
+  fake.ran.length = 0;
+  await runner.mutantRun({ activeMutant: "two" });
+  assert.deepEqual(fake.ran, ["slow", "quick"]);
+  fake.ran.length = 0;
+  // Only where it covers the mutant: a filter that leaves it out stays so.
+  await runner.mutantRun({
+    activeMutant: "two",
+    testFilter: ["other", "quick"],
+  });
+  assert.deepEqual(fake.ran, ["quick"]);
+});
