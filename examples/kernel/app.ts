@@ -5,8 +5,8 @@
  * sends back which action was chosen.
  */
 import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
-import type { InterfaceRequest } from "../../src/kernel/run.js";
 import { measure, sheetLayout } from "../../src/kernel/interface/sheet.js";
+import type { PageRequest } from "./server.js";
 import { ceremonyStep, type StepAnswer } from "./step.js";
 
 createParts(ceremonyStep, {
@@ -21,7 +21,7 @@ type Busy = { readonly status: "busy"; readonly until: number };
 type Status = Busy | Settled;
 
 type Settled =
-  | { readonly status: "awaiting"; readonly request: InterfaceRequest }
+  | { readonly status: "awaiting"; readonly request: PageRequest }
   | { readonly status: "success"; readonly leftBehind: readonly string[] }
   | {
       readonly status: "failed";
@@ -83,7 +83,7 @@ function place(
 }
 
 /** The elements of a request, not yet placed. */
-function build(request: InterfaceRequest): NonNullable<typeof step> {
+function build(request: PageRequest): NonNullable<typeof step> {
   const spec = request.interface;
   const root = document.createElement("ceremony-step");
   root.dataset.request = request.requestId;
@@ -105,6 +105,11 @@ function build(request: InterfaceRequest): NonNullable<typeof step> {
     const body = document.createElement("p");
     body.textContent = spec.body;
     parts.set("body", body);
+  }
+  for (const [name, { text }] of Object.entries(request.shown)) {
+    const value = document.createElement("p");
+    value.textContent = text;
+    parts.set(`shows:${name}`, value);
   }
   for (const field of spec.fields ?? []) {
     const part = document.createElement("ceremony-step-field");
@@ -164,8 +169,19 @@ function draw(): void {
 
   const { request } = status;
   const spec = request.interface;
-  const layout = sheetLayout(spec);
-  const drawn = measure(layout, { width: stage.clientWidth, scale });
+  const shown = Object.entries(request.shown);
+  const layout = sheetLayout(spec, {
+    longest: Object.fromEntries(
+      shown.map(([name, { longest }]) => [name, longest]),
+    ),
+  });
+  const drawn = measure(layout, {
+    width: stage.clientWidth,
+    scale,
+    ...Object.fromEntries(
+      shown.map(([name, { text }]) => [`length:${name}`, text.length]),
+    ),
+  });
   document.body.dataset.phase = "awaiting";
   document.body.dataset.operator = request.operator;
   document.body.dataset.ending = "";
