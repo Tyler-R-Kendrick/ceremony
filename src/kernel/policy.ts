@@ -42,6 +42,7 @@ export const DEFECT = -1;
 export const DEFECT_TAG = "#defect";
 const NOT_BLOCKED = -3;
 const EXHAUSTED = -2;
+const UNSETTLED = -4;
 
 export type Observation =
   | {
@@ -76,7 +77,9 @@ export interface Mind {
   readonly residue: number;
   /**
    * Operators whose lost reply no probe has settled: the write may still land,
-   * so the next attempt carries the same idempotency key as the last one.
+   * so the next attempt carries the same idempotency key as the last one. A
+   * person's step has no key, so a non-idempotent one is not asked for again
+   * until a probe has settled it.
    */
   readonly unsettled: number;
   /** Work written ahead of its result. */
@@ -120,7 +123,37 @@ function popcount(mask: number): number {
 
 function explainBlock(op: CompiledOperator, why: number): string {
   if (why === EXHAUSTED) return `gave up after ${op.attempts} attempts`;
+  if (why === UNSETTLED) return "its last attempt may still take effect";
   return op.outcomes[why]?.tag ?? "unknown";
+}
+
+/** Facts a probe can check and has yet to. */
+function unknownFacts(compiled: Compiled, mind: Mind): number {
+  return compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+}
+
+/**
+ * Take out of the plan every step that could repeat a lost effect. A person's
+ * step carries no idempotency key for the provider to recognise it by, so once
+ * its reply is lost only a probe can make it safe to ask for again. A step
+ * whose facts are all held or still open to a probe is left in: it is not
+ * needed until a probe finds one absent, and that answer settles it.
+ */
+function withoutRepeats(compiled: Compiled, mind: Mind): Mind {
+  if (mind.unsettled === 0) return mind;
+  const missing = compiled.all & ~mind.held & ~unknownFacts(compiled, mind);
+  let blocked = mind.blocked;
+  const why = mind.why.slice();
+  for (const op of compiled.operators) {
+    const bit = 1 << op.index;
+    if (!op.human || op.idempotent || (mind.unsettled & ~blocked & bit) === 0) {
+      continue;
+    }
+    if ((op.establishes & missing) === 0) continue;
+    blocked |= bit;
+    why[op.index] = UNSETTLED;
+  }
+  return blocked === mind.blocked ? mind : { ...mind, blocked, why };
 }
 
 /**
@@ -138,8 +171,7 @@ function explainBlock(op: CompiledOperator, why: number): string {
 export function decide(compiled: Compiled, mind: Mind): Command {
   if (mind.terminal !== null) return { kind: "fail", failure: mind.terminal };
   const usable = compiled.allOperators & ~mind.blocked;
-  const unknown =
-    compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+  const unknown = unknownFacts(compiled, mind);
   const optimistic = mind.held | closeBelow(compiled, unknown);
   const best = plan(compiled, optimistic, usable);
   if (best === null) {
@@ -278,6 +310,15 @@ export function absorb(
   before: Mind,
   observation: Observation,
 ): Mind {
+  const after = learn(compiled, before, observation);
+  return withoutRepeats(compiled, after);
+}
+
+function learn(
+  compiled: Compiled,
+  before: Mind,
+  observation: Observation,
+): Mind {
   if (observation.kind === "custody") {
     const remembered = observation.facts & ~compiled.observable;
     return {
@@ -390,8 +431,7 @@ export function rank(compiled: Compiled, mind: Mind): readonly number[] {
   }
   budget += compiled.probeAttempts - mind.probeFailures;
   budget += compiled.staleReports - mind.staleReports;
-  const unknown =
-    compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+  const unknown = unknownFacts(compiled, mind);
   const optimistic = mind.held | closeBelow(compiled, unknown);
   const toGo = plan(
     compiled,
