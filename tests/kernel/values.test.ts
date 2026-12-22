@@ -366,3 +366,258 @@ for (const [flow, ceremony] of Object.entries(flows)) {
     );
   });
 }
+
+/**
+ * A machine step is given the values of the facts it requires and nothing
+ * else, and a run can resume in another process. The next tests drive a flow
+ * with steps that decide only on what they are given, against a provider that
+ * issues its client id at run time.
+ */
+const ISSUER = "https://issuer.example";
+const NONCE = "nonce-1";
+
+interface Claims {
+  readonly iss: string;
+  readonly aud: string;
+  readonly nonce: string;
+  readonly signedBy: string;
+}
+
+/** Sign in with a provider that puts `forged` in place of the right claims. */
+async function signInWith(
+  forged: Partial<Claims>,
+  registrationEndpoint: string | null = `${ISSUER}/register`,
+) {
+  const journal: JournalEntry[] = [];
+  const issued = `client-${Math.random()}`;
+  const absent = async () => ({ held: false }) as const;
+  const registeredAt: string[] = [];
+  const d = {
+    runId: "run",
+    journal: memoryJournal(journal),
+    vault: memoryVault(),
+    adapters: {
+      probes: { client: absent, session: absent },
+      operators: {
+        discoverIssuer: async () => ({
+          outcome: "discovered" as const,
+          values: {
+            issuerMetadata: {
+              issuer: ISSUER,
+              authorizationEndpoint: `${ISSUER}/authorize`,
+              tokenEndpoint: `${ISSUER}/token`,
+              jwksUri: `${ISSUER}/keys`,
+              ...(registrationEndpoint === null
+                ? {}
+                : { registrationEndpoint }),
+            },
+          },
+        }),
+        registerClient: async ({ values }) => {
+          const endpoint = values.issuerMetadata.registrationEndpoint;
+          if (endpoint === undefined) return { outcome: "unsupported" };
+          registeredAt.push(endpoint);
+          return {
+            outcome: "registered",
+            values: { client: { clientId: issued } },
+          };
+        },
+        exchangeCode: async ({ values }) => ({
+          outcome: "exchanged",
+          values: {
+            idToken: {
+              token: JSON.stringify({
+                iss: ISSUER,
+                aud: issued,
+                nonce: values.authorizationCode.nonce,
+                signedBy: `${ISSUER}/keys`,
+                ...forged,
+              } satisfies Claims),
+              nonce: values.authorizationCode.nonce,
+              clientId: values.client.clientId,
+            },
+          },
+        }),
+        validateIdToken: async ({ values: { idToken, issuerMetadata } }) => {
+          const claims = JSON.parse(idToken.token) as Claims;
+          if (claims.iss !== issuerMetadata.issuer)
+            return { outcome: "issuerMismatch" };
+          if (claims.aud !== idToken.clientId)
+            return { outcome: "audienceMismatch" };
+          if (claims.signedBy !== issuerMetadata.jwksUri)
+            return { outcome: "signatureInvalid" };
+          if (claims.nonce !== idToken.nonce)
+            return { outcome: "nonceMismatch" };
+          return {
+            outcome: "valid",
+            values: { session: { sessionId: "s-1" } },
+          };
+        },
+      },
+    },
+  } satisfies Parameters<typeof advance<OpenidFacts, OpenidOperators>>[1];
+  let status = await advance(catalog.openidConnect, d);
+  for (let turn = 0; turn < 10 && status.status === "awaiting"; turn += 1) {
+    status = await advance(catalog.openidConnect, d, {
+      requestId: status.request.requestId,
+      outcome: "returned",
+      values: {
+        authorizationCode: { code: "code", verifier: "v", nonce: NONCE },
+      },
+    });
+  }
+  return {
+    status: status.status,
+    outcomes: actOutcomes(journal),
+    registeredAt,
+  };
+}
+
+type OpenidFacts = typeof catalog.openidConnect.facts;
+type OpenidOperators = typeof catalog.openidConnect.operators;
+
+test("openidConnect: a token for this client opens a session, and the client was registered where the issuer said", async () => {
+  const run = await signInWith({});
+  assert.equal(run.status, "success");
+  assert.deepEqual(run.registeredAt, [`${ISSUER}/register`]);
+});
+
+for (const [forged, outcome] of [
+  [{ aud: "someone-else" }, "audienceMismatch"],
+  [{ iss: "https://other.example" }, "issuerMismatch"],
+  [{ signedBy: "https://other.example/keys" }, "signatureInvalid"],
+  [{ nonce: "another" }, "nonceMismatch"],
+] as const) {
+  test(`openidConnect: ${outcome} can be told from what the validation is given`, async () => {
+    const run = await signInWith(forged);
+    assert.ok(run.outcomes.includes(outcome), run.outcomes.join(", "));
+    assert.equal(run.outcomes.includes("valid"), false);
+    assert.equal(run.outcomes.includes(DEFECT_TAG), false);
+    assert.notEqual(run.status, "success");
+  });
+}
+
+test("openidConnect: an issuer that names no registration endpoint registers nobody", async () => {
+  const run = await signInWith({}, null);
+  assert.deepEqual(run.registeredAt, []);
+  assert.ok(run.outcomes.includes("unsupported"), run.outcomes.join(", "));
+  assert.equal(run.status, "failed");
+});
+
+type McpFacts = typeof catalog.mcpAuthorization.facts;
+type McpOperators = typeof catalog.mcpAuthorization.operators;
+
+/** Become a client of a server that offers only these ways to be one. */
+async function becomeClient(offers: {
+  readonly clientIdMetadataDocumentSupported: boolean;
+  readonly registrationEndpoint?: string;
+}) {
+  const journal: JournalEntry[] = [];
+  const absent = async () => ({ held: false }) as const;
+  const unavailable = async () => ({ outcome: "unavailable" }) as const;
+  const status = await advance(catalog.mcpAuthorization, {
+    runId: "run",
+    journal: memoryJournal(journal),
+    vault: memoryVault(),
+    adapters: {
+      probes: { client: absent, resourceAccess: absent },
+      operators: {
+        discoverResource: async () => ({
+          outcome: "discovered",
+          values: {
+            resourceMetadata: {
+              resource: "https://mcp.example",
+              authorizationServer: ISSUER,
+            },
+          },
+        }),
+        discoverServer: async ({ values }) => ({
+          outcome: "discovered",
+          values: {
+            serverMetadata: {
+              issuer: values.resourceMetadata.authorizationServer,
+              authorizationEndpoint: `${ISSUER}/authorize`,
+              tokenEndpoint: `${ISSUER}/token`,
+              issuerInResponse: true,
+              ...offers,
+            },
+          },
+        }),
+        identifyClient: async ({ values: { serverMetadata } }) =>
+          serverMetadata.clientIdMetadataDocumentSupported
+            ? {
+                outcome: "identified",
+                values: { client: { clientId: "https://client.example/id" } },
+              }
+            : { outcome: "unsupported" },
+        registerClient: async ({ values: { serverMetadata } }) =>
+          serverMetadata.registrationEndpoint === undefined
+            ? { outcome: "unsupported" }
+            : {
+                outcome: "registered",
+                values: { client: { clientId: "issued" } },
+              },
+        exchangeCode: unavailable,
+        refresh: unavailable,
+        callServer: unavailable,
+      },
+    },
+  } satisfies Parameters<typeof advance<McpFacts, McpOperators>>[1]);
+  return { status: status.status, outcomes: actOutcomes(journal) };
+}
+
+test("mcpAuthorization: how to become a client can be told from the server's metadata", async () => {
+  assert.deepEqual(
+    await becomeClient({ clientIdMetadataDocumentSupported: true }),
+    {
+      status: "awaiting",
+      outcomes: ["discovered", "discovered", "identified"],
+    },
+  );
+  assert.deepEqual(
+    await becomeClient({
+      clientIdMetadataDocumentSupported: false,
+      registrationEndpoint: `${ISSUER}/register`,
+    }),
+    {
+      status: "awaiting",
+      outcomes: ["discovered", "discovered", "unsupported", "registered"],
+    },
+  );
+  assert.deepEqual(
+    await becomeClient({ clientIdMetadataDocumentSupported: false }),
+    {
+      status: "failed",
+      outcomes: ["discovered", "discovered", "unsupported", "unsupported"],
+    },
+  );
+});
+
+for (const [flow, factName, whole] of [
+  [
+    "openidConnect",
+    "idToken",
+    { token: "token", nonce: NONCE, clientId: "issued" },
+  ],
+  [
+    "mcpAuthorization",
+    "serverMetadata",
+    {
+      issuer: ISSUER,
+      authorizationEndpoint: `${ISSUER}/authorize`,
+      tokenEndpoint: `${ISSUER}/token`,
+      clientIdMetadataDocumentSupported: false,
+      issuerInResponse: false,
+    },
+  ],
+] as const) {
+  test(`${flow}: ${factName} is refused without any one of the values a later check needs`, async () => {
+    const declared = flows[flow]?.facts[factName]?.value.schema as z.ZodType;
+    const accepts = (value: unknown) => declared.safeParse(value).success;
+    assert.equal(accepts(whole), true);
+    for (const missing of Object.keys(whole)) {
+      const { [missing]: _, ...rest } = whole as Record<string, unknown>;
+      assert.equal(accepts(rest), false, `accepted without ${missing}`);
+    }
+  });
+}
