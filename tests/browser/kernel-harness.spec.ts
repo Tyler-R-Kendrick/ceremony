@@ -2,7 +2,9 @@
  * The kernel example in a real browser, on the cases an exploration reaches
  * only by luck: the longest account name at the narrowest width and largest
  * text, a run that another caller is on, and what a person meets that no box
- * shows: the length of a real line, where Tab goes, and where labels sit.
+ * shows: the length of a real line, where Tab goes, and where labels sit. The
+ * page is drawn in each font stack of the harness, and what it tells the
+ * layout about its font is compared with what the browser draws.
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -10,6 +12,8 @@ import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
+import { FONT_STACKS, type FontStack } from "../../examples/kernel/fonts.js";
+import { SHEET_DOMAIN } from "../../src/kernel/interface/sheet.js";
 import { test as base, expect } from "../fixtures/browser-test.js";
 
 /** Each test has a harness of its own: runs and values live in its process. */
@@ -44,33 +48,201 @@ const test = base.extend<{ harness: string }>({
 /** As long as a login may be, with nowhere to break it. */
 const LONGEST = "JtbrONVWXdskzTIvWT3weDIfyq8us69uYb5abcd";
 
-test("the longest account name is drawn whole at every text size on the narrowest page", async ({
-  page,
-  harness,
-}) => {
-  expect(LONGEST).toHaveLength(39);
-  await page.setViewportSize({ width: 320, height: 900 });
-  await page.goto(harness);
-  await page.getByRole("textbox").fill(LONGEST);
-  await page.locator('[data-box="action:continue"] button').click();
-  const shown = page.locator('[data-box="shows:target"]');
-  for (const scale of ["1", "1.5", "2"]) {
-    await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    await expect(shown).toHaveText(LONGEST);
-    const box = await shown.evaluate((el) => ({
-      spills:
-        el.scrollHeight > el.clientHeight + 1 ||
-        el.scrollWidth > el.clientWidth + 1,
-      lines: Math.round(
-        el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+/**
+ * Wait until the page has drawn its boxes for its present size: a new height
+ * makes it replace them all, fields included, once more in the next frame.
+ */
+const settled = (page: Page): Promise<void> =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       ),
-    }));
-    expect(box.spills).toBe(false);
-    // Otherwise the name was short enough to prove nothing.
-    expect(box.lines).toBeGreaterThan(1);
-    await page.getByRole("button", { name: "Larger text" }).click();
-  }
-});
+  );
+
+/** As long, in the widest letter: in most fonts it takes the most room. */
+const WIDEST = "W".repeat(39);
+
+const FONTS = Object.keys(FONT_STACKS) as FontStack[];
+
+const inFont = (harness: string, font: FontStack): string =>
+  `${harness}?font=${font}`;
+
+for (const [font, account] of FONTS.flatMap((font) =>
+  [LONGEST, WIDEST].map((account) => [font, account] as const),
+)) {
+  test(`the longest account name is drawn whole at every text size on the narrowest page, as ${account} in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    expect(account).toHaveLength(39);
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto(inFont(harness, font));
+    await page.getByRole("textbox").fill(account);
+    await page.locator('[data-box="action:continue"] button').click();
+    const shown = page.locator('[data-box="shows:target"]');
+    for (const scale of ["1", "1.5", "2"]) {
+      await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
+      await expect(shown).toHaveText(account);
+      await settled(page);
+      const box = await shown.evaluate((el) => ({
+        spills:
+          el.scrollHeight > el.clientHeight + 1 ||
+          el.scrollWidth > el.clientWidth + 1,
+        lines: Math.round(
+          el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+        ),
+      }));
+      expect(box.spills, `at ${scale} the name spills from its box`).toBe(
+        false,
+      );
+      // Otherwise the name was short enough to prove nothing.
+      expect(box.lines).toBeGreaterThan(1);
+      await page.getByRole("button", { name: "Larger text" }).click();
+    }
+  });
+}
+
+/** Boxes of the step whose text does not fit in them, by name. */
+const cutOff = (page: Page): Promise<string[]> =>
+  page.locator("#stage").evaluate((stage) =>
+    Array.from(stage.querySelectorAll<HTMLElement>("[data-box]"))
+      .filter((box) => {
+        const held = box.querySelector("button") ?? box;
+        const range = document.createRange();
+        range.selectNodeContents(held);
+        const text = range.getBoundingClientRect();
+        const room = held.getBoundingClientRect();
+        return (
+          box.scrollHeight > box.clientHeight + 1 ||
+          box.scrollWidth > box.clientWidth + 1 ||
+          text.top < room.top - 1 ||
+          text.bottom > room.bottom + 1
+        );
+      })
+      .map((box) => box.dataset.box ?? ""),
+  );
+
+for (const font of FONTS) {
+  test(`every text of an interface is drawn whole at every width and text size, in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    await page.goto(inFont(harness, font));
+    const found: string[] = [];
+    for (const operator of ["chooseTarget", "registerApp"]) {
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-operator",
+        operator,
+      );
+      for (const scale of ["1", "1.5", "2"]) {
+        await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
+        for (const width of [320, 390, 480, 600, 768, 1024, 1280]) {
+          await resize(page, width, 900);
+          for (const name of await cutOff(page)) {
+            found.push(`${operator} ${name} at ${width} and ${scale}`);
+          }
+        }
+        await page.getByRole("button", { name: "Larger text" }).click();
+      }
+      if (operator === "registerApp") break;
+      await settled(page);
+      await page.getByRole("textbox").fill(WIDEST);
+      await page.locator('[data-box="action:continue"] button').click();
+      await expect(page.locator('[data-box="shows:target"]')).toHaveText(
+        WIDEST,
+      );
+    }
+    expect(found).toEqual([]);
+  });
+}
+
+/** Characters a page may draw: every printable one in ASCII but the space. */
+const PRINTABLE = Array.from({ length: 94 }, (_, index) =>
+  String.fromCharCode(33 + index),
+);
+
+/**
+ * The most any of `characters` takes in the page's own title, body or button,
+ * letter spacing included, as a share of the font size.
+ */
+const widestDrawn = (page: Page, characters: readonly string[]) =>
+  page.locator("#stage").evaluate((stage, each) => {
+    let widest = 0;
+    for (const element of stage.querySelectorAll<HTMLElement>(
+      "h1, [data-box=body], button",
+    )) {
+      const probe = document.createElement("span");
+      probe.style.cssText = "position: absolute; white-space: nowrap";
+      element.append(probe);
+      const size = Number.parseFloat(getComputedStyle(probe).fontSize);
+      for (const character of each) {
+        probe.textContent = character.repeat(20);
+        const { width } = probe.getBoundingClientRect();
+        widest = Math.max(widest, width / 20 / size);
+      }
+      probe.remove();
+    }
+    return widest;
+  }, characters);
+
+for (const font of FONTS) {
+  test(`the page lays its text out for the widest character it draws, in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await registerApp(page, inFont(harness, font), WIDEST);
+    await settled(page);
+    await expect(page.locator("body")).toHaveCSS(
+      "font-family",
+      FONT_STACKS[font],
+    );
+    const letter = await widestDrawn(page, ["W"]);
+    const narrow = await widestDrawn(page, ["i"]);
+    if (font === "fixed") {
+      expect(Math.abs(letter - narrow)).toBeLessThan(0.005);
+    } else {
+      // Otherwise the stack is as easy as a fixed-width font: it proves nothing.
+      expect(letter).toBeGreaterThan(0.75);
+      expect(narrow).toBeLessThan(letter / 2);
+    }
+
+    // What the page measured, once, and gave the layout: an input of the proof.
+    const stated = await page.locator("#stage").getAttribute("data-advance");
+    expect(
+      stated,
+      "the page states no advance measured from its font",
+    ).not.toBeNull();
+    const advance = Number(stated);
+    const words = await page
+      .locator("#stage")
+      .evaluate((stage) => stage.textContent ?? "");
+    const drawn = [...new Set(words.replaceAll(/\s/g, ""))];
+    expect(advance).toBeGreaterThanOrEqual(
+      (await widestDrawn(page, drawn)) - 0.005,
+    );
+    // Room for a character no font draws would leave boxes half empty.
+    expect(advance).toBeLessThanOrEqual(
+      (await widestDrawn(page, PRINTABLE)) * 1.05,
+    );
+    const [least, most] = SHEET_DOMAIN.advance ?? [NaN, NaN];
+    expect(advance).toBeGreaterThanOrEqual(least);
+    expect(advance).toBeLessThanOrEqual(most);
+
+    // The layout used it: a shown value has the lines it needs at that advance.
+    const value = await page
+      .locator('[data-box="shows:target"]')
+      .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }));
+    const lines = (spare: number): number =>
+      Math.ceil(
+        WIDEST.length / (Math.floor(value.width / (advance * 16)) - spare),
+      );
+    const given = Math.round(value.height / 24);
+    expect(given).toBeGreaterThanOrEqual(lines(0));
+    expect(given).toBeLessThanOrEqual(lines(1));
+  });
+}
 
 test("a page that finds the run busy asks again with the same answer", async ({
   page,
@@ -168,9 +340,13 @@ const linesOf = (page: Page, selector: string): Promise<string[]> =>
     return lines.map(({ words }) => words.trimEnd());
   });
 
-async function registerApp(page: Page, harness: string): Promise<void> {
+async function registerApp(
+  page: Page,
+  harness: string,
+  account = "octo",
+): Promise<void> {
   await page.goto(harness);
-  await page.getByRole("textbox").fill("octo");
+  await page.getByRole("textbox").fill(account);
   await page.locator('[data-box="action:continue"] button').click();
   await expect(page.locator("body")).toHaveAttribute(
     "data-operator",
