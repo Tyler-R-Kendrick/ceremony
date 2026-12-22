@@ -222,6 +222,26 @@ export interface InterfaceSpec<Outcome extends string = string> {
   readonly actions: readonly InterfaceAction<Outcome>[];
 }
 
+/**
+ * How long a person's request stays open, and the declared outcome recorded
+ * when nobody has answered by then. Running out of time says nothing about what
+ * the person did on the other side: a step that is not idempotent can only
+ * expire as `unsure`, so it is not asked for again until a probe has settled it.
+ */
+export interface Expiry<Outcome extends string = string> {
+  /** Milliseconds from the moment the request is opened. */
+  readonly after: number;
+  readonly outcome: Outcome;
+}
+
+/** Outcome kinds the clock alone can report. */
+const EXPIRY_KINDS: ReadonlySet<OutcomeEffect["kind"]> = new Set([
+  "unsure",
+  "retry",
+  "blocked",
+  "terminal",
+] as const);
+
 export interface OperatorDecl<
   Est extends string = string,
   Req extends string = string,
@@ -241,6 +261,8 @@ export interface OperatorDecl<
   readonly outcomes: Out;
   /** Checked against `outcomes` by `operator()`; kept loose here so the type stays covariant. */
   readonly interface?: InterfaceSpec;
+  /** Human steps only. Without it a request stays open until it is answered. */
+  readonly expires?: Expiry;
 }
 
 export const DEFAULT_ATTEMPTS = 3;
@@ -263,6 +285,7 @@ export function operator<
   readonly attempts?: number;
   readonly outcomes: Out;
   readonly interface?: InterfaceSpec<keyof Out & string>;
+  readonly expires?: Expiry<keyof Out & string>;
 }): OperatorDecl<Est, NoInfer<Req>, Out, A> {
   return {
     description: spec.description,
@@ -275,6 +298,7 @@ export function operator<
     attempts: spec.attempts ?? DEFAULT_ATTEMPTS,
     outcomes: spec.outcomes,
     ...(spec.interface ? { interface: spec.interface } : {}),
+    ...(spec.expires ? { expires: spec.expires } : {}),
   };
 }
 
@@ -841,6 +865,28 @@ export function validate(decl: CeremonyDecl): {
         subject,
         "a machine step cannot have an interface",
       );
+    }
+
+    if (declared.expires !== undefined) {
+      const { after, outcome: tag } = declared.expires;
+      const kind = op.outcomes[op.outcomeIndex.get(tag) ?? -1]?.kind;
+      const refuse = (message: string): void =>
+        push("error", "deadline", subject, message);
+      if (!op.human) {
+        refuse("a machine step has a lease, not a deadline");
+      } else if (!Number.isSafeInteger(after) || after < 1) {
+        refuse("expires.after must be a positive whole number of milliseconds");
+      } else if (kind === undefined) {
+        refuse(`expires with undeclared outcome "${tag}"`);
+      } else if (!EXPIRY_KINDS.has(kind)) {
+        refuse(
+          `expires with "${tag}" (${kind}), which the clock running out cannot show`,
+        );
+      } else if (!op.idempotent && kind !== "unsure") {
+        refuse(
+          `expires with "${tag}" (${kind}), but the person may still act and the step is not idempotent; only an unsure outcome keeps it from being asked for again before a probe has settled it`,
+        );
+      }
     }
   }
 
