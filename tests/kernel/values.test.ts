@@ -965,3 +965,99 @@ test("a code spent on a request for less still gives all that was approved", asy
   assert.equal(less.status, "success");
   assert.equal((await run(writes)).status, "success");
 });
+
+test("what is learned about one MCP server is not used for another", async () => {
+  const vault = memoryVault();
+  const [one, two] = ["https://one.example/", "https://two.example/"] as const;
+  /** The steps of one run up to the person, and the values it then sees. */
+  const connect = async (audience: string, scopes: readonly string[]) => {
+    const steps: string[] = [];
+    const flow = asking(catalog.mcpAuthorization, { scopes, audience });
+    const view = flow.view(vault);
+    const status = await flow.advance({
+      runId: `${audience} ${scopes.join()}`,
+      adapters: {
+        probes: {
+          client: async ({
+            read,
+          }: {
+            read(name: string): Promise<unknown>;
+          }) => {
+            const value = await read("client");
+            return value === undefined
+              ? { held: false }
+              : { held: true, value };
+          },
+          resourceAccess: async () => ({ held: false }),
+        },
+        operators: {
+          discoverResource: async () => {
+            steps.push("discoverResource");
+            return {
+              outcome: "discovered",
+              values: {
+                resourceMetadata: {
+                  resource: audience,
+                  authorizationServer: audience,
+                },
+              },
+            };
+          },
+          discoverServer: async ({
+            values: { resourceMetadata },
+          }: {
+            values: { resourceMetadata: { authorizationServer: string } };
+          }) => {
+            steps.push("discoverServer");
+            const issuer = resourceMetadata.authorizationServer;
+            return {
+              outcome: "discovered",
+              values: {
+                serverMetadata: {
+                  issuer,
+                  authorizationEndpoint: `${issuer}authorize`,
+                  tokenEndpoint: `${issuer}token`,
+                  clientIdMetadataDocumentSupported: true,
+                  issuerInResponse: true,
+                },
+              },
+            };
+          },
+          identifyClient: async ({
+            values: { serverMetadata },
+          }: {
+            values: { serverMetadata: { issuer: string } };
+          }) => {
+            steps.push("identifyClient");
+            return {
+              outcome: "identified",
+              values: {
+                client: { clientId: `client of ${serverMetadata.issuer}` },
+              },
+            };
+          },
+        },
+      } as never,
+      journal: memoryJournal(),
+      vault,
+    });
+    assert.ok(status.status === "awaiting");
+    assert.equal(status.request.operator, "authorize");
+    const { issuer } = (await view.get("serverMetadata")) as {
+      issuer: string;
+    };
+    const { clientId } = (await view.get("client")) as { clientId: string };
+    return { steps, issuer, clientId };
+  };
+  const learned = ["discoverResource", "discoverServer", "identifyClient"];
+  const of = (issuer: string, steps: string[]) => ({
+    steps,
+    issuer,
+    clientId: `client of ${issuer}`,
+  });
+  assert.deepEqual(await connect(one, ["read"]), of(one, learned));
+  assert.deepEqual(await connect(two, ["read"]), of(two, learned));
+  // It has no scopes, so asking for more of them asks the server nothing.
+  assert.deepEqual(await connect(one, ["read", "write"]), of(one, []));
+  assert.deepEqual(await connect(two, []), of(two, []));
+});
