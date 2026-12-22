@@ -5,6 +5,7 @@ import {
   decide,
   defineCeremony,
   memoryVault,
+  rank,
   replay,
   DEFECT_TAG,
   JournalConflict,
@@ -16,6 +17,7 @@ import {
   type JournalEntry,
   type OperatorDecl,
   type RunStatus,
+  type Vault,
 } from "../../src/kernel/index.js";
 
 class Crash extends Error {}
@@ -82,7 +84,8 @@ export function withDeadlines(decl: CeremonyDecl, pick: number): Ceremony {
  * A world that answers the interpreter the way the declarations allow, with
  * every choice taken from a script: which outcome an operator reports, whether
  * a reply is lost, when the environment removes a fact, when the process dies,
- * when a second caller comes in while a machine step is in flight, whether a
+ * when a second caller comes in while a machine step is in flight, when the
+ * vault is found to have dropped a value, whether a
  * person answers before a deadline, at it, after it or never. The clock is the
  * world's own and moves only when a caller waits for a lease to run out and
  * while a request with a deadline is open.
@@ -93,7 +96,6 @@ export class World {
   readonly stale = new Set<string>();
   readonly entries: JournalEntry[] = [];
   readonly values = new Map<string, unknown>();
-  readonly vault = memoryVault(this.values);
   readonly orphans = new Set<string>();
   readonly problems: string[] = [];
   clock = 1_000_000;
@@ -112,6 +114,7 @@ export class World {
   private calls = 0;
   private cursor = 0;
   private removals = 2;
+  private drops = 2;
   private serial = 0;
 
   constructor(
@@ -234,6 +237,47 @@ export class World {
     return { outcome: chosen.tag, values };
   }
 
+  /**
+   * A value the vault turns out not to have when it is asked for it. One that
+   * no probe can find was held by nobody else, so it is gone with all that
+   * rests on it. While a person's request is open the vault keeps its values.
+   */
+  private drop(name: string): void {
+    const compiled = this.ceremony.compiled;
+    const fact = compiled.factIndex.get(name);
+    if (fact === undefined || this.drops === 0 || !this.values.has(name)) {
+      return;
+    }
+    const last = this.entries.at(-1);
+    if (
+      last?.kind === "begin" &&
+      last.work.kind === "act" &&
+      compiled.operators[
+        compiled.operatorIndex.get(last.work.operator) as number
+      ]?.human
+    ) {
+      return;
+    }
+    if (this.next(8) !== 0) return;
+    this.drops -= 1;
+    this.values.delete(name);
+    tally["values dropped"] += 1;
+    if ((compiled.discoverable & (1 << fact)) !== 0) return;
+    for (const gone of this.remove(compiled.above[fact] as number)) {
+      this.stale.add(gone);
+    }
+  }
+
+  private readonly kept = memoryVault(this.values);
+
+  readonly vault: Vault = {
+    ...this.kept,
+    get: async (name) => {
+      this.drop(name);
+      return this.kept.get(name);
+    },
+  };
+
   /** What every caller of this run is given. */
   deps() {
     return {
@@ -354,6 +398,7 @@ export class World {
             }
             // Not findable from nothing: only what is stored can be confirmed.
             const stored = await context.read(name);
+            if (!this.held.has(name)) return { held: false };
             if (stored === undefined) {
               this.problems.push(`${name} holds with no stored value`);
               return { held: false };
@@ -533,7 +578,51 @@ export const tally = {
   "expired as retry": 0,
   "expired as blocked": 0,
   "expired as terminal": 0,
+  "values dropped": 0,
+  "values found again": 0,
+  "values reported lost": 0,
 };
+
+/** -1, 0 or 1 as `next` is below, equal to or above `prev` in dictionary order. */
+function compare(next: readonly number[], prev: readonly number[]): number {
+  for (let i = 0; i < prev.length; i += 1) {
+    const difference = (next[i] as number) - (prev[i] as number);
+    if (difference !== 0) return Math.sign(difference);
+  }
+  return 0;
+}
+
+/**
+ * The measure that makes a run end, over the journal as it was written. No
+ * entry raises it. An entry that ends work lowers it, except where a probe has
+ * found again a fact that was held all along and only its value was missing.
+ */
+function checkRank(
+  compiled: Ceremony["compiled"],
+  entries: readonly JournalEntry[],
+): void {
+  let mind = replay(compiled, []);
+  entries.forEach((entry, index) => {
+    const next = replay(compiled, entries.slice(0, index + 1));
+    const before = rank(compiled, mind);
+    const after = rank(compiled, next);
+    const moved = compare(after, before);
+    const step = `entry ${index} ${JSON.stringify(entry)} takes the rank from ${before.join(",")} to ${after.join(",")}`;
+    assert.ok(moved <= 0, step);
+    if (entry.kind === "end" && entry.result.kind !== "custody") {
+      const { result } = entry;
+      const again =
+        result.kind === "probe" &&
+        result.result === "held" &&
+        (mind.held & (1 << (compiled.factIndex.get(result.fact) as number))) !==
+          0;
+      if (again) tally["values found again"] += 1;
+      else assert.ok(moved < 0, step);
+      if (result.kind === "lost") tally["values reported lost"] += 1;
+    }
+    mind = next;
+  });
+}
 
 async function drive(world: World): Promise<Ended> {
   let answer: HumanAnswer | undefined;
@@ -607,6 +696,7 @@ export async function runAndCheck(
   }
 
   world.entries.forEach((entry, index) => assert.equal(entry.seq, index));
+  checkRank(compiled, world.entries);
   for (let i = 1; i < world.entries.length; i += 1) {
     const previous = world.entries[i - 1] as JournalEntry;
     const current = world.entries[i] as JournalEntry;
