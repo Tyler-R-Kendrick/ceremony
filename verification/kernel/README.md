@@ -8,9 +8,10 @@ several callers on one run, and values the vault no longer has.
 
     verification/kernel/check.sh
 
-runs every config and compares it with the row it has in that script. It takes
-about five minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>`
-runs one.
+runs every config and compares it with the row it has in that script, then asks
+two checkers about every flow (see "The second checker"). It takes about ten
+minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>` runs one
+config.
 
 ## Leases.tla: leases, stages and claims
 
@@ -82,6 +83,47 @@ it likes; a probe may fail; the environment may take the fact away once.
 values from the vault each time, and may find one missing. A lost reply takes
 effect at once or never; `model.ts` plays the ones that land late, and plays
 missing values for whole ceremonies.
+
+## The second checker
+
+`check` in `src/kernel/model.ts` and `decide` and `absorb` in
+`src/kernel/policy.ts` are written in one language by one hand. `toTla`
+(`src/kernel/tla.ts`) states the same ceremony, world, controller and
+properties as a TLA+ module, from the declaration alone. `second-checker.ts`
+runs TLC on it and compares three things with `check`: the endings reached, the
+outcomes reported and the properties violated. Any difference fails the run. It
+means one of the two is wrong, and the one that is wrong is what to change.
+
+    node --no-experimental-webstorage --import tsx verification/kernel/second-checker.ts
+
+`ONLY=passkey` runs the rows with that in their name, `FUZZ_SEED` changes what
+is generated.
+
+| Rows                 | What they show                                                             |
+| -------------------- | -------------------------------------------------------------------------- |
+| every flow           | The two agree on what is shipped                                           |
+| a flow with bounds   | They mean the same by each bound                                           |
+| `generated sound`    | They agree on declarations nobody wrote                                    |
+| `generated unsound`  | They agree where a lint rule is broken and a property fails                |
+| `mistake`            | Each property can fail in both: one mistake is made in the controller of each |
+
+| In the module                              | In the code                                               |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `Plan`, `Settle`, `Spread`                 | `plan` in `plan.ts`                                       |
+| `RightCommand`, `Pick`, `Relied`           | `decide` in `policy.ts`                                   |
+| `After*`, `Stale`, `Charged`, `NoRepeats`  | `absorb` in `policy.ts`                                   |
+| `Distance`, `Nearer`, `stuck`              | `rank` in `policy.ts` and its use in `check`              |
+| `StepOf`, `Drop`, `ReportLost`             | `inCustody` in `run.ts`; `stepFor` and `drops` in `model.ts` |
+| `Landing`, `Removal`, `Probe`, `Act`       | `successors` and `replies` in `model.ts`                  |
+| `pass = "few"`, `"helped"`, `StillPossible` | the second pass of `check`                               |
+
+**Bounds.** Those of `check`. A flow of more than 100,000 states is compared for
+every combination of up to four faults, and its line says so.
+
+**Left out.** `one-owner` and everything else that needs two callers. The
+number of states is not compared, as the two do not cut a run into the same
+states. Both follow one description of the rules, so a mistake in that
+description is in both.
 
 ## Configs
 
