@@ -306,9 +306,12 @@ that fit on the last one run out. An interface that shows a fact with no
 declared bound is refused.
 
 Scope: the rules hold to within 1/64 px. Text is measured by a fixed character
-advance, and that is what the layout assumes about the font: a character takes
-at most 0.62 of the font size, so text fits, and at least 0.6, so a body line
-is no longer than its rule says.
+advance, and that is what the layout asks of the page: a character takes at
+most 0.62 of the font size, so text fits, and at least 0.6, so a body line is
+no longer than its rule says. A font list alone does not promise that: Consolas,
+which a browser on Windows may use for `monospace`, takes 0.55. The page sets
+`letter-spacing: calc(0.61em - 1ch)` on every element it lays out, which makes a
+character take 0.61 in any fixed-width font.
 
 ## In the browser
 

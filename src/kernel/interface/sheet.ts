@@ -83,16 +83,17 @@ const EDGE = GUTTER - CLEARANCE;
 /** Every rule holds to within this much of a pixel. */
 export const TOLERANCE = 1 / 64;
 /**
- * Advance of one character as a share of the font size. The renderer uses a
- * fixed-width font; this is a little more than such fonts take, so the model
- * never fits more on a line than the browser does. With `NARROWEST` it is what
- * the layout assumes about the font, and the browser properties check it.
+ * The most one character takes, its letter spacing included, as a share of the
+ * font size. The model never fits more on a line than the browser does. With
+ * `NARROWEST` it is what the layout asks of the renderer. Fixed-width fonts
+ * differ by more than this, so the renderer spaces its letters to keep within
+ * the two, and the browser properties check that it does.
  */
 export const CHARACTER = 0.62;
 /**
- * The least a fixed-width font the page asks for takes for one character, as a
- * share of the font size. A line holds the most characters in this font, so
- * the length of a line of body text is counted in it.
+ * The least one character takes, its letter spacing included, as a share of
+ * the font size. A line holds the most characters at this advance, so the
+ * length of a line of body text is counted in it.
  */
 const NARROWEST = 0.6;
 /** The most characters on one line of body text. */
