@@ -69,7 +69,10 @@ the moment its lease runs out, one minute after it began. Until then the step
 is another caller's work, not a crash: a second `advance` returns
 `{ status: "busy", until }` and changes nothing. From `until` on the step is
 taken for a crash and the run goes on. A reply that comes in after that is
-refused with `JournalConflict`, and nothing of it reaches the vault. `now` in
+refused with `JournalConflict`, and nothing of it reaches the vault. What a
+result changes in the vault is leased the same way, from its journal entry until
+the last change is made. A caller that fails without dying, because its journal
+or vault rejected a call, gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
 ## What was compared
@@ -197,10 +200,11 @@ What it found that stays a limit:
 
 - **A lease is a guess about time.** A machine step that is still out when its
   lease ends can run again beside the first, so an adapter must give up well
-  within the minute. Callers on different machines must agree on the time to
-  within that margin. Two callers that go on at the same moment race for the
-  journal: one wins, the other is rejected with `JournalConflict` before its
-  step runs.
+  within the minute. The same holds for a vault: a change that lands after the
+  lease can undo what a later caller stored. Callers on different machines
+  must agree on the time to within that margin. Two callers that go on at the
+  same moment race for the journal: one wins, the other is rejected with
+  `JournalConflict` before its step runs.
 - **A write that lands late.** In the model a lost reply's effect happens at
   once or never. A provider that applies a timed-out request after the retry
   can still leave two.
