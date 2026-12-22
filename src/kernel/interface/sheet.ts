@@ -2,12 +2,13 @@
  * The layout of one ceremony interface, and the rules it must keep.
  *
  * A human step's interface (title, body, fields, actions) is laid out by one
- * straight-line program in the container's width, the reader's font scale and
- * the length of each value it shows. The copy is the interface's own, so its
- * lengths are constants of the program; a shown value's length is an input,
- * from nothing up to the longest its fact declares. The rules below are
- * quantities that must never go negative; they are proved for every width,
- * scale and length in the stated range, not sampled.
+ * straight-line program in the container's width, the reader's font scale, the
+ * most a character of the page's font takes, and the length of each value it
+ * shows. The copy is the interface's own, so its lengths are constants of the
+ * program; a shown value's length is an input, from nothing up to the longest
+ * its fact declares. The rules below are quantities that must never go
+ * negative; they are proved for every width, scale, font and length in the
+ * stated range, not sampled.
  */
 import { isBound, type InterfaceSpec } from "../ceremony.js";
 import { exact } from "./algebras.js";
@@ -38,6 +39,11 @@ export interface Rule {
 export interface SheetLayout {
   readonly tape: Tape;
   readonly boxes: Readonly<Record<string, BoxRefs>>;
+  /**
+   * Every box once, in the order a page puts them in its document, which is
+   * the order Tab and a screen reader go through them.
+   */
+  readonly order: readonly string[];
   readonly height: Ref;
   readonly rules: readonly Rule[];
   readonly domain: Domain;
@@ -50,11 +56,34 @@ export interface SheetOptions {
   readonly longest?: Readonly<Record<string, number>>;
   /** Give a shown value the lines it needs. Off shows why it must. */
   readonly wrapShown?: boolean;
+  /** Place the primary action before the others. Off shows why it must be. */
+  readonly primaryFirst?: boolean;
+  /** Put actions in the document as they are placed. Off, as they are declared. */
+  readonly tabAsPlaced?: boolean;
+  /** Keep a line of body text short enough to follow. Off shows why it must be. */
+  readonly limitBody?: boolean;
+  /**
+   * Make each action in a row as wide as its label. Off, they get equal shares
+   * of the row and one height, and a label that wraps leaves the baseline.
+   */
+  readonly fitActions?: boolean;
   readonly domain?: Domain;
 }
 
-/** Narrowest phone to a wide desktop column; default text size to doubled. */
-export const SHEET_DOMAIN: Domain = { width: [320, 1280], scale: [1, 2] };
+/**
+ * Narrowest phone to a wide desktop column; default text size to doubled.
+ *
+ * `advance` is the most one character takes, its letter spacing included, as a
+ * share of the font size. The renderer measures it: only it knows the font. A
+ * line that holds a count of the widest character holds that count of any, so
+ * the model never fits more on a line than the browser does. The range goes
+ * from a narrow fixed-width font to the percent sign of a bold Verdana.
+ */
+export const SHEET_DOMAIN: Domain = {
+  width: [320, 1280],
+  scale: [1, 2],
+  advance: [0.5, 1.3],
+};
 
 const GUTTER = 16;
 const TARGET = 44;
@@ -67,12 +96,20 @@ const EDGE = GUTTER - CLEARANCE;
 /** Every rule holds to within this much of a pixel. */
 export const TOLERANCE = 1 / 64;
 /**
- * Advance of one character as a share of the font size. The renderer uses a
- * fixed-width font; this is a little more than such fonts take, so the model
- * never fits more on a line than the browser does. It is the layout's one
- * assumption about the font, and the browser properties check it.
+ * What a character of body text is counted at when the length of its lines is
+ * limited, as a share of the font size: this, or `advance` where that is less.
+ * In a fixed-width font it is no more than any character takes. In a
+ * proportional one a line of narrow letters can hold more than it counts.
  */
-export const CHARACTER = 0.62;
+const COUNTED = 0.6;
+/** The most characters on one line of body text. */
+const MEASURE = 75;
+/** The smallest phone screen the primary action is to be reached on. */
+const SCREEN = { width: 320, height: 568 };
+/** An interface whose content ends by here must show its primary action there. */
+const SCREEN_CONTENT = 400;
+/** How far apart two baselines may be and still look like one. */
+const LEVEL = 0.2;
 /** Room a line must have to spare before the model trusts the text to fit on it. */
 const SPARE = 0.5;
 
@@ -134,6 +171,12 @@ export function sheetLayout(
 ): SheetLayout {
   const wrapActions = options.wrapActions ?? true;
   const wrapShown = options.wrapShown ?? true;
+  const primary = spec.actions.find(({ emphasis }) => emphasis === "primary");
+  /** The actions from left to right in a row, or from top to bottom. */
+  const placed =
+    primary === undefined || !(options.primaryFirst ?? true)
+      ? spec.actions
+      : [primary, ...spec.actions.filter((action) => action !== primary)];
   const shown = (spec.shows ?? []).map((fact) => {
     const longest = options.longest?.[fact];
     if (!isBound(longest)) {
@@ -144,16 +187,21 @@ export function sheetLayout(
     return { fact, longest };
   });
   const domain: Domain = {
-    ...(options.domain ?? SHEET_DOMAIN),
+    ...SHEET_DOMAIN,
+    ...options.domain,
     ...Object.fromEntries(
       shown.map(({ fact, longest }) => [`length:${fact}`, [0, longest]]),
     ),
   };
   const [narrowest] = domain.width as readonly [number, number];
-  const [, largest] = domain.scale as readonly [number, number];
+  const [smallest, largest] = domain.scale as readonly [number, number];
+  const [thinnest, widest] = domain.advance as readonly [number, number];
   const t = new Tape();
   const width = t.input("width");
   const scale = t.input("scale");
+  const advance = t.input("advance");
+  /** The most a character takes, in pixels, for each pixel of unscaled font size. */
+  const em = t.mul(advance, scale);
   const rules: Rule[] = [];
   const boxes: Record<string, BoxRefs> = {};
 
@@ -164,22 +212,22 @@ export function sheetLayout(
   ]);
   const smallestContent = narrowest - 2 * GUTTER;
 
+  /** Characters sure to fit on a line of `room` pixels when each takes `each`. */
+  const holds = (room: number, each: number): number =>
+    Math.max(1, Math.floor((room - SPARE) / each));
+
   /**
    * Lines `words` needs in `room`, wrapping at spaces as a browser does. The
    * copy is fixed, so for each line count there is a least room in which it
-   * fits, and the count is one step per such threshold.
+   * fits, and the count is one step per such threshold. `fewest` is a number
+   * of characters that fit on a line everywhere in the range.
    */
   const lines = (
     words: string,
     font: number,
     room: Ref,
-    least: number,
+    fewest: number,
   ): Ref => {
-    const advance = CHARACTER * font;
-    const fewest = Math.max(
-      1,
-      Math.floor((least - SPARE) / (advance * largest)),
-    );
     const most = wrappedLines(words, fewest);
     const steps = wrapThresholds(words, most).map(
       (capacity) =>
@@ -188,7 +236,7 @@ export function sheetLayout(
           t.step(
             t.sum(
               [
-                [capacity * advance, scale],
+                [capacity * font, em],
                 [-1, room],
               ],
               SPARE,
@@ -204,13 +252,15 @@ export function sheetLayout(
     words: string,
     font: number,
     top: Ref,
+    room: Ref = content,
+    fewest: number = holds(smallestContent, font * widest * largest),
   ): BoxRefs => {
     const box: BoxRefs = {
       x: pad,
       y: top,
-      width: content,
+      width: room,
       height: t.mul(
-        lines(words, font, content, smallestContent),
+        lines(words, font, room, fewest),
         t.affine(scale, LINE * font),
       ),
     };
@@ -227,8 +277,41 @@ export function sheetLayout(
   order.push(["title", title]);
   let last = title;
   if (spec.body.length > 0) {
-    last = text("body", spec.body, BODY_FONT, below(last, GAP));
+    /** What a character of the body is counted at, in pixels. */
+    const counted = t.min(
+      t.affine(scale, COUNTED * BODY_FONT),
+      t.affine(em, BODY_FONT),
+    );
+    const limited = t.min(content, t.affine(counted, MEASURE));
+    last =
+      (options.limitBody ?? true)
+        ? text(
+            "body",
+            spec.body,
+            BODY_FONT,
+            below(last, GAP),
+            limited,
+            Math.min(
+              holds(smallestContent, BODY_FONT * widest * largest),
+              // The limit and the text grow together with the scale, so the
+              // pixels to spare weigh the most at the smallest.
+              holds(
+                MEASURE * Math.min(COUNTED, widest) * BODY_FONT * smallest,
+                BODY_FONT * widest * smallest,
+              ),
+            ),
+          )
+        : text("body", spec.body, BODY_FONT, below(last, GAP));
     order.push(["body", last]);
+    rules.push({
+      name: `body lines are at most ${MEASURE} characters`,
+      harm: "a line is so long that the eye loses the start of the next",
+      quantity:
+        spec.body.length <= MEASURE
+          ? t.constant(MEASURE - spec.body.length)
+          : // Less room than one character more would take.
+            t.less(t.affine(counted, MEASURE + 1, -SPARE), last.width),
+    });
   }
 
   /**
@@ -237,22 +320,21 @@ export function sheetLayout(
    * over the advance, less one. The value is given a line past `k` where its
    * length reaches `k` times what the layout counts on.
    */
-  const advance = CHARACTER * BODY_FONT;
   const surePerLine = t.sum(
     [
       [1, content],
-      [-advance, scale],
+      [-BODY_FONT, em],
     ],
     -SPARE,
   );
   const fewestPerLine = Math.max(
     1,
-    (smallestContent - SPARE) / (advance * largest) - 1,
+    (smallestContent - SPARE) / (BODY_FONT * widest * largest) - 1,
   );
   for (const { fact, longest } of shown) {
     const name = `shows:${fact}`;
     const length = t.input(`length:${fact}`);
-    const taken = t.affine(t.mul(length, scale), advance);
+    const taken = t.affine(t.mul(length, em), BODY_FONT);
     const most = Math.floor(longest / fewestPerLine + 1e-6) + 1;
     /** For each `k` up to `most`: zero or more where `k` lines are too few. */
     const beyond = Array.from({ length: most }, (_, index) =>
@@ -275,8 +357,8 @@ export function sheetLayout(
       .map((over, index) =>
         t.sum([
           [index + 1, content],
-          [-(index + 1) * CHARACTER * BODY_FONT, scale],
-          [-CHARACTER * BODY_FONT, t.mul(length, scale)],
+          [-(index + 1) * BODY_FONT, em],
+          [-BODY_FONT, t.mul(length, em)],
           [1, over],
         ]),
       )
@@ -306,7 +388,12 @@ export function sheetLayout(
   for (const field of spec.fields ?? []) {
     // The label wraps like any other text; the control sits under it.
     const label = t.mul(
-      lines(field.label, BODY_FONT, content, smallestContent),
+      lines(
+        field.label,
+        BODY_FONT,
+        content,
+        holds(smallestContent, BODY_FONT * widest * largest),
+      ),
       t.affine(scale, LINE * BODY_FONT),
     );
     const box: BoxRefs = {
@@ -332,22 +419,27 @@ export function sheetLayout(
   }
 
   // Two characters more than the label, so one line is never a tight fit.
-  const natural = spec.actions.map((action) =>
+  const natural = placed.map((action) =>
     t.max(
-      t.affine(
-        scale,
-        (action.label.length + 2) * CHARACTER * BODY_FONT,
-        BUTTON_PADDING,
-      ),
+      t.affine(em, (action.label.length + 2) * BODY_FONT, BUTTON_PADDING),
       t.constant(TARGET),
     ),
   );
+  const gaps = GAP * (placed.length - 1);
   const needed = t.sum(
     natural.map((size) => [1, size] as const),
-    GAP * (spec.actions.length - 1),
+    gaps,
   );
-  const inline = t.step(t.sub(content, needed));
+  /** What a row of the actions leaves free of the column; negative where they do not fit. */
+  const free = t.sub(content, needed);
+  const inline = t.step(free);
   const top = below(last, 3 * GAP);
+  const fitActions = options.fitActions ?? true;
+  const share = t.affine(content, 1 / placed.length, -gaps / placed.length);
+  // A row holds every label and two characters more for each, so an equal
+  // share of it holds at least the average label and two characters.
+  const averageLabel =
+    placed.reduce((sum, { label }) => sum + label.length, 0) / placed.length;
 
   /**
    * The actions laid out one way: side by side, or stacked. Both are computed
@@ -369,8 +461,12 @@ export function sheetLayout(
     const needs: Ref[] = [];
     let x = pad;
     let y = top;
-    spec.actions.forEach((action, index) => {
-      const actionWidth = sideBySide ? (natural[index] as Ref) : content;
+    placed.forEach((action, index) => {
+      const actionWidth = !sideBySide
+        ? content
+        : fitActions
+          ? (natural[index] as Ref)
+          : share;
       // Side by side a button is its label and two characters wide, so the
       // label needs one line; stacked, it wraps in the column's width.
       const need = lines(
@@ -378,8 +474,19 @@ export function sheetLayout(
         BODY_FONT,
         t.affine(actionWidth, 1, -BUTTON_PADDING),
         sideBySide
-          ? (action.label.length + 2) * CHARACTER * BODY_FONT * largest
-          : smallestContent - BUTTON_PADDING,
+          ? // The room and the label grow together with the font, so the
+            // pixels to spare weigh the most in the smallest.
+            holds(
+              ((fitActions ? action.label.length : averageLabel) + 2) *
+                BODY_FONT *
+                thinnest *
+                smallest,
+              BODY_FONT * thinnest * smallest,
+            )
+          : holds(
+              smallestContent - BUTTON_PADDING,
+              BODY_FONT * widest * largest,
+            ),
       );
       const count = wrapActions ? need : t.constant(1);
       needs.push(need);
@@ -409,6 +516,16 @@ export function sheetLayout(
           GAP,
         );
     });
+    if (sideBySide && !fitActions) {
+      const height = arranged
+        .map((box) => box.height)
+        .reduce((tallest, each) => t.max(tallest, each));
+      return {
+        boxes: arranged.map((box) => ({ ...box, height })),
+        counts,
+        needs,
+      };
+    }
     return { boxes: arranged, counts, needs };
   };
   const beside = arrange(true);
@@ -416,7 +533,7 @@ export function sheetLayout(
   const either = (quantity: (arrangement: typeof beside) => Ref): Ref =>
     t.blend(inline, quantity(beside), quantity(stacked));
 
-  const actionBoxes: BoxRefs[] = spec.actions.map((action, index) => {
+  const actionBoxes: BoxRefs[] = placed.map((action, index) => {
     const pick = (side: keyof BoxRefs): Ref =>
       either((arrangement) => (arrangement.boxes[index] as BoxRefs)[side]);
     const box: BoxRefs = {
@@ -454,21 +571,32 @@ export function sheetLayout(
       {
         name: `action ${action.id} keeps the right gutter`,
         harm: "the button touches or leaves the right edge",
-        quantity: either((m) =>
-          t.sum(
+        quantity: either((m) => {
+          const left = t.sum(
             [
               [1, width],
               [-1, own(m).x],
               [-1, own(m).width],
             ],
             -EDGE,
-          ),
-        ),
+          );
+          // A row is drawn only where `free` is not negative, and there
+          // `free` is its own ReLU. In its place the ReLU says so to the
+          // prover, which otherwise has to find it out along the whole edge
+          // between a row that fits and one that does not.
+          return m === beside && fitActions
+            ? t.sum([
+                [1, left],
+                [-1, free],
+                [1, t.relu(free)],
+              ])
+            : left;
+        }),
       },
     );
     if (index > 0) {
       rules.push({
-        name: `action ${action.id} clears action ${spec.actions[index - 1]?.id}`,
+        name: `action ${action.id} clears action ${placed[index - 1]?.id}`,
         harm: "two buttons overlap or touch",
         quantity: t.blend(
           inline,
@@ -490,8 +618,93 @@ export function sheetLayout(
           ),
         ),
       });
+      // A button centres its label, so the first line of a label is as far
+      // down as half the room the label leaves in its button.
+      const textTop = (at: number): Ref =>
+        t.sum([
+          [1, (beside.boxes[at] as BoxRefs).y],
+          [0.5, (beside.boxes[at] as BoxRefs).height],
+          [(-LINE * BODY_FONT) / 2, t.mul(beside.needs[at] as Ref, scale)],
+        ]);
+      const lower = t.sub(textTop(index), textTop(index - 1));
+      rules.push({
+        name: `action ${action.id} shares a baseline with action ${placed[index - 1]?.id}`,
+        harm: "the labels of buttons in a row sit at different heights",
+        // Stacked buttons are in no row.
+        quantity: t.blend(
+          inline,
+          t.affine(t.max(lower, t.affine(lower, -1)), -1, LEVEL),
+          t.constant(LEVEL),
+        ),
+      });
     }
     return box;
+  });
+
+  if (primary !== undefined) {
+    const reached = actionBoxes[placed.indexOf(primary)] as BoxRefs;
+    rules.push({
+      name: `action ${primary.id} is reachable without scrolling`,
+      harm: `a person with a ${SCREEN.width} by ${SCREEN.height} screen does not see the main button`,
+      // Zero or more where the button ends on the screen, where the content is
+      // too long for this to be asked, and where the page is wider than the
+      // screen by a pixel or more.
+      quantity: t.max(
+        t.max(
+          t.affine(bottom(reached), -1, SCREEN.height),
+          t.affine(bottom(last), 1, -SCREEN_CONTENT),
+        ),
+        t.affine(width, 1, -SCREEN.width - 1),
+      ),
+    });
+  }
+
+  const tabbed = (options.tabAsPlaced ?? true) ? placed : spec.actions;
+  const inOrder = [
+    ...order.map(([name]) => name),
+    ...tabbed.map(({ id }) => `action:${id}`),
+  ];
+  // From one control to the next, in the order Tab reaches them: to the right
+  // within a row of actions, and down everywhere else.
+  const stops = [
+    ...(spec.fields ?? []).map((field) => {
+      const box = boxes[`field:${field.name}`] as BoxRefs;
+      return {
+        name: `field:${field.name}`,
+        row: false,
+        beside: box,
+        stacked: box,
+      };
+    }),
+    ...tabbed.map((action) => {
+      const at = placed.indexOf(action);
+      return {
+        name: `action:${action.id}`,
+        row: true,
+        beside: beside.boxes[at] as BoxRefs,
+        stacked: stacked.boxes[at] as BoxRefs,
+      };
+    }),
+  ];
+  stops.slice(1).forEach((to, index) => {
+    const from = stops[index] as (typeof stops)[number];
+    const down = (upper: BoxRefs, lower: BoxRefs): Ref =>
+      t.sub(lower.y, bottom(upper));
+    rules.push({
+      name: `${to.name} follows ${from.name} in reading order`,
+      harm: "Tab jumps back over what a person has yet to read",
+      quantity: t.blend(
+        inline,
+        from.row && to.row
+          ? t.sum([
+              [1, to.beside.x],
+              [-1, from.beside.x],
+              [-1, from.beside.width],
+            ])
+          : down(from.beside, to.beside),
+        down(from.stacked, to.stacked),
+      ),
+    });
   });
 
   for (const [name, box] of order) {
@@ -504,14 +717,7 @@ export function sheetLayout(
       {
         name: `${name} keeps the right gutter`,
         harm: `${name} touches or leaves the right edge`,
-        quantity: t.sum(
-          [
-            [1, width],
-            [-1, box.x],
-            [-1, box.width],
-          ],
-          -EDGE,
-        ),
+        quantity: t.less(t.sub(width, box.x, -EDGE), box.width),
       },
     );
   }
@@ -550,10 +756,11 @@ export function sheetLayout(
   return {
     tape: t,
     boxes,
+    order: inOrder,
     height,
     rules: rules.map((rule) => ({
       ...rule,
-      quantity: t.affine(rule.quantity, 1, TOLERANCE),
+      quantity: t.shift(rule.quantity, TOLERANCE),
     })),
     domain,
   };
@@ -565,17 +772,21 @@ export interface Measured {
 }
 
 /**
- * Where everything goes at one width, one scale and one `length:<fact>` for
- * each value shown: what the renderer draws.
+ * Where everything goes at one width, one scale, one `advance` measured from
+ * the font and one `length:<fact>` for each value shown: what the renderer
+ * draws. A renderer that states no `advance` gets the widest one proved: room
+ * is left over, and no text is cut off.
  */
 export function measure(
   layout: SheetLayout,
   at: Readonly<Record<string, number>> & {
     readonly width: number;
     readonly scale: number;
+    readonly advance?: number;
   },
 ): Measured {
-  const values = run(layout.tape, exact, at);
+  const [, widest] = layout.domain.advance as readonly [number, number];
+  const values = run(layout.tape, exact, { advance: widest, ...at });
   const read = (ref: Ref): number => values[ref] as number;
   return {
     height: read(layout.height),
@@ -612,7 +823,7 @@ export type SheetProof =
     };
 
 /**
- * Every rule, for every width, scale and length in the layout's range.
+ * Every rule, for every width, scale, font and length in the layout's range.
  *
  * The lines of a shown value move everything under it by the same amount, so
  * its length cancels out of every rule but its own. Rules that rest on the
@@ -644,12 +855,21 @@ export function proveSheet(layout: SheetLayout): SheetProof {
     const rule = rules[proof.quantity] as Rule;
     if (proof.status === "refuted") {
       // An input the rule does not rest on may be anything in its range.
-      const least = Object.entries(layout.domain).map(([name, [lo]]) => [
-        name,
-        lo,
-      ]);
-      const at = { ...Object.fromEntries(least), ...proof.at };
-      return { status: "refuted", rule, at, value: proof.value };
+      const least = Object.entries(layout.domain).map(
+        ([name, [lo]]) => [name, lo] as const,
+      );
+      let at = { ...Object.fromEntries(least), ...proof.at };
+      let value = proof.value;
+      // Where the rule is broken for the least value of an input too, that is
+      // the case to show: a phone rather than a wide window.
+      for (const [name, lo] of least) {
+        const simpler = { ...at, [name]: lo };
+        const found = run(layout.tape, exact, simpler)[rule.quantity] as number;
+        if (found >= 0) continue;
+        at = simpler;
+        value = found;
+      }
+      return { status: "refuted", rule, at, value };
     }
     undecided ??= {
       status: "undecided",
