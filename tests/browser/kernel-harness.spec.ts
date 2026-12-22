@@ -4,20 +4,28 @@
  * text, a run that another caller is on, and what a person meets that no box
  * shows: the length of a real line, where Tab goes, and where labels sit. The
  * page is drawn in each font stack of the harness, and what it tells the
- * layout about its font is compared with what the browser draws.
+ * layout about its font is compared with what the browser draws. Two of the
+ * properties an exploration checks are tried on pages that break them.
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { FONT_STACKS, type FontStack } from "../../examples/kernel/fonts.js";
 import { SHEET_DOMAIN } from "../../src/kernel/interface/sheet.js";
 import { test as base, expect, type Page } from "../fixtures/browser-test.js";
+import { buttonSides } from "../kernel/support.js";
 
-/** Each test has a harness of its own: runs and values live in its process. */
-const test = base.extend<{ harness: string }>({
-  harness: async ({}, use) => {
+/**
+ * Each test has a harness of its own: runs and values live in its process.
+ * `handOffMs` is how long a person has for each step that sends them to
+ * GitHub; the harness reads it from `HAND_OFF_MS`.
+ */
+const test = base.extend<{ harness: string; handOffMs: number | undefined }>({
+  handOffMs: [undefined, { option: true }],
+  harness: async ({ handOffMs }, use) => {
     const reserved = createServer().listen(0, "127.0.0.1");
     await once(reserved, "listening");
     const { port } = reserved.address() as AddressInfo;
@@ -29,7 +37,13 @@ const test = base.extend<{ harness: string }>({
       ["--import", "tsx", `${root}examples/kernel/server.ts`],
       {
         cwd: root,
-        env: { ...process.env, PORT: String(port) },
+        env: {
+          ...process.env,
+          PORT: String(port),
+          ...(handOffMs === undefined
+            ? {}
+            : { HAND_OFF_MS: String(handOffMs) }),
+        },
         stdio: ["ignore", "pipe", "inherit"],
       },
     );
@@ -336,27 +350,6 @@ async function declarePrimaryLast(page: Page): Promise<void> {
   });
 }
 
-/** The lines the browser drew the text of `selector` in, top to bottom. */
-const linesOf = (page: Page, selector: string): Promise<string[]> =>
-  page.evaluate((selector) => {
-    const text = document.querySelector(selector)?.firstChild;
-    if (!(text instanceof Text)) throw new Error(`no text in ${selector}`);
-    const lines: { top: number; words: string }[] = [];
-    for (let index = 0; index < text.data.length; index += 1) {
-      const range = document.createRange();
-      range.setStart(text, index);
-      range.setEnd(text, index + 1);
-      const rect = range.getClientRects()[0];
-      const last = lines[lines.length - 1];
-      if (rect && (last === undefined || rect.top > last.top + 2)) {
-        lines.push({ top: rect.top, words: "" });
-      }
-      const line = lines[lines.length - 1];
-      if (line) line.words += text.data[index];
-    }
-    return lines.map(({ words }) => words.trimEnd());
-  }, selector);
-
 async function registerApp(
   page: Page,
   harness: string,
@@ -371,20 +364,403 @@ async function registerApp(
   );
 }
 
-test("no line of body text is longer than 75 characters in the browser's own font", async ({
+/** The most characters on one line of body text. */
+const MEASURE = 75;
+
+/** Lines of body text over `MEASURE` characters, by the width they appear at. */
+interface BodyLines {
+  readonly over: readonly string[];
+  /** The most characters on a line at the widest page and default text size. */
+  readonly widest: number;
+}
+
+/**
+ * Count the characters the browser draws on each line of the body, at widths
+ * from the narrowest page to the widest and at every text size.
+ */
+const bodyLines = (page: Page): Promise<BodyLines> =>
+  page.evaluate((measure) => {
+    const stage = document.querySelector<HTMLElement>("#stage");
+    const larger = document.querySelector<HTMLElement>("#scale");
+    if (stage === null || larger === null) throw new Error("no stage");
+    const over: string[] = [];
+    let widest = 0;
+    for (let width = 320; width <= 1280; width += 10) {
+      stage.style.width = `${width}px`;
+      for (let size = 0; size < 3; size += 1) {
+        // Drawn before this returns, for the width the stage has now.
+        larger.click();
+        const { scale } = document.body.dataset;
+        const text = stage.querySelector('[data-box="body"]')
+          ?.firstChild as Text;
+        let top = Number.NEGATIVE_INFINITY;
+        let from = 0;
+        const end = (to: number): void => {
+          const { length } = text.data.slice(from, to).trim();
+          if (length > measure) over.push(`${length} at ${width} and ${scale}`);
+          if (width === 1280 && scale === "1") {
+            widest = Math.max(widest, length);
+          }
+          from = to;
+        };
+        for (let index = 0; index < text.length; index += 1) {
+          const range = document.createRange();
+          range.setStart(text, index);
+          range.setEnd(text, index + 1);
+          const rect = range.getClientRects()[0];
+          if (rect === undefined || rect.top <= top + 2) continue;
+          if (index > 0) end(index);
+          top = rect.top;
+        }
+        end(text.length);
+      }
+    }
+    return { over, widest };
+  }, MEASURE);
+
+/** Make every interface the page is sent say `body`. */
+async function declareBody(page: Page, body: string): Promise<void> {
+  await page.route("**/api/*", async (route) => {
+    const response = await route.fetch();
+    const status = await response.json();
+    if (status.request) status.request.interface.body = body;
+    await route.fulfill({ response, json: status });
+  });
+}
+
+/**
+ * Bodies of more than one line. Nobody writes the last two; a limit that holds
+ * for them rests on the letters a line has, not on what letters are like on
+ * average.
+ */
+const BODIES = {
+  "its own words": undefined,
+  "the narrowest letters": "ill till fill it is still ".repeat(10).trim(),
+  "narrow letters and then wide ones": `${"ill till fill it is still ".repeat(7)}${"WWW MMMM WW ".repeat(12).trim()}`,
+};
+
+for (const [font, copy] of FONTS.flatMap((font) =>
+  (Object.keys(BODIES) as (keyof typeof BODIES)[]).map(
+    (copy) => [font, copy] as const,
+  ),
+)) {
+  test(`no line of body text is longer than ${MEASURE} characters as the browser draws it, with ${copy} in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    test.setTimeout(90_000);
+    const body = BODIES[copy];
+    if (body !== undefined) await declareBody(page, body);
+    await registerApp(page, inFont(harness, font));
+    const text = await page.locator('[data-box="body"]').textContent();
+    // Otherwise the body is short enough to prove nothing.
+    expect(text?.length).toBeGreaterThan(MEASURE);
+    if (body !== undefined) expect(text).toBe(body);
+    const { over, widest } = await bodyLines(page);
+    expect(over).toEqual([]);
+    // Lines of a few words would keep the limit and be no easier to follow.
+    if (copy !== "narrow letters and then wide ones") {
+      expect(widest).toBeGreaterThanOrEqual(45);
+    }
+  });
+}
+
+/**
+ * The properties of `examples/kernel/properties.ts` that look at one state, as
+ * functions of the page as it is. Bombadil's own library exists only inside
+ * its program, so what the file takes from it is stood in for here.
+ */
+let properties: Promise<string> | undefined;
+const bundled = (): Promise<string> =>
+  (properties ??= build({
+    entryPoints: [
+      fileURLToPath(
+        new URL("../../examples/kernel/properties.ts", import.meta.url),
+      ),
+    ],
+    bundle: true,
+    format: "iife",
+    globalName: "kernelProperties",
+    platform: "browser",
+    target: "es2022",
+    write: false,
+    plugins: [
+      {
+        name: "bombadil-stand-in",
+        setup(builder) {
+          builder.onResolve({ filter: /^@antithesishq\// }, ({ path }) => ({
+            path,
+            namespace: "stand-in",
+          }));
+          builder.onLoad({ filter: /.*/, namespace: "stand-in" }, () => ({
+            contents: `
+              const formula = (holds) => ({
+                holds,
+                implies: () => formula(),
+                within: () => formula(),
+              });
+              export const always = (holds) => formula(holds);
+              export const now = () => formula();
+              export const next = () => formula();
+              export const eventually = () => formula();
+              export const actions = () => ({ when: () => ({}) });
+              export const extract = (read) => ({
+                get current() {
+                  return read({ document, window });
+                },
+              });
+            `,
+          }));
+        },
+      },
+    ],
+  }).then(({ outputFiles }) => outputFiles[0]?.text ?? ""));
+
+/** Whether the property called `name` holds on the page as it is now. */
+async function holds(page: Page, name: string): Promise<boolean> {
+  const script = await bundled();
+  return page.evaluate(
+    ([source, property]) => {
+      const all = new Function(`${source}; return kernelProperties;`)() as {
+        [name: string]: { holds?: () => boolean } | undefined;
+      };
+      const found = all[property as string]?.holds;
+      if (typeof found !== "function") {
+        throw new Error(`no property "${property}" of one state`);
+      }
+      return found();
+    },
+    [script, name],
+  );
+}
+
+for (const font of FONTS) {
+  test(`the property that no character is wider than measured fails where the page states no measure, in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    await registerApp(page, inFont(harness, font));
+    const property = "noCharacterIsWiderThanMeasured";
+    const state = (advance: string | null): Promise<void> =>
+      page.locator("#stage").evaluate((stage, value) => {
+        if (value === null) stage.removeAttribute("data-advance");
+        else stage.setAttribute("data-advance", value);
+      }, advance);
+    const stated = await page.locator("#stage").getAttribute("data-advance");
+    expect(await holds(page, property)).toBe(true);
+    await state("0.1");
+    expect(await holds(page, property)).toBe(false);
+    for (const nothing of [null, "", "wide"]) {
+      await state(nothing);
+      expect(await holds(page, property), `with ${nothing} stated`).toBe(false);
+    }
+    await state(stated);
+    expect(await holds(page, property)).toBe(true);
+  });
+
+  test(`the property on the length of a body line counts the characters drawn, in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await registerApp(page, inFont(harness, font));
+    const property = "bodyLinesAreShortEnoughToFollow";
+    /** Draw the body as one line of `count` characters, most of them narrow. */
+    const line = (count: number): Promise<number> =>
+      page.locator('[data-box="body"]').evaluate((body, length) => {
+        body.textContent = `W${"i".repeat(length - 1)}`;
+        (body as HTMLElement).style.width = "max-content";
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        return range.getClientRects().length;
+      }, count);
+    expect(await line(MEASURE)).toBe(1);
+    expect(await holds(page, property)).toBe(true);
+    expect(await line(MEASURE + 1)).toBe(1);
+    expect(await holds(page, property)).toBe(false);
+  });
+}
+
+/**
+ * What does not fit in the step at each pixel from the narrowest page to the
+ * widest, at every text size: a text larger than what holds it, or a field's
+ * control that leaves its box, or leaves over anything but whole lines for the
+ * label, which is when the page and the layout differ on its size or margin.
+ */
+const misfits = (page: Page) =>
+  page.evaluate(() => {
+    const stage = document.querySelector<HTMLElement>("#stage");
+    const larger = document.querySelector<HTMLElement>("#scale");
+    if (stage === null || larger === null) throw new Error("no stage");
+    const found: string[] = [];
+    const drawn = new Set<string>();
+    for (let width = 320; width <= 1280; width += 1) {
+      stage.style.width = `${width}px`;
+      for (let size = 0; size < 3; size += 1) {
+        // Drawn before this returns, for the width the stage has now.
+        larger.click();
+        const { scale } = document.body.dataset;
+        const [x = 0, , title = 0] = (
+          stage.querySelector<HTMLElement>('[data-box="title"]')?.dataset
+            .model ?? ""
+        )
+          .split(",")
+          .map(Number);
+        drawn.add(`${2 * x + title} at ${scale}`);
+        for (const box of stage.querySelectorAll<HTMLElement>("[data-box]")) {
+          const at = `${box.dataset.box} at ${width} and ${scale}`;
+          const held = box.querySelector("button") ?? box;
+          const range = document.createRange();
+          range.selectNodeContents(held);
+          const text = range.getBoundingClientRect();
+          const outer = held.getBoundingClientRect();
+          const left = outer.left + held.clientLeft;
+          const top = outer.top + held.clientTop;
+          if (
+            held.scrollHeight > held.clientHeight + 1 ||
+            held.scrollWidth > held.clientWidth + 1 ||
+            text.top < top - 1 ||
+            text.bottom > top + held.clientHeight + 1 ||
+            text.left < left - 1 ||
+            text.right > left + held.clientWidth + 1
+          ) {
+            found.push(at);
+          }
+          const input = box.querySelector("input");
+          if (input !== null) {
+            const style = getComputedStyle(input);
+            const control = input.getBoundingClientRect();
+            const rest =
+              outer.height -
+              control.height -
+              Number.parseFloat(style.marginTop);
+            const line = Number.parseFloat(style.lineHeight);
+            if (
+              control.bottom > outer.bottom + 1 ||
+              Math.abs(rest - Math.round(rest / line) * line) > 0.5
+            ) {
+              found.push(`the control of ${at}`);
+            }
+          }
+        }
+      }
+    }
+    return { found, drawn: [...drawn] };
+  });
+
+for (const font of FONTS) {
+  test(`no button's content is larger than the button, nor any text than its box, at any pixel of width and any text size, in the ${font} font stack`, async ({
+    page,
+    harness,
+  }) => {
+    test.setTimeout(120_000);
+    const every = Array.from({ length: 961 }, (_, index) =>
+      ["1.5", "2", "1"].map((scale) => `${320 + index} at ${scale}`),
+    ).flat();
+    await page.goto(inFont(harness, font));
+    const found: string[] = [];
+    for (const operator of ["chooseTarget", "registerApp", "installApp"]) {
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-operator",
+        operator,
+      );
+      const swept = await misfits(page);
+      // Every width and size was drawn: none was measured on a stale page.
+      expect(swept.drawn.toSorted()).toEqual(every.toSorted());
+      found.push(...swept.found.map((what) => `${operator} ${what}`));
+      await settled(page);
+      if (operator === "chooseTarget") {
+        await page.getByRole("textbox").fill("octo");
+      }
+      await page.locator('#stage button[data-emphasis="primary"]').click();
+    }
+    expect(found).toEqual([]);
+  });
+}
+
+test("a button's padding and border take exactly what the layout keeps for them", async ({
   page,
   harness,
 }) => {
   await registerApp(page, harness);
-  for (const width of [320, 768, 1024, 1280]) {
-    await resize(page, width, 900);
-    const lines = await linesOf(page, '[data-box="body"]');
-    // Otherwise the body was short enough to prove nothing.
-    expect(lines.join(" ").length).toBeGreaterThan(75);
-    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(
-      75,
-    );
+  for (const scale of ["1", "1.5", "2"]) {
+    await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
+    const buttons = await page
+      .locator("#stage button")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const style = getComputedStyle(element);
+          const sum = (...properties: string[]): number =>
+            properties
+              .map((name) => Number.parseFloat(style.getPropertyValue(name)))
+              .reduce((total, each) => total + each, 0);
+          return {
+            sides: sum(
+              "padding-left",
+              "padding-right",
+              "border-left-width",
+              "border-right-width",
+            ),
+            ends: sum(
+              "padding-top",
+              "padding-bottom",
+              "border-top-width",
+              "border-bottom-width",
+            ),
+          };
+        }),
+      );
+    expect(buttons).toHaveLength(3);
+    for (const { sides, ends } of buttons) {
+      expect(sides).toBeCloseTo(buttonSides(), 3);
+      // The layout adds this to the lines of a label.
+      expect(ends).toBeLessThanOrEqual(20);
+    }
+    await page.getByRole("button", { name: "Larger text" }).click();
   }
+});
+
+test.describe("with a deadline on what a person does at GitHub", () => {
+  test.use({ handOffMs: 2_000 });
+
+  for (const operator of ["registerApp", "installApp"])
+    test(`a request of ${operator} closes by itself on the page, with nobody acting`, async ({
+      page,
+      harness,
+    }) => {
+      await registerApp(page, harness);
+      if (operator === "installApp") {
+        await page.locator('[data-box="action:create"] button').click();
+      }
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-operator",
+        operator,
+      );
+      const step = page.locator("ceremony-step");
+      const request = await step.getAttribute("data-request");
+      expect(request).toBeTruthy();
+      const answers: string[] = [];
+      page.on("request", (sent) => {
+        if (sent.postData()?.includes("action")) answers.push(sent.url());
+      });
+      // Nothing is clicked, typed or resized from here on.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              (first) =>
+                document.body.dataset.phase === "ended" ||
+                (document.body.dataset.phase === "awaiting" &&
+                  document
+                    .querySelector("ceremony-step")
+                    ?.getAttribute("data-request") !== first),
+              request,
+            ),
+          { timeout: 8_000 },
+        )
+        .toBe(true);
+      expect(answers).toEqual([]);
+    });
 });
 
 test("a primary action declared last is on the first screen, and Tab goes from box to box as they are read", async ({

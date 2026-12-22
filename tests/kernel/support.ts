@@ -11,6 +11,7 @@ import {
   type OperatorDecl,
   type OutcomeDecl,
 } from "../../src/kernel/index.js";
+import { measure, sheetLayout } from "../../src/kernel/interface/sheet.js";
 
 export const options = {
   seed: Number(process.env.FUZZ_SEED ?? 20261116),
@@ -18,6 +19,32 @@ export const options = {
 };
 assert.ok(Number.isInteger(options.seed));
 assert.ok(Number.isInteger(options.numRuns) && options.numRuns > 0);
+
+/**
+ * What the layout keeps beside the label of a button for the page's padding
+ * and border, both sides together, in pixels. It is read off a button in a
+ * row, whose width is this much and a multiple of what a character takes, so
+ * the tests need no number of their own. That the page draws exactly this much
+ * is checked in `tests/browser/kernel-harness.spec.ts`.
+ */
+export function buttonSides(): number {
+  const layout = sheetLayout({
+    title: "Connect",
+    body: "",
+    actions: [
+      {
+        id: "go",
+        label: "Connect an account",
+        outcome: "ok",
+        emphasis: "primary",
+      },
+    ],
+  });
+  const wide = (advance: number): number =>
+    measure(layout, { width: 1280, scale: 1, advance }).boxes["action:go"]
+      ?.width ?? Number.NaN;
+  return 2 * wide(0.5) - wide(1);
+}
 
 /** Compile a declaration without refusing it, to show what each lint rule prevents. */
 export function unchecked(decl: CeremonyDecl): Ceremony {

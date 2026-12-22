@@ -38,7 +38,7 @@ import {
   githubAppAccess,
   githubUserAccess,
 } from "../../src/kernel/flows/github-app.js";
-import { options } from "./support.js";
+import { buttonSides, options } from "./support.js";
 
 type Build =
   | {
@@ -400,6 +400,7 @@ for (const [id, spec, longest] of interfaces) {
       width: 320,
       scale: 1,
       advance: 0.62,
+      narrow: 0.62,
       ...lengthInputs(longest),
     });
     for (const [name, box] of Object.entries(boxes)) {
@@ -449,7 +450,7 @@ test("without wrapping, the prover finds the phone and text size that cut a labe
   assert.ok(button);
   assert.ok(
     label.length * advanceAt(proof.at) * 16 * (proof.at.scale as number) >
-      button.width - 34,
+      button.width - buttonSides(),
   );
 });
 
@@ -459,6 +460,9 @@ const anyAdvance = fc.oneof(
   fc.double({ min: 0.55, max: 1.15, noNaN: true }),
 );
 
+/** The least a character takes on average over a full line of body text. */
+const anyNarrow = fc.double({ min: 0.3, max: 0.8, noNaN: true });
+
 test("measured boxes obey the rules at sampled widths, scales and fonts", () => {
   fc.assert(
     fc.property(
@@ -466,8 +470,9 @@ test("measured boxes obey the rules at sampled widths, scales and fonts", () => 
       fc.double({ min: 320, max: 1280, noNaN: true }),
       fc.double({ min: 1, max: 2, noNaN: true }),
       anyAdvance,
+      anyNarrow,
       share,
-      ([, spec, longest], width, scale, advance, part) => {
+      ([, spec, longest], width, scale, advance, narrow, part) => {
         const layout = sheetLayout(spec, { longest });
         const lengths = Object.fromEntries(
           Object.entries(longest).map(([name, most]) => [
@@ -479,6 +484,7 @@ test("measured boxes obey the rules at sampled widths, scales and fonts", () => 
           width,
           scale,
           advance,
+          narrow: Math.min(narrow, advance),
           ...lengthInputs(lengths),
         });
         const boxes = Object.entries(drawn.boxes);
@@ -539,6 +545,7 @@ const drawing = fc
     width: fc.double({ min: 320, max: 1280, noNaN: true }),
     scale: fc.double({ min: 1, max: 2, noNaN: true }),
     advance: anyAdvance,
+    narrow: anyNarrow,
   })
   .map((at) => {
     const lengths = {
@@ -552,6 +559,7 @@ const drawing = fc
         width: at.width,
         scale: at.scale,
         advance: at.advance,
+        narrow: Math.min(at.narrow, at.advance),
         ...lengthInputs(lengths),
       },
     };
