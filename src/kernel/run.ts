@@ -6,6 +6,10 @@
  * process that dies anywhere resumes by reading it back. Work that was begun
  * and never ended is treated as "may have happened", which is the one honest
  * reading of a crash.
+ *
+ * A machine step is leased while it is out. Until its lease runs out it is
+ * another caller's work in flight and not a crash, so a second caller is told
+ * to wait. The journal then refuses the reply of a caller that was given up on.
  */
 import {
   bits,
@@ -120,9 +124,25 @@ export type JournalResult =
   /** First entry of a run: facts no probe can check whose values the vault holds. */
   | { readonly kind: "custody"; readonly facts: readonly string[] };
 
+/** Whose a machine step is, and the moment from which it is nobody's. */
+export interface Lease {
+  readonly owner: string;
+  /** Milliseconds on the clock of `RunDeps.now`. */
+  readonly until: number;
+}
+
+/** How long a machine step may be out before it is taken for a crash. */
+export const LEASE_MS = 60_000;
+
 /** Names and tags only. No fact value is ever written here. */
 export type JournalEntry =
-  | { readonly seq: number; readonly kind: "begin"; readonly work: JournalWork }
+  | {
+      readonly seq: number;
+      readonly kind: "begin";
+      readonly work: JournalWork;
+      /** On every machine step. A person's step is open to any caller. */
+      readonly lease?: Lease;
+    }
   | {
       readonly seq: number;
       readonly kind: "end";
@@ -204,13 +224,23 @@ export type RunStatus =
       readonly failure: Failure;
       readonly leftBehind: readonly string[];
     }
-  | { readonly status: "awaiting"; readonly request: InterfaceRequest };
+  | { readonly status: "awaiting"; readonly request: InterfaceRequest }
+  /**
+   * Another caller's machine step is in flight. This call changed nothing and
+   * took no answer; call again once the clock reaches `until`, or sooner.
+   */
+  | { readonly status: "busy"; readonly until: number };
 
 export interface RunDeps<F extends Facts, O extends Operators> {
   readonly runId: string;
   readonly adapters: Adapters<F, O>;
   readonly journal: Journal;
   readonly vault: Vault;
+  /**
+   * The clock leases are measured on, in milliseconds. Every caller of one run
+   * must read the same time. The default is the time of day.
+   */
+  readonly now?: () => number;
 }
 
 /** A journal written for another declaration is refused, not misread. */
@@ -300,6 +330,8 @@ function leftBehind(compiled: Compiled, mind: Mind): string[] {
 /**
  * Drive the ceremony until it ends or needs a person. Call again with the
  * person's answer, or with nothing after a crash; both are the same call.
+ * While another caller's machine step is in flight it returns "busy". Rejects
+ * with JournalConflict when another caller has moved the run on meanwhile.
  */
 export async function advance<F extends Facts, O extends Operators>(
   ceremony: Ceremony<F, O>,
@@ -309,6 +341,20 @@ export async function advance<F extends Facts, O extends Operators>(
   const compiled = ceremony.compiled;
   const entries = (await deps.journal.read()).slice();
   let mind = replay(compiled, entries);
+  const now = deps.now ?? Date.now;
+
+  // Someone else's step, not a crash: nothing is written and nothing is run.
+  const tail = entries.at(-1);
+  if (
+    tail?.kind === "begin" &&
+    tail.lease !== undefined &&
+    now() < tail.lease.until
+  ) {
+    return { status: "busy", until: tail.lease.until };
+  }
+
+  const owner = globalThis.crypto.randomUUID();
+  const lease = (): Lease => ({ owner, until: now() + LEASE_MS });
   const factName = (index: number): string =>
     compiled.factNames[index] as string;
   const operatorAt = (index: number): CompiledOperator =>
@@ -316,7 +362,7 @@ export async function advance<F extends Facts, O extends Operators>(
 
   const write = async (
     entry:
-      | { kind: "begin"; work: JournalWork }
+      | { kind: "begin"; work: JournalWork; lease?: Lease }
       | { kind: "end"; result: JournalResult },
   ): Promise<void> => {
     const full = { seq: entries.length, ...entry } as JournalEntry;
@@ -354,8 +400,8 @@ export async function advance<F extends Facts, O extends Operators>(
    * committed the very outcome it was staged for; any other stage found
    * there is someone else's and is dropped.
    */
-  const stageKey = (op: CompiledOperator, opened: number): string =>
-    `#staged:${deps.runId}:${op.id}:${opened}`;
+  const stageKey = (work: string, opened: number): string =>
+    `#staged:${deps.runId}:${work}:${opened}`;
 
   interface Staged {
     readonly outcome: string;
@@ -363,27 +409,60 @@ export async function advance<F extends Facts, O extends Operators>(
   }
 
   const staged = async (
-    op: CompiledOperator,
+    work: string,
     opened: number,
   ): Promise<Staged | undefined> =>
-    (await deps.vault.get(stageKey(op, opened))) as Staged | undefined;
+    (await deps.vault.get(stageKey(work, opened))) as Staged | undefined;
 
-  const promote = async (
-    op: CompiledOperator,
-    opened: number,
-    committed: string,
-  ): Promise<void> => {
-    const stage = await staged(op, opened);
+  type WorkResult = Extract<JournalResult, { kind: "probe" | "act" }>;
+  /** The declared name of the work, and how it ended. */
+  const ending = (result: WorkResult): readonly [string, string] =>
+    result.kind === "probe"
+      ? [result.fact, result.result]
+      : [result.operator, result.outcome];
+
+  const promote = async (opened: number, result: WorkResult): Promise<void> => {
+    const [work, committed] = ending(result);
+    const stage = await staged(work, opened);
     if (stage === undefined) return;
     if (stage.outcome === committed) {
-      for (const f of bits(op.establishes)) {
-        await deps.vault.put(factName(f), stage.values[factName(f)]);
+      for (const [name, value] of Object.entries(stage.values)) {
+        await deps.vault.put(name, value);
       }
-      for (const f of bits(op.consumes)) {
-        await deps.vault.delete(factName(f));
+      if (result.kind === "act") {
+        for (const f of bits(operatorNamed(compiled, work).consumes)) {
+          await deps.vault.delete(factName(f));
+        }
       }
     }
-    await deps.vault.delete(stageKey(op, opened));
+    await deps.vault.delete(stageKey(work, opened));
+  };
+
+  /**
+   * End the work begun at `opened`. When another caller ended it first, that
+   * ending stands, and a stage for any other outcome is dropped here because
+   * nobody will come back for it.
+   */
+  const commit = async (opened: number, result: WorkResult): Promise<void> => {
+    try {
+      await write({ kind: "end", result });
+    } catch (error) {
+      if (error instanceof JournalConflict) {
+        const [work] = ending(result);
+        const ended = (await deps.journal.read())[opened + 1];
+        const stage = await staged(work, opened);
+        if (
+          stage !== undefined &&
+          ended?.kind === "end" &&
+          (ended.result.kind === "probe" || ended.result.kind === "act") &&
+          ending(ended.result)[1] !== stage.outcome
+        ) {
+          await deps.vault.delete(stageKey(work, opened));
+        }
+      }
+      throw error;
+    }
+    await promote(opened, result);
   };
 
   /**
@@ -424,17 +503,13 @@ export async function advance<F extends Facts, O extends Operators>(
         kept[name] = seen.value;
       }
       if (tag !== DEFECT_TAG) {
-        await deps.vault.put(stageKey(op, opened), {
+        await deps.vault.put(stageKey(op.id, opened), {
           outcome: tag,
           values: kept,
         });
       }
     }
-    await write({
-      kind: "end",
-      result: { kind: "act", operator: op.id, outcome: tag },
-    });
-    await promote(op, opened, tag);
+    await commit(opened, { kind: "act", operator: op.id, outcome: tag });
   };
 
   /**
@@ -464,7 +539,12 @@ export async function advance<F extends Facts, O extends Operators>(
 
   const probe = async (fact: number): Promise<void> => {
     const name = factName(fact);
-    await write({ kind: "begin", work: { kind: "probe", fact: name } });
+    const opened = entries.length;
+    await write({
+      kind: "begin",
+      work: { kind: "probe", fact: name },
+      lease: lease(),
+    });
     let result: "held" | "absent" | "error";
     try {
       const adapter = (
@@ -480,21 +560,28 @@ export async function advance<F extends Facts, O extends Operators>(
         // other answer is broken and nothing of it is kept.
         const value = await valueOf(name, seen.value);
         if (value.ok) {
-          await deps.vault.put(name, value.value);
+          await deps.vault.put(stageKey(name, opened), {
+            outcome: "held",
+            values: { [name]: value.value },
+          });
           result = "held";
         } else {
           result = "error";
         }
       } else {
-        for (const f of bits(compiled.above[fact] as number)) {
-          await deps.vault.delete(factName(f));
-        }
         result = "absent";
       }
     } catch {
       result = "error";
     }
-    await write({ kind: "end", result: { kind: "probe", fact: name, result } });
+    // Only once the journal took the result: a caller whose lease ran out may
+    // not touch what another one has since put in the vault.
+    await commit(opened, { kind: "probe", fact: name, result });
+    if (result === "absent") {
+      for (const f of bits(compiled.above[fact] as number)) {
+        await deps.vault.delete(factName(f));
+      }
+    }
   };
 
   /**
@@ -526,39 +613,31 @@ export async function advance<F extends Facts, O extends Operators>(
   const before = entries[entries.length - 2];
   if (
     last?.kind === "end" &&
-    last.result.kind === "act" &&
-    before?.kind === "begin" &&
-    before.work.kind === "act"
+    (last.result.kind === "probe" || last.result.kind === "act") &&
+    before?.kind === "begin"
   ) {
-    await promote(
-      operatorNamed(compiled, last.result.operator),
-      entries.length - 2,
-      last.result.outcome,
-    );
+    await promote(entries.length - 2, last.result);
   }
 
   if (mind.pending !== null) {
     const pending = mind.pending;
+    const at = entries.length - 1;
     if (pending.kind === "probe") {
-      await write({
-        kind: "end",
-        result: {
-          kind: "probe",
-          fact: factName(pending.fact),
-          result: "error",
-        },
+      await commit(at, {
+        kind: "probe",
+        fact: factName(pending.fact),
+        result: "error",
       });
     } else {
       const op = operatorAt(pending.op);
-      const at = entries.length - 1;
-      const stage = await staged(op, at);
+      const stage = await staged(op.id, at);
       if (stage !== undefined) {
         // The work finished and the process died before saying so.
-        await write({
-          kind: "end",
-          result: { kind: "act", operator: op.id, outcome: stage.outcome },
+        await commit(at, {
+          kind: "act",
+          operator: op.id,
+          outcome: stage.outcome,
         });
-        await promote(op, at, stage.outcome);
       } else if (op.human) {
         const open = await request(op, pending.attempt, at);
         if (answer === undefined || answer.requestId !== open.requestId) {
@@ -611,6 +690,7 @@ export async function advance<F extends Facts, O extends Operators>(
     await write({
       kind: "begin",
       work: { kind: "act", operator: op.id, attempt: command.attempt },
+      ...(op.human ? {} : { lease: lease() }),
     });
     if (op.human) {
       return {
