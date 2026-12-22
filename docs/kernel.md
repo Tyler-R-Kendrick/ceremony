@@ -106,7 +106,7 @@ declared outcomes.
 | Durable execution (Workflow, Temporal)   | Replay, timers, retries                               | Durability of a script. It resumes the position; it does not ask whether the position still makes sense  |
 | Session types, choreographies            | Protocol fidelity between parties, no deadlock        | Describes the conversation, not what to do when the world changed between two messages                   |
 | Workflow nets and soundness              | A precise meaning of "always able to finish"          | The right property, taken; the net itself would be a second artefact to keep in step                     |
-| TLA+ for the whole design                | Mature checker, good counterexamples                  | A model beside the code drifts. Used here for the existing code, where the model is the only option      |
+| TLA+ for the whole design                | Mature checker, good counterexamples                  | A model beside the code drifts. Used here for existing code, and generated as a second checker           |
 | Planning with nondeterministic outcomes  | Fallback as policy, "reach the goal whatever happens" | Taken: this is the controller. The declarations are the planning domain                                  |
 | Build systems (Make, Shake)              | Do only what is out of date                           | Taken: a probe is an up-to-date check, a fact is a target                                                |
 
@@ -164,6 +164,14 @@ Scope, stated plainly:
   combination of up to three. MCP authorization has close to two million states
   under unbounded faults, so the tests check up to four. The result reports the
   bound (`faultDepth`). The other twenty-six flows are explored without one.
+- **A second checker.** `toTla` (`src/kernel/tla.ts`) states a ceremony, its
+  world, the controller and every property but `one-owner` as a TLA+ module,
+  from the declaration alone. `verification/kernel/check.sh` asks TLC about
+  every flow and compares the endings reached, the outcomes reported and the
+  properties violated with what `check` found. A flow of more than 100,000
+  states is compared for every combination of up to four faults. The two share
+  the declaration and this description of the rules, so a mistake in the
+  description itself would be in both.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
