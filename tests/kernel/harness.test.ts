@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { check, derive, type Ceremony } from "../../src/kernel/index.js";
 import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
@@ -62,6 +63,8 @@ test("the browser properties name exactly the values each interface shows, with 
 
 interface Awaiting {
   readonly status: string;
+  /** The moment the request closes, on the harness's clock. */
+  readonly wakeAt?: number;
   readonly request: {
     readonly requestId: string;
     readonly operator: string;
@@ -75,6 +78,7 @@ interface Awaiting {
 /** The harness in a process of its own, and the page's one call to it. */
 async function harness(
   t: TestContext,
+  environment: Readonly<Record<string, string>> = {},
 ): Promise<(answer: object) => Promise<Awaiting>> {
   const reserved = createServer().listen(0, "127.0.0.1");
   await once(reserved, "listening");
@@ -87,7 +91,7 @@ async function harness(
     ["--import", "tsx", `${root}examples/kernel/server.ts`],
     {
       cwd: root,
-      env: { ...process.env, PORT: String(port) },
+      env: { ...process.env, PORT: String(port), ...environment },
       stdio: ["ignore", "pipe", "inherit"],
     },
   );
@@ -153,6 +157,60 @@ test("an account name longer than its bound is asked for again, never cut short 
   assert.deepEqual(accepted.request.shown, {
     target: { text: "octo", longest: 39 },
   });
+});
+
+/** How long a person has at GitHub, short enough to wait for. */
+const HAND_OFF_MS = 1_500;
+
+/**
+ * A harness whose hand-offs close after `HAND_OFF_MS`, waiting for the person
+ * to install the app: a step that is asked for again once it has closed.
+ */
+async function handedOff(t: TestContext) {
+  const send = await harness(t, { HAND_OFF_MS: String(HAND_OFF_MS) });
+  const asked = await send({});
+  const register = await send({
+    requestId: asked.request.requestId,
+    action: "continue",
+    fields: { login: "octo" },
+  });
+  const before = Date.now();
+  const open = await send({
+    requestId: register.request.requestId,
+    action: "create",
+  });
+  const after = Date.now();
+  assert.equal(open.request.operator, "installApp");
+  return { send, open, before, after };
+}
+
+test("the harness tells the page when a request closes, and says the same each time it is asked", async (t) => {
+  const { send, open, before, after } = await handedOff(t);
+  const { wakeAt } = open;
+  assert.ok(wakeAt !== undefined, "the harness does not say when it closes");
+  assert.ok(wakeAt >= before + HAND_OFF_MS && wakeAt <= after + HAND_OFF_MS);
+  assert.equal((await send({})).wakeAt, wakeAt);
+});
+
+test("the harness closes a request at its deadline with nobody asking, and takes no answer to it afterwards", async (t) => {
+  const { send, open, after } = await handedOff(t);
+  // Nothing is sent for most of the time a second request would be open for.
+  await setTimeout(1.6 * HAND_OFF_MS);
+  const asked = Date.now();
+  const next = await send({
+    requestId: open.request.requestId,
+    action: "install",
+  });
+  assert.equal(next.status, "awaiting");
+  assert.equal(next.request.operator, "installApp");
+  assert.notEqual(next.request.requestId, open.request.requestId);
+  // One that opened only when it was asked for would close this long after.
+  assert.ok(next.wakeAt !== undefined);
+  assert.ok(
+    next.wakeAt < asked + HAND_OFF_MS,
+    "the request was open past its deadline until somebody asked",
+  );
+  assert.ok(next.wakeAt <= after + 2 * HAND_OFF_MS + 500);
 });
 
 test("the browser properties allow exactly the endings the model checker finds", () => {

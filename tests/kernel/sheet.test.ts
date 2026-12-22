@@ -27,7 +27,7 @@ import {
 } from "../../src/kernel/interface/sheet.js";
 import { exact } from "../../src/kernel/interface/algebras.js";
 import { run, Tape, type Ref } from "../../src/kernel/interface/tape.js";
-import { options } from "./support.js";
+import { buttonSides, options } from "./support.js";
 
 const DOMAIN: Domain = {
   ...SHEET_DOMAIN,
@@ -177,10 +177,14 @@ const CONTENT = 400;
 /** The most characters on one line of body text. */
 const MEASURE = 75;
 /**
- * The least a line of body text is counted in, in ems. A font whose widest
- * character takes less fits more on a line, and is counted in that.
+ * The layout's input `narrow`: the least a character takes on average over any
+ * 76 characters in a row of the body, as a share of the font size. Only the
+ * page can measure it, as it does `advance`. A line of 76 characters is at
+ * least 76 times this wide, so a narrower body holds no more than 75, whatever
+ * the font. In a fixed-width font it is `advance`; in a proportional one it is
+ * about half of that.
  */
-const NARROWEST = 0.6;
+const NARROW = [0.3, 0.45, FIXED, 0.8];
 
 type Kind = "tab" | "reach" | "body" | "baseline";
 
@@ -230,6 +234,7 @@ function judge(
     readonly width: number;
     readonly scale: number;
     readonly advance: number;
+    readonly narrow: number;
   },
 ): Record<Kind, Verdict> {
   const { boxes } = measure(layout, at);
@@ -262,7 +267,7 @@ function judge(
       ? "kept"
       : verdict(bottom(box(`action:${primary.id}`)) - SCREEN.height);
 
-  const character = Math.min(NARROWEST, at.advance) * 16 * at.scale;
+  const character = at.narrow * 16 * at.scale;
   const perLine = Math.min(
     spec.body.length,
     boxes.body === undefined ? 0 : boxes.body.width / character,
@@ -274,7 +279,7 @@ function judge(
     const button = box(`action:${id}`);
     const lines = wrappedLines(
       label,
-      Math.max(1, Math.floor((button.width - 34 - room) / advance)),
+      Math.max(1, Math.floor((button.width - buttonSides() - room) / advance)),
     );
     return button.y + (button.height - lines * 1.5 * 16 * at.scale) / 2;
   };
@@ -344,7 +349,7 @@ const uneven: InterfaceSpec = {
   ],
 };
 
-const wide = { width: 1280, scale: 1, advance: FIXED };
+const wide = { width: 1280, scale: 1, advance: FIXED, narrow: FIXED };
 
 test("the primary action comes first wherever it is declared, the others keep their order, and the page is told the order", () => {
   const { order } = sheetLayout(lastly);
@@ -361,18 +366,25 @@ test("the primary action comes first wherever it is declared, the others keep th
   assert.ok(at("go") < at("other") && at("other") < at("later"));
 });
 
-test("body text is as wide as 75 characters allow and the page has room for, and no wider", () => {
+test("body text is as wide as 75 characters of its font allow and the page has room for, and no wider", () => {
   const layout = sheetLayout(lastly);
-  for (const scale of [1, 1.5, 2]) {
+  for (const [scale, narrow] of [1, 1.5, 2].flatMap((scale) =>
+    NARROW.map((narrow) => [scale, narrow] as const),
+  )) {
     for (let width = 320; width <= 1280; width += 40) {
-      const { boxes } = measure(layout, { width, scale, advance: FIXED });
+      const { boxes } = measure(layout, {
+        width,
+        scale,
+        advance: Math.max(FIXED, narrow),
+        narrow,
+      });
       const body = boxes.body as Box;
       const column = boxes.title as Box;
-      const drawn = `${body.width}px at ${width} and ${scale}`;
+      const drawn = `${body.width}px at ${width}, ${scale} and ${narrow}`;
       assert.equal(body.x, column.x);
-      assert.ok(body.width < (MEASURE + 1) * NARROWEST * 16 * scale, drawn);
+      assert.ok(body.width < (MEASURE + 1) * narrow * 16 * scale, drawn);
       // A column of a few words would keep the rule and be no easier to read.
-      const readable = 60 * FIXED * 16 * scale;
+      const readable = 60 * narrow * 16 * scale;
       assert.ok(body.width >= Math.min(column.width, readable) - 0.1, drawn);
     }
   }
@@ -446,6 +458,7 @@ for (const kind of KINDS) {
       width: proof.at.width as number,
       scale: proof.at.scale as number,
       advance: proof.at.advance ?? FIXED,
+      narrow: proof.at.narrow ?? FIXED,
     };
     assert.notEqual(judge(spec, layout, at)[kind], "kept");
   });
@@ -492,6 +505,27 @@ const anyAdvance = fc.oneof(
   fc.double({ min: 0.55, max: 1.15, noNaN: true }),
 );
 
+/** The least a character takes on average over a full line, from a condensed font up. */
+const anyNarrow = fc.oneof(
+  fc.constantFrom(...NARROW),
+  fc.double({ min: 0.3, max: 0.8, noNaN: true }),
+);
+
+test("the proof covers full lines of narrow letters in a condensed font and of wide ones in a wide font", () => {
+  for (const domain of [SHEET_DOMAIN, sheetLayout(lastly).domain]) {
+    const range = domain.narrow;
+    assert.ok(range, "the layout does not take what a full line takes");
+    assert.ok(range[0] <= 0.3 && range[1] >= 0.8, range.join(" to "));
+  }
+  // A range no rule rests on would be covered and prove nothing.
+  const layout = sheetLayout(lastly);
+  const widths = [0.3, 0.8].map(
+    (narrow) =>
+      measure(layout, { ...wide, advance: 0.8, narrow }).boxes.body?.width ?? 0,
+  );
+  assert.ok((widths[0] as number) < (widths[1] as number), widths.join());
+});
+
 test("the proof covers what a character takes in every font from a narrow fixed-width one to a wide bold one", () => {
   for (const domain of [SHEET_DOMAIN, sheetLayout(lastly).domain]) {
     const range = domain.advance;
@@ -520,8 +554,14 @@ test("every text is given the lines it needs in a font of any width, and no more
         fc.double({ min: 1, max: 2, noNaN: true }),
       ),
       anyAdvance,
-      (spec, width, scale, advance) => {
-        const { boxes } = measure(sheetLayout(spec), { width, scale, advance });
+      anyNarrow,
+      (spec, width, scale, advance, narrow) => {
+        const { boxes } = measure(sheetLayout(spec), {
+          width,
+          scale,
+          advance,
+          narrow: Math.min(narrow, advance),
+        });
         const line = 1.5 * 16 * scale;
         const control = Math.max(44, 44 * scale) + 4;
         const texts = [
@@ -538,7 +578,7 @@ test("every text is given the lines it needs in a font of any width, and no more
             name: `action:${id}`,
             words: label,
             size: 16,
-            padding: 34,
+            padding: buttonSides(),
             rest: 20,
           })),
         ];
@@ -601,12 +641,18 @@ test("each rule is negative exactly where the boxes show it broken, for any copy
         fc.double({ min: 1, max: 2, noNaN: true }),
       ),
       anyAdvance,
-      (spec, variant, width, scale, advance) => {
+      anyNarrow,
+      (spec, variant, width, scale, advance, narrow) => {
         const layout = sheetLayout(
           spec,
           variant === undefined ? {} : variants[variant].options,
         );
-        const at = { width, scale, advance };
+        const at = {
+          width,
+          scale,
+          advance,
+          narrow: Math.min(narrow, advance),
+        };
         const found = judge(spec, layout, at);
         const stated = quantities(layout, at);
         for (const kind of KINDS) {
@@ -621,7 +667,7 @@ test("each rule is negative exactly where the boxes show it broken, for any copy
             broken[kind] += 1;
             assert.ok(stated[kind] < 0, `${kind} is broken: ${stated[kind]}`);
           }
-          // The body rule may leave more room for a narrow font than this.
+          // The body rule keeps half a pixel to spare, which may be more than this.
           if (found[kind] === "kept" && kind !== "body") {
             assert.ok(stated[kind] >= 0, `${kind} is kept: ${stated[kind]}`);
           }
