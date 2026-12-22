@@ -15,6 +15,11 @@
  * changes for one that is gone first claims them in the journal, so of several
  * callers that resume at once only one touches the vault. A caller that fails
  * without dying gives its lease up.
+ *
+ * A person's request may have a deadline. It is fixed in the journal when the
+ * request is opened. There is no timer here: `advance` says when to wake the run,
+ * and any call from that moment on records the declared outcome in place of
+ * whatever answer it carries. Calling early, or more than once, changes nothing.
  */
 import {
   bits,
@@ -147,6 +152,11 @@ export type JournalEntry =
       readonly work: JournalWork;
       /** On every machine step. A person's step is open to any caller. */
       readonly lease?: Lease;
+      /**
+       * On a person's step that declares `expires`: the moment, on the clock of
+       * `RunDeps.now`, from which its request takes no answer.
+       */
+      readonly closesAt?: number;
     }
   | {
       readonly seq: number;
@@ -219,10 +229,9 @@ export interface InterfaceRequest {
 /**
  * What came back for an open request. `action` is what the person chose: it
  * has to be an action the interface offers, and anything else is ignored.
- * `outcome` is what the host itself observed (a provider callback, a hand-off
- * that expired) and is taken on the host's authority. `values`, one per
- * established fact, always come from the host: what a page sends is a choice,
- * never a value.
+ * `outcome` is what the host itself observed (a provider callback) and is taken
+ * on the host's authority. `values`, one per established fact, always come from
+ * the host: what a page sends is a choice, never a value.
  */
 export type HumanAnswer = {
   readonly requestId: string;
@@ -239,7 +248,16 @@ export type RunStatus =
       readonly failure: Failure;
       readonly leftBehind: readonly string[];
     }
-  | { readonly status: "awaiting"; readonly request: InterfaceRequest }
+  | {
+      readonly status: "awaiting";
+      readonly request: InterfaceRequest;
+      /**
+       * Present when the request has a deadline: the moment it closes, on the
+       * clock of `RunDeps.now`. Call `advance` with no answer then. An answer
+       * that comes in at this moment or later is ignored.
+       */
+      readonly wakeAt?: number;
+    }
   /**
    * Another caller's machine step is in flight, or that caller is still
    * bringing the vault in line with a result. This call changed nothing and took
@@ -253,8 +271,8 @@ export interface RunDeps<F extends Facts, O extends Operators> {
   readonly journal: Journal;
   readonly vault: Vault;
   /**
-   * The clock leases are measured on, in milliseconds. Every caller of one run
-   * must read the same time. The default is the time of day.
+   * The clock leases and deadlines are measured on, in milliseconds. Every
+   * caller of one run must read the same time. The default is the time of day.
    */
   readonly now?: () => number;
 }
@@ -451,7 +469,7 @@ export async function advance<F extends Facts, O extends Operators>(
 
   const write = async (
     entry:
-      | { kind: "begin"; work: JournalWork; lease?: Lease }
+      | { kind: "begin"; work: JournalWork; lease?: Lease; closesAt?: number }
       | { kind: "end"; result: JournalResult; stage?: string; lease?: Lease }
       | { kind: "claim"; lease: Lease },
   ): Promise<void> => {
@@ -652,6 +670,33 @@ export async function advance<F extends Facts, O extends Operators>(
       };
     };
 
+    /**
+     * When the request opened at this journal position closes, and how. It has a
+     * deadline when the journal gives it one and the declaration still says what
+     * that means.
+     */
+    const deadlineOf = (op: CompiledOperator, opened: number) => {
+      const begun = entries[opened];
+      const at = begun?.kind === "begin" ? begun.closesAt : undefined;
+      const { expires } = ceremony.operators[op.id] as OperatorDecl;
+      return at === undefined || expires === undefined
+        ? undefined
+        : { at, outcome: expires.outcome };
+    };
+
+    const awaiting = async (
+      op: CompiledOperator,
+      attempt: number,
+      opened: number,
+    ): Promise<Extract<RunStatus, { status: "awaiting" }>> => {
+      const deadline = deadlineOf(op, opened);
+      return {
+        status: "awaiting",
+        request: await request(op, attempt, opened),
+        ...(deadline ? { wakeAt: deadline.at } : {}),
+      };
+    };
+
     const probe = async (fact: number): Promise<void> => {
       const name = factName(fact);
       const opened = entries.length;
@@ -753,20 +798,24 @@ export async function advance<F extends Facts, O extends Operators>(
             found,
           );
         } else if (op.human) {
-          const open = await request(op, pending.attempt, at);
-          if (answer === undefined || answer.requestId !== open.requestId) {
-            return { status: "awaiting", request: open };
+          const open = await awaiting(op, pending.attempt, at);
+          const deadline = deadlineOf(op, at);
+          // The clock is read once, before the answer is looked at. An answer
+          // taken here stands even if the deadline passes while it is written.
+          if (deadline !== undefined && now() >= deadline.at) {
+            await settle(op, at, deadline.outcome, undefined);
+          } else {
+            if (answer?.requestId !== open.request.requestId) return open;
+            let outcome = answer.outcome;
+            if (answer.action !== undefined) {
+              outcome = open.request.interface.actions.find(
+                (action) => action.id === answer.action,
+              )?.outcome;
+              // Not something this interface offers: the request stays open.
+              if (outcome === undefined) return open;
+            }
+            await settle(op, at, outcome as string, answer.values);
           }
-          let outcome = answer.outcome;
-          if (answer.action !== undefined) {
-            outcome = open.interface.actions.find(
-              (action) => action.id === answer.action,
-            )?.outcome;
-            // Not something this interface offers: the request stays open.
-            if (outcome === undefined)
-              return { status: "awaiting", request: open };
-          }
-          await settle(op, at, outcome as string, answer.values);
         } else {
           await settle(op, at, DEFECT_TAG, undefined);
         }
@@ -806,13 +855,11 @@ export async function advance<F extends Facts, O extends Operators>(
         kind: "begin",
         work: { kind: "act", operator: op.id, attempt: command.attempt },
         ...(op.human ? {} : { lease: lease() }),
+        ...(op.human && declared.expires
+          ? { closesAt: now() + declared.expires.after }
+          : {}),
       });
-      if (op.human) {
-        return {
-          status: "awaiting",
-          request: await request(op, command.attempt, at),
-        };
-      }
+      if (op.human) return awaiting(op, command.attempt, at);
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
       try {
