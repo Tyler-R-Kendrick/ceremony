@@ -7,6 +7,7 @@
 import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
 import {
   measure,
+  SHEET_DOMAIN,
   sheetLayout,
   type Box,
 } from "../../src/kernel/interface/sheet.js";
@@ -34,6 +35,8 @@ type Settled =
     };
 
 const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
+/** The text sizes the page offers, in the order its button goes through them. */
+const SCALES = [1, 1.5, 2];
 let scale = 1;
 let current: Settled | null = null;
 
@@ -67,6 +70,60 @@ async function post(
   }
   return status;
 }
+
+/** Every printable character in ASCII but the space. */
+const PRINTABLE = Array.from({ length: 94 }, (_, index) =>
+  String.fromCharCode(33 + index),
+);
+
+/**
+ * The most any printable character takes in the page's font, as a share of the
+ * font size. A title is bold and a browser may round what a character takes at
+ * each size, so every kind of text is measured at every size the page offers.
+ * Each character is measured in a run of its own kind, long enough for the
+ * space between two of them to count.
+ */
+function widestCharacter(): number {
+  const RUN = 20;
+  let widest = 0;
+  for (const size of SCALES) {
+    stage.style.setProperty("--scale", String(size));
+    for (const tag of ["h1", "p", "label", "button"]) {
+      const text = document.createElement(tag);
+      const runs = PRINTABLE.map((character) => {
+        const run = document.createElement("span");
+        run.style.cssText = "display: inline-block; white-space: nowrap";
+        run.textContent = character.repeat(RUN);
+        return run;
+      });
+      text.append(...runs);
+      stage.append(text);
+      const em = Number.parseFloat(getComputedStyle(text).fontSize);
+      for (const run of runs) {
+        const { width } = run.getBoundingClientRect();
+        widest = Math.max(widest, width / RUN / em);
+      }
+      text.remove();
+    }
+  }
+  return widest;
+}
+
+const [narrowest, widest] = SHEET_DOMAIN.advance as readonly [number, number];
+/**
+ * What the layout is told a character takes. The page's fonts are the
+ * system's own, so they are there from the start and this is measured once.
+ */
+const advance = Math.max(narrowest, widestCharacter());
+stage.dataset.advance = String(advance);
+/**
+ * A font wider than the layout is proved for still gets the lines it needs;
+ * only the other rules are then not known to hold.
+ */
+const domain = {
+  ...SHEET_DOMAIN,
+  advance: [narrowest, Math.max(widest, advance)],
+} as const;
 
 function place(el: HTMLElement, name: string, box: Box): void {
   el.dataset.box = name;
@@ -109,6 +166,7 @@ function draw(): void {
   const spec = request.interface;
   const shown = Object.entries(request.shown);
   const layout = sheetLayout(spec, {
+    domain,
     longest: Object.fromEntries(
       shown.map(([name, { longest }]) => [name, longest]),
     ),
@@ -116,6 +174,7 @@ function draw(): void {
   const drawn = measure(layout, {
     width: stage.clientWidth,
     scale,
+    advance,
     ...Object.fromEntries(
       shown.map(([name, { text }]) => [`length:${name}`, text.length]),
     ),
@@ -197,7 +256,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
   });
 }
 document.querySelector("#scale")?.addEventListener("click", () => {
-  scale = scale === 1 ? 1.5 : scale === 1.5 ? 2 : 1;
+  scale = SCALES[(SCALES.indexOf(scale) + 1) % SCALES.length] as number;
   document.body.dataset.scale = String(scale);
   draw();
 });

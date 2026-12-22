@@ -239,8 +239,13 @@ What it found that stays a limit:
 - **A shown value is measured in characters.** A fact an interface shows
   declares `longest`, the most characters shown of it. The kernel does not
   know which words a host draws for a value, so the host has to refuse one
-  longer than that, as the harness does. A character wider than the font's
-  fixed advance (CJK, emoji) takes more room than the layout counts.
+  longer than that, as the harness does. The harness measures the printable
+  characters of ASCII. One that is wider than all of those in the page's font
+  (CJK in a narrow font, emoji) takes more room than the layout counts.
+- **A body line is counted in ems, not letters.** The rule counts a character
+  at 0.6 of the font size, or at the widest one where that is less. In a
+  fixed-width font it bounds the characters on a line. A proportional font
+  has letters narrower than that, and a line of them can hold more than 75.
 
 ## Lint rules
 
@@ -281,9 +286,10 @@ Two things go past the original:
 
 `sheet.ts` lays out a ceremony interface and states its rules: gutters, target
 sizes of 44 px, clearance between neighbours, labels that fit their buttons.
-They are proved for every width from 320 to 1280 and every text scale from 1
-to 2, for all 17 interfaces the flows derive, in under two seconds each.
-Without label wrapping the prover returns the phone and text size that cut a
+They are proved for every width from 320 to 1280, every text scale from 1 to 2
+and every font whose widest character takes from 0.5 to 1.3 of the font size,
+for all 17 interfaces the flows derive, in under two seconds each. Without
+label wrapping the prover returns the phone, text size and font that cut a
 label off.
 
 Four more rules are about what a person meets when every box is in bounds:
@@ -292,7 +298,7 @@ Four more rules are about what a person meets when every box is in bounds:
 | ---------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------- |
 | Tab order is reading order                                                   | listing its boxes in `order`, which the page's document follows | `tabAsPlaced: false`                |
 | The primary action is on a 320 by 568 screen when the content ends by 400 px | placing the primary action first, wherever it is declared       | `primaryFirst: false`               |
-| A line of body text is at most 75 characters                                 | a body no wider than 75 characters of the font                  | `limitBody: false`                  |
+| A line of body text is at most 75 characters                                 | a body no wider than 75 characters of 0.6 of the font size      | `limitBody: false`                  |
 | Buttons in a row share a baseline                                            | making each button in a row as wide as its label                | `fitActions: false`                 |
 
 A value an interface shows is the one content whose length is not known in
@@ -305,13 +311,14 @@ the length alone, shows that the next line is given before the whole characters
 that fit on the last one run out. An interface that shows a fact with no
 declared bound is refused.
 
-Scope: the rules hold to within 1/64 px. Text is measured by a fixed character
-advance, and that is what the layout asks of the page: a character takes at
-most 0.62 of the font size, so text fits, and at least 0.6, so a body line is
-no longer than its rule says. A font list alone does not promise that: Consolas,
-which a browser on Windows may use for `monospace`, takes 0.55. The page sets
-`letter-spacing: calc(0.61em - 1ch)` on every element it lays out, which makes a
-character take 0.61 in any fixed-width font.
+Scope: the rules hold to within 1/64 px. Text is measured by a single number,
+`advance`: the most any character takes, as a share of the font size. Only the
+page knows its font, so it measures that once, over every printable character,
+kind of text and text size, and hands it to the layout as an input. A line with
+room for so many of the widest character has room for as many of any, so text
+always fits; in a proportional font a box can have a line to spare. The page
+states the number in `data-advance`. A font wider than the range still gets
+the lines it needs, but the other rules are not proved for it.
 
 ## In the browser
 
@@ -331,7 +338,9 @@ them, text is never cut off, every value an interface shows is there and
 whole, body lines are short enough to follow, tab order is reading order,
 every target can be hit, nothing spills sideways,
 no secret reaches the page, only derived interfaces and declared endings
-appear, an answer is final, and work settles.
+appear, an answer is final, and work settles. `npm run test:bombadil` explores
+the page in three font stacks in turn, each for the time given: a fixed-width
+one, a proportional one and a wide one (`/?font=wide`).
 
 Its first run failed, usefully. The layout wrapped text by character count;
 the browser wraps at spaces. The body of one interface needed a line more than
