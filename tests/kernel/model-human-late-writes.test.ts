@@ -100,6 +100,31 @@ test("asking a person again after a lost hand-off can leave two GitHub Apps", ()
   ]);
 });
 
+test("the checker itself takes every attempt at a person's step for a new request", () => {
+  // The kernel's own controller, only left asking: no wrapper hides its key.
+  const controller: Controller = {
+    decide,
+    absorb: (compiled, mind, observation) => {
+      const next = absorb(compiled, mind, observation);
+      if (observation.kind !== "act") return next;
+      const op = compiled.operators[observation.op];
+      const spent = (next.attempts[observation.op] ?? 0) >= (op?.attempts ?? 0);
+      return spent
+        ? next
+        : { ...next, blocked: next.blocked & ~(1 << observation.op) };
+    },
+  };
+  const result = check(appAccess, { controller, faultDepth: 2 });
+  assert.equal(result.complete, true);
+  assert.ok(
+    result.violations.some(
+      (violation) =>
+        violation.property === "no-duplicate-effect" &&
+        violation.message.startsWith("registerApp "),
+    ),
+  );
+});
+
 test("the kernel's controller never leaves two, without any key for a person's step", () => {
   for (const invalidations of [0, 1, 2]) {
     const result = check(appAccess, { controller: kernel, invalidations });
