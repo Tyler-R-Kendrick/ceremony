@@ -85,8 +85,10 @@ export async function checkValue(
  * - `request`: it asks for access that nobody has approved yet, so it is good
  *   only for a run that asks for exactly that.
  * - `proof`: it says that a token works.
+ * - `place`: it belongs to one audience and tenant, whatever the scopes, as a
+ *   server's metadata does.
  */
-export type AccessRole = "token" | "approval" | "request" | "proof";
+export type AccessRole = "token" | "approval" | "request" | "proof" | "place";
 
 export interface FactDecl<V = unknown, Observable extends boolean = boolean> {
   readonly description: string;
@@ -111,7 +113,7 @@ export interface FactDecl<V = unknown, Observable extends boolean = boolean> {
    * shows the fact is laid out for every length up to it.
    */
   readonly longest?: number;
-  /** Set when the value is good only for certain scopes, audience and tenant. */
+  /** Set when the value is good only for certain scopes, or one audience and tenant. */
   readonly access?: AccessRole;
   readonly value: ValueType<V>;
 }
