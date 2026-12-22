@@ -3,7 +3,7 @@
  * real browser. GitHub is a double that lives in this process; the journal
  * and the vault are in memory. The page can also play the environment: expire
  * the token, remove the installation, delete the app, or start a new run on
- * what is left.
+ * what is left or on nothing.
  */
 import { createServer } from "node:http";
 import { build } from "esbuild";
@@ -176,6 +176,17 @@ const isLogin = (login: string): boolean =>
   /^[a-zA-Z0-9-]+$/.test(login) &&
   login.length <= (githubAppAccess.facts.target.longest ?? 0);
 
+/**
+ * The account of a person who names none. Its length changes from run to run
+ * and is at times the longest there is, so whoever explores the page sees
+ * names of every size without typing one.
+ */
+function unnamed(): string {
+  const longest = githubAppAccess.facts.target.longest ?? 0;
+  const lengths = [4, longest, 21, longest - 1];
+  return "octo".padEnd(lengths[(run - 1) % lengths.length] as number, "-cat");
+}
+
 interface PageAnswer {
   readonly requestId?: string;
   readonly action?: string;
@@ -201,7 +212,7 @@ function answerFor(
   const app = vaultValues.get("app") as GitHubAppCredentials | undefined;
   let values: Record<string, unknown> | undefined;
   if (operator === "chooseTarget" && outcome === "chosen") {
-    const login = (page.fields?.login ?? "").trim() || "octo";
+    const login = (page.fields?.login ?? "").trim() || unnamed();
     // With no value the kernel takes nothing from the answer and asks again,
     // under a new request. Each time spends one of the step's attempts.
     if (isLogin(login)) values = { target: { login, kind: "User" } };
@@ -271,6 +282,12 @@ function disturb(event: string): void {
     entries = [];
     run += 1;
   }
+  if (event === "new-account") {
+    // Nothing is known any more, so the next run asks for an account's name.
+    vaultValues.clear();
+    entries = [];
+    run += 1;
+  }
 }
 
 const page = `<!doctype html>
@@ -306,6 +323,7 @@ const page = `<!doctype html>
       <button type="button" data-world="remove-installation">Installation removed</button>
       <button type="button" data-world="delete-app">App deleted</button>
       <button type="button" data-world="new-run">Start a new run</button>
+      <button type="button" data-world="new-account">Start with a new account</button>
       <button type="button" id="scale">Larger text</button>
     </section>
     <script type="module" src="/app.js"></script>
