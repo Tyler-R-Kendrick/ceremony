@@ -1,10 +1,13 @@
 /**
  * Regressions from an independent review of the kernel. Each test is one of
- * its confirmed findings, stated as the behaviour that now holds.
+ * its confirmed findings, stated as the behaviour that now holds. The last
+ * test is not from that review: it covers journals written before or after a
+ * declaration gained a deadline.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
+import { z } from "zod";
 import {
   absorb,
   advance,
@@ -1255,4 +1258,62 @@ test("text breaks after a hyphen or a slash before it breaks mid-word", () => {
   assert.equal(wrappedLines("aaaa-bbbb", 10), 1);
   assert.equal(wrappedLines("github.com/login/device", 12), 2);
   assert.equal(wrappedLines("one two", 3), 2);
+});
+
+test("a request has a deadline only where both the journal and the declaration give it one", async () => {
+  const ceremony = (expires: boolean): Ceremony =>
+    defineCeremony({
+      id: "naming",
+      title: "naming",
+      facts: {
+        name: fact({
+          description: "",
+          value: of<string>(z.string()),
+          observable: true,
+        }),
+      },
+      operators: {
+        ask: operator({
+          description: "",
+          establishes: ["name"],
+          actor: "human",
+          idempotent: true,
+          outcomes: { named: established(""), ranOut: retry("") },
+          interface: {
+            title: "",
+            body: "",
+            actions: [
+              { id: "ok", label: "", outcome: "named", emphasis: "primary" },
+            ],
+          },
+          ...(expires ? { expires: { after: 10, outcome: "ranOut" } } : {}),
+        }),
+      },
+      goal: ["name"],
+    } as never) as unknown as Ceremony;
+  for (const openedWith of [true, false]) {
+    const entries: JournalEntry[] = [];
+    let clock = 0;
+    const call = (declared: boolean) =>
+      advance(ceremony(declared), {
+        runId: "run",
+        journal: memoryJournal(entries),
+        vault: memoryVault(),
+        now: () => clock,
+        adapters: {
+          probes: { name: async () => ({ held: false }) },
+          operators: {},
+        } as never,
+      });
+    const open = await call(openedWith);
+    assert.ok(open.status === "awaiting");
+    assert.equal(open.wakeAt, openedWith ? 10 : undefined);
+    clock = 1_000;
+    const length = entries.length;
+    assert.deepEqual(await call(!openedWith), {
+      status: "awaiting",
+      request: open.request,
+    });
+    assert.equal(entries.length, length);
+  }
 });

@@ -1,24 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
+import { z } from "zod";
 import {
+  absorb,
   advance,
+  blocked,
+  check,
+  decide,
   defineCeremony,
   established,
   fact,
+  invalidates,
   memoryJournal,
   memoryVault,
   of,
   operator,
+  retry,
+  terminal,
+  unsure,
+  validate,
   JournalConflict,
   type Ceremony,
   type CeremonyDecl,
+  type HumanAnswer,
   type Journal,
   type JournalEntry,
+  type OutcomeDecl,
+  type RunStatus,
 } from "../../src/kernel/index.js";
 import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
 import { options, wellFormedDecl, withStringValues } from "./support.js";
-import { runAndCheck, tally, World } from "./world.js";
+import { runAndCheck, tally, withDeadlines, World } from "./world.js";
 
 const script = fc.array(fc.nat({ max: 1_000 }), {
   minLength: 40,
@@ -32,6 +45,32 @@ test("the interpreter survives crashes, lost replies and removals on any well-fo
       await runAndCheck(ceremony, choices, []);
     }),
     { ...options, includeErrorInReport: true },
+  );
+});
+
+const deadlines = fc.nat({ max: 5 ** 8 });
+
+test("any well-formed ceremony with deadlines takes an answer up to its deadline and none from then on", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      wellFormedDecl,
+      deadlines,
+      script,
+      async (decl, pick, choices) => {
+        await runAndCheck(withDeadlines(decl, pick), choices, []);
+      },
+    ),
+    { ...options, numRuns: options.numRuns * 3, includeErrorInReport: true },
+  );
+});
+
+test("the GitHub App ceremony with deadlines does the same", async () => {
+  const ceremony = withStringValues(githubAppAccess as unknown as Ceremony);
+  await fc.assert(
+    fc.asyncProperty(deadlines, script, async (pick, choices) => {
+      await runAndCheck(withDeadlines(ceremony, pick), choices, []);
+    }),
+    { ...options, numRuns: options.numRuns * 3, includeErrorInReport: true },
   );
 });
 
@@ -395,6 +434,569 @@ test("an answer to a request that is not open changes nothing", async () => {
   });
   assert.deepEqual(again, first);
   assert.equal(entries.length, length);
+});
+
+const AFTER = 600;
+
+interface Asking {
+  readonly expired?: OutcomeDecl;
+  readonly idempotent?: boolean;
+  /** Whether a probe can see the order. Without one only the reply tells. */
+  readonly observable?: boolean;
+  readonly expires?: { readonly after: number; readonly outcome: string };
+}
+
+/** A person places an order, and a receipt is fetched for it. */
+const askingDecl = ({
+  expired = unsure("The order may have been placed anyway."),
+  idempotent = false,
+  observable = true,
+  expires = { after: AFTER, outcome: "expired" },
+}: Asking = {}): CeremonyDecl =>
+  ({
+    id: "asking",
+    title: "asking",
+    facts: {
+      order: fact({
+        description: "An order is placed.",
+        value: of<string>(z.string()),
+        observable,
+        discoverable: observable,
+      }),
+      receipt: fact({
+        description: "The receipt is held.",
+        value: of<string>(),
+        observable: true,
+      }),
+    },
+    operators: {
+      place: operator({
+        description: "Ask the person to place the order.",
+        establishes: ["order"],
+        actor: "human",
+        idempotent,
+        attempts: 3,
+        outcomes: {
+          placed: established("Placed."),
+          expired,
+        } as Record<string, OutcomeDecl>,
+        interface: {
+          title: "Place the order",
+          body: "",
+          actions: [
+            {
+              id: "place",
+              label: "Place",
+              outcome: "placed",
+              emphasis: "primary",
+            },
+          ],
+        },
+        expires,
+      }),
+      fetch: operator({
+        description: "Fetch the receipt.",
+        establishes: ["receipt"],
+        requires: ["order"],
+        actor: "machine",
+        idempotent: true,
+        outcomes: { fetched: established("Fetched.") },
+      }),
+    },
+    goal: ["receipt"],
+  }) as unknown as CeremonyDecl;
+
+const asking = (options?: Asking): Ceremony =>
+  defineCeremony(askingDecl(options) as never) as unknown as Ceremony;
+
+type Awaiting = Extract<RunStatus, { status: "awaiting" }>;
+
+function awaiting(status: RunStatus): Awaiting {
+  assert.ok(status.status === "awaiting", `the run is ${status.status}`);
+  return status;
+}
+
+/** A host that keeps a run of `ceremony`, and the shop the orders go to. */
+function host(ceremony: Ceremony) {
+  const entries: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  const self = {
+    clock: 5_000,
+    entries,
+    values,
+    /** What the shop has on its books, whoever was told. */
+    order: undefined as string | undefined,
+    /** Order probes that fail before one answers. */
+    down: 0,
+    call: (answer?: HumanAnswer, journal = memoryJournal(entries)) =>
+      advance(
+        ceremony,
+        {
+          runId: "run",
+          journal,
+          vault: memoryVault(values),
+          now: () => self.clock,
+          adapters: {
+            probes: {
+              order: async () => {
+                if (self.down > 0) {
+                  self.down -= 1;
+                  throw new Error("the shop is down");
+                }
+                return self.order === undefined
+                  ? { held: false }
+                  : { held: true, value: self.order };
+              },
+              receipt: async () => ({ held: false }),
+            },
+            operators: {
+              fetch: async () => ({
+                outcome: "fetched",
+                values: { receipt: "receipt" },
+              }),
+            },
+          } as never,
+        },
+        answer,
+      ),
+    stored: () => structuredClone({ entries, values }),
+    /** How each asking of the person ended, in order. */
+    ends: () =>
+      entries.flatMap((entry) =>
+        entry.kind === "end" &&
+        entry.result.kind === "act" &&
+        entry.result.operator === "place"
+          ? [entry.result.outcome]
+          : [],
+      ),
+    asked: () =>
+      entries.filter(
+        (entry) =>
+          entry.kind === "begin" &&
+          entry.work.kind === "act" &&
+          entry.work.operator === "place",
+      ).length,
+  };
+  return self;
+}
+
+const placed = (status: Awaiting, order = "mine"): HumanAnswer => ({
+  requestId: status.request.requestId,
+  outcome: "placed",
+  values: { order },
+});
+
+test("an open request says when it closes, and a process that knows only the journal says the same", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  assert.equal(open.wakeAt, 5_000 + AFTER);
+  assert.deepEqual(open, {
+    status: "awaiting",
+    request: open.request,
+    wakeAt: 5_000 + AFTER,
+  });
+  h.clock += AFTER - 1;
+  const copy = JSON.parse(JSON.stringify(h.entries)) as JournalEntry[];
+  assert.deepEqual(await h.call(undefined, memoryJournal(copy)), open);
+  assert.deepEqual(copy, h.entries);
+});
+
+test("without a clock of its own a request closes by the time of day", async () => {
+  const before = Date.now();
+  const status = awaiting(
+    await advance(asking(), {
+      runId: "run",
+      journal: memoryJournal(),
+      vault: memoryVault(),
+      adapters: {
+        probes: {
+          order: async () => ({ held: false }),
+          receipt: async () => ({ held: false }),
+        },
+        operators: {},
+      } as never,
+    }),
+  );
+  const wakeAt = status.wakeAt as number;
+  assert.ok(wakeAt >= before + AFTER, `wakes at ${wakeAt}`);
+  assert.ok(wakeAt <= Date.now() + AFTER, `wakes at ${wakeAt}`);
+});
+
+test("a request that declares no deadline names no moment and stays open", async () => {
+  const decl = askingDecl();
+  const { expires: _, ...place } = decl.operators.place as unknown as Record<
+    string,
+    unknown
+  >;
+  const h = host(
+    defineCeremony({
+      ...decl,
+      operators: { ...decl.operators, place },
+    } as never) as unknown as Ceremony,
+  );
+  const open = awaiting(await h.call());
+  assert.deepEqual(Object.keys(open).sort(), ["request", "status"]);
+  h.clock = Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(await h.call(), open);
+  assert.equal((await h.call(placed(open))).status, "success");
+});
+
+test("an answer one tick before the deadline is taken", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  h.clock = 5_000 + AFTER - 1;
+  assert.deepEqual(await h.call(placed(open)), {
+    status: "success",
+    leftBehind: [],
+  });
+  assert.equal(h.values.get("order"), "mine");
+  assert.deepEqual(h.ends(), ["placed"]);
+});
+
+for (const [when, late] of [
+  ["exactly at", 0],
+  ["one tick after", 1],
+  ["long after", 1_000_000],
+] as const) {
+  test(`an answer ${when} the deadline is ignored: the run records the declared ending and asks anew`, async () => {
+    const h = host(asking());
+    const open = awaiting(await h.call());
+    h.clock = 5_000 + AFTER + late;
+    const next = awaiting(await h.call(placed(open)));
+    assert.deepEqual(h.ends(), ["expired"]);
+    assert.equal(h.values.get("order"), undefined);
+    assert.ok(!JSON.stringify([...h.values]).includes("mine"));
+    assert.notEqual(next.request.requestId, open.request.requestId);
+    assert.equal(next.request.attempt, 2);
+    // A full period, from the moment this one was opened.
+    assert.equal(next.wakeAt, h.clock + AFTER);
+    // The late answer again, now that another request is open.
+    const before = h.stored();
+    assert.deepEqual(await h.call(placed(open)), next);
+    assert.deepEqual(h.stored(), before);
+    assert.equal((await h.call(placed(next, "second"))).status, "success");
+    assert.equal(h.values.get("order"), "second");
+  });
+}
+
+test("whatever comes in from the deadline on, the ending is the declared one", async () => {
+  const journals: JournalEntry[][] = [];
+  const answers: ((id: string) => HumanAnswer | undefined)[] = [
+    () => undefined,
+    (requestId) => ({ requestId, outcome: "placed", values: { order: "x" } }),
+    (requestId) => ({ requestId, action: "place", values: { order: "x" } }),
+    (requestId) => ({ requestId, action: "not offered" }),
+    (requestId) => ({ requestId, outcome: "not declared" }),
+    () => ({ requestId: "run:place:0", outcome: "placed" }),
+  ];
+  for (const answer of answers) {
+    const h = host(asking());
+    const open = awaiting(await h.call());
+    h.clock = open.wakeAt ?? 5_000 + AFTER;
+    awaiting(await h.call(answer(open.request.requestId)));
+    assert.deepEqual(h.ends(), ["expired"]);
+    // Leases and stages name the caller, which differs from call to call.
+    journals.push(
+      JSON.parse(
+        JSON.stringify(h.entries).replace(
+          /[0-9a-f]{8}(-[0-9a-f]{4,12}){4}/g,
+          "",
+        ),
+      ),
+    );
+  }
+  for (const journal of journals) assert.deepEqual(journal, journals[0]);
+});
+
+test("a late answer does not revive a run its deadline ended", async () => {
+  for (const wakeFirst of [true, false]) {
+    const h = host(
+      asking({
+        idempotent: true,
+        expired: terminal("timed-out", "Nobody answered in time."),
+      }),
+    );
+    const open = awaiting(await h.call());
+    h.clock = 5_000 + AFTER;
+    const over = await h.call(wakeFirst ? undefined : placed(open));
+    assert.deepEqual(over, {
+      status: "failed",
+      failure: {
+        kind: "terminal",
+        reason: "timed-out",
+        operator: "place",
+        outcome: "expired",
+      },
+      leftBehind: [],
+    });
+    const before = h.stored();
+    assert.deepEqual(await h.call(placed(open)), over);
+    assert.deepEqual(h.stored(), before);
+    assert.equal(h.values.size, 0);
+  }
+});
+
+test("a host that wakes a run early changes nothing", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  const before = h.stored();
+  for (const at of [5_000, 5_001, 5_000 + AFTER - 1]) {
+    h.clock = at;
+    assert.deepEqual(await h.call(), open);
+    assert.deepEqual(h.stored(), before);
+  }
+  h.clock = 5_000 + AFTER;
+  awaiting(await h.call());
+  assert.deepEqual(h.ends(), ["expired"]);
+});
+
+test("a host that wakes a run twice at its deadline spends one attempt", async () => {
+  const h = host(asking());
+  h.clock = awaiting(await h.call()).wakeAt ?? 5_000 + AFTER;
+  const next = awaiting(await h.call());
+  const before = h.stored();
+  assert.deepEqual(await h.call(), next);
+  assert.deepEqual(h.stored(), before);
+  assert.deepEqual(h.ends(), ["expired"]);
+  assert.equal(next.request.attempt, 2);
+});
+
+test("two callers that wake a run at the same moment spend one attempt", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  h.clock = 5_000 + AFTER;
+  const both = await Promise.allSettled([h.call(), h.call(placed(open))]);
+  for (const one of both) {
+    if (one.status === "rejected") {
+      assert.ok(one.reason instanceof JournalConflict, String(one.reason));
+    }
+  }
+  assert.ok(both.some((one) => one.status === "fulfilled"));
+  const next = awaiting(await h.call());
+  assert.deepEqual(h.ends(), ["expired"]);
+  assert.equal(next.request.attempt, 2);
+  assert.equal(h.asked(), 2);
+  assert.equal(h.values.get("order"), undefined);
+});
+
+test("an answer taken in time stands though the deadline passes while it is written", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  h.clock = 5_000 + AFTER - 1;
+  const writing = signal();
+  const go = signal();
+  const inner = memoryJournal(h.entries);
+  const first = h.call(placed(open), {
+    read: inner.read,
+    append: async (entry) => {
+      if (entry.kind === "end" && entry.result.kind === "act") {
+        writing.fire();
+        await go.fired;
+      }
+      await inner.append(entry);
+    },
+  });
+  await writing.fired;
+  h.clock = 5_000 + AFTER;
+  // The host's wake-up finds the answer and finishes it.
+  const second = await h.call();
+  go.fire();
+  await assert.rejects(first, JournalConflict);
+  assert.equal(second.status, "success");
+  assert.deepEqual(h.ends(), ["placed"]);
+  assert.equal(h.values.get("order"), "mine");
+});
+
+test("a run nobody answers ends by its wake-ups alone", async () => {
+  const h = host(asking());
+  let status = await h.call();
+  let wakes = 0;
+  while (status.status === "awaiting") {
+    assert.ok(wakes < 3, "the run goes on asking");
+    assert.ok(status.wakeAt !== undefined, "nothing says when to wake");
+    h.clock = status.wakeAt;
+    wakes += 1;
+    status = await h.call();
+  }
+  assert.equal(wakes, 3);
+  assert.deepEqual(h.ends(), ["expired", "expired", "expired"]);
+  assert.ok(status.status === "failed");
+  assert.deepEqual(status.failure, {
+    kind: "unreachable",
+    missing: ["receipt"],
+    blocked: [{ operator: "place", because: "gave up after 3 attempts" }],
+  });
+});
+
+test("an expired hand-off that may still take effect is not asked for again where no probe can settle it", async () => {
+  const h = host(asking({ observable: false }));
+  const open = awaiting(await h.call());
+  h.clock = 5_000 + AFTER;
+  const over = await h.call(placed(open));
+  assert.deepEqual(over, {
+    status: "failed",
+    failure: {
+      kind: "unreachable",
+      missing: ["receipt"],
+      blocked: [
+        {
+          operator: "place",
+          because: "its last attempt may still take effect",
+        },
+      ],
+    },
+    leftBehind: ["place"],
+  });
+  assert.equal(h.asked(), 1);
+});
+
+test("an expired hand-off is asked for again only once a probe has found nothing came of it", async () => {
+  const h = host(asking());
+  awaiting(await h.call());
+  h.clock = 5_000 + AFTER;
+  h.down = 2;
+  const from = h.entries.length;
+  awaiting(await h.call());
+  const since = h.entries.slice(from).flatMap((entry) => {
+    if (entry.kind === "claim") return [];
+    if (entry.kind === "begin") {
+      return entry.work.kind === "act" ? [`ask ${entry.work.operator}`] : [];
+    }
+    if (entry.result.kind === "act") return [entry.result.outcome];
+    return entry.result.kind === "probe"
+      ? [`${entry.result.fact} ${entry.result.result}`]
+      : [];
+  });
+  assert.deepEqual(since, [
+    "expired",
+    "order error",
+    "order error",
+    "order absent",
+    "ask place",
+  ]);
+});
+
+test("what a person did behind an expired request is found, not asked for again", async () => {
+  const h = host(asking());
+  const open = awaiting(await h.call());
+  h.order = "theirs";
+  h.clock = 5_000 + AFTER;
+  assert.equal((await h.call(placed(open, "claimed"))).status, "success");
+  assert.deepEqual(h.ends(), ["expired"]);
+  assert.equal(h.asked(), 1);
+  assert.equal(h.values.get("order"), "theirs");
+});
+
+test("a deadline is refused where it could not be kept or would say what the clock cannot know", () => {
+  const refused = (decl: CeremonyDecl): string[] =>
+    validate(decl)
+      .issues.filter((issue) => issue.severity === "error")
+      .map((issue) => `${issue.rule} ${issue.subject}`);
+  const only = ["deadline operator place"];
+
+  assert.deepEqual(refused(askingDecl()), []);
+  assert.deepEqual(
+    refused(askingDecl({ expires: { after: 1, outcome: "expired" } })),
+    [],
+  );
+  for (const after of [0, -1, 1.5, NaN, Infinity, 2 ** 53, "600" as never]) {
+    assert.deepEqual(
+      refused(askingDecl({ expires: { after, outcome: "expired" } })),
+      only,
+      `after ${after}`,
+    );
+  }
+  for (const outcome of ["nothing-declared", "toString", "placed"]) {
+    assert.deepEqual(
+      refused(askingDecl({ expires: { after: AFTER, outcome } })),
+      only,
+      `outcome ${outcome}`,
+    );
+  }
+
+  // The person may still act. Where acting twice is not harmless, only
+  // "unsure" keeps the step from being asked for again unsettled.
+  for (const expired of [retry(""), blocked(""), terminal("over", "")]) {
+    assert.deepEqual(refused(askingDecl({ expired })), only);
+    assert.deepEqual(refused(askingDecl({ expired, idempotent: true })), []);
+  }
+  assert.deepEqual(refused(askingDecl({ idempotent: true })), []);
+
+  // The clock says nothing about whether a fact still holds.
+  const decl = askingDecl({ idempotent: true });
+  const basket = {
+    ...decl,
+    facts: {
+      ...decl.facts,
+      basket: fact({
+        description: "",
+        volatile: true,
+        observable: true,
+        given: true,
+      }),
+    },
+    operators: {
+      ...decl.operators,
+      place: {
+        ...decl.operators.place,
+        requires: ["basket"],
+        outcomes: {
+          placed: established(""),
+          expired: invalidates(["basket"], ""),
+        },
+      },
+    },
+  } as unknown as CeremonyDecl;
+  assert.deepEqual(refused(basket), only);
+
+  // A machine step has a lease, not a deadline.
+  const machine = {
+    ...askingDecl(),
+    operators: {
+      ...askingDecl().operators,
+      fetch: {
+        ...askingDecl().operators.fetch,
+        outcomes: { fetched: established(""), late: unsure("") },
+        expires: { after: AFTER, outcome: "late" },
+      },
+    },
+  } as unknown as CeremonyDecl;
+  assert.deepEqual(refused(machine), ["deadline operator fetch"]);
+});
+
+test("the model checker plays an expiry like any other declared ending", () => {
+  const ceremony = asking({ observable: false });
+  assert.deepEqual(ceremony.operators.place?.expires, {
+    after: AFTER,
+    outcome: "expired",
+  });
+  const sound = check(ceremony);
+  assert.equal(sound.complete, true);
+  assert.deepEqual(sound.violations, []);
+  assert.deepEqual(sound.outcomesUnseen, []);
+
+  // A controller that asks again at once can leave two orders.
+  const asksAgain = check(ceremony, {
+    controller: {
+      decide,
+      absorb: (compiled, mind, observation) => {
+        const next = absorb(compiled, mind, observation);
+        if (observation.kind !== "act") return next;
+        const op = compiled.operators[observation.op];
+        return (next.attempts[observation.op] ?? 0) >= (op?.attempts ?? 0)
+          ? next
+          : { ...next, blocked: next.blocked & ~(1 << observation.op) };
+      },
+    },
+  });
+  const found = asksAgain.violations.find(
+    (violation) => violation.property === "no-duplicate-effect",
+  );
+  assert.ok(found, "two orders were not reported");
+  assert.ok(
+    found.trace.some((step) => step.startsWith("place: expired")),
+    found.trace.join("\n"),
+  );
 });
 
 test("declarations the interpreter cannot honour are refused before any run", () => {
