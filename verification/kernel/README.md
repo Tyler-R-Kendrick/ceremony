@@ -1,0 +1,100 @@
+# Verification of the kernel's interpreter
+
+`src/kernel/model.ts` checks the controller against every world a declaration
+allows, with one caller and a vault that answers. The two models here cover
+what the interpreter, `src/kernel/run.ts`, does around the controller: several
+callers on one run, and values the vault no longer has.
+
+    verification/kernel/check.sh
+
+runs every config and compares it with the row it has in that script. It takes
+about four minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>`
+runs one.
+
+## Leases.tla: leases, stages and claims
+
+Several calls of `advance` on one journal and one vault. The run needs a key;
+one step makes it, another uses it and may report it bad, which drops it.
+
+| Rule                  | What it says                                                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `OneStepOut`          | While a machine step's lease runs, no other step of the run is out                                     |
+| `OneHandInVault`      | One caller at a time changes values in the vault                                                       |
+| `VaultFollowsJournal` | The vault holds what the journal says it holds, or the changes that make it so are staged where the journal names them |
+
+| Action                             | Code in `run.ts`                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `Read`, `LookForDue`, `LeaseCheck` | the start of `advance`: `journal.read()`, `due`, `out` and `releasedKey`     |
+| `ClaimDue`, `Again`                | `if (due !== undefined)` in `drive`: the claim, then the stage read once more |
+| `Apply`, `Unstage`                 | `apply`                                                                      |
+| `Tidy`, `Sweep`                    | `sweep`, on a restart and in `commit`                                        |
+| `Recover`                          | `if (mind.pending !== null)`, for a machine step                             |
+| `Free`                             | `if (released) await deps.vault.delete(releasedKey)`                         |
+| `BeginStep`, `Reply`               | the main loop: `decide`, the `begin` entry, the adapter                      |
+| `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
+| `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
+
+| Variable                   | Code                                                       |
+| -------------------------- | ---------------------------------------------------------- |
+| `log`, `known[c]`          | the journal; the length of a caller's `entries`            |
+| `staged`, `released`, `key` | the vault's `#staged:` and `#released:` keys, and the value |
+| `due[c]`, `over[c]`        | `due`; `out.owner` when `released` is true                 |
+| `cur[c]`, `until[c]`       | the ending `commit` is given; the last lease written        |
+
+**The limit.** The rules hold for callers that make their vault changes within
+their lease. `LimitLateVaultWrite` takes that assumption away and
+`VaultFollowsJournal` breaks: a change that lands after its lease undoes what a
+later caller stored. `docs/kernel.md` states this limit. A reply that comes
+in after its lease is no such change: the journal refuses it, and the rules
+hold with it.
+
+**Bounds.** Three callers, five journal entries and two ticks of the clock, or
+two callers, seven entries and three ticks. A lease lasts one tick.
+
+**Left out.** A person's step, which has no lease and whose stage is found
+through the vault; probes, which are leased and committed like steps; a vault
+write that was reported as failed and lands later.
+
+## Custody.tla: values the vault should hold
+
+One caller, one fact, the step that makes it, which is not idempotent, and a
+reader of its value. The vault may drop the value at any moment, as often as
+it likes; a probe may fail; the environment may take the fact away once.
+
+| Rule         | What it says                                             |
+| ------------ | -------------------------------------------------------- |
+| `OneEffect`  | The step never runs while its effect stands              |
+| `NeverBlank` | Whoever reads the value is given one                     |
+| `Ends`       | The run ends, whatever the vault keeps dropping          |
+
+| Action                                         | Code                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------- |
+| `Decide`                                       | `decide` in `policy.ts`                                                     |
+| `Act`                                          | the adapter and `settle` in `run.ts`; `established` and `unsure` in `learn` |
+| `ProbeFinds`, `ProbeFindsNothing`, `ProbeFails` | `probe` in `run.ts`; the three answers in `learn`                          |
+| `Find`                                         | the two `deps.vault.get(name)` in `inCustody`                               |
+| `Dropped`                                      | the `lost` result in `inCustody`, and in `learn`                            |
+| `Give`                                         | what a step's adapter is given, or success                                  |
+
+**Left out.** A page that is shown again while its request is open reads its
+values from the vault each time, and may find one missing. A lost reply takes
+effect at once or never; `model.ts` plays the ones that land late, and plays
+missing values for whole ceremonies.
+
+## Configs
+
+- `Leases`, `LeasesLong`, `Custody`, `CustodyUnfindable`: the rules hold.
+- `Broken*`: one check taken out of the model. The rule named in the file must
+  break, or the rule proves nothing about that check.
+- `Reach*`: a statement that must be false. It shows the runs explored get as
+  far as the hard cases.
+
+## What ties the models to the code
+
+`tests/kernel/run.test.ts` and `tests/kernel/review.test.ts` drive the real
+`advance` through the same cases: a caller told to wait, a claim under a race,
+a stage kept for the caller that claimed it, changes already made when a
+second caller claims them, a failed probe for a missing value and a value
+dropped before its step begins. `tests/kernel/world.ts` drops values at random
+in every scripted run. When `run.ts` changes in one of the places in the
+tables, change the model first to match, then run `check.sh`.
