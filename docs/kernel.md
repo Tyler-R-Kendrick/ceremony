@@ -117,6 +117,10 @@ Scope, stated plainly:
 - **The world is a model.** Outcome reports are assumed truthful: an operator
   says a fact is gone only when it is. A probe is assumed to tell the truth. An
   adapter that lies can end a run as `unstable`; it cannot make it loop.
+- **Lost writes.** The effect of a lost reply happens at once, never, or after
+  any later step. It no longer lands once something it required is gone, a probe
+  has found its fact absent, or an attempt under the same idempotency key has
+  taken effect.
 - **Bounds.** By default the environment removes at most one fact per run
   (`invalidations`), and each operator's attempts are capped at two while
   checking. The properties depend on a budget running out, not on its size.
@@ -207,9 +211,12 @@ What it found that stays a limit:
   must agree on the time to within that margin. Two callers that go on at the
   same moment race for the journal: one wins, the other is rejected with
   `JournalConflict` before its step runs or a fact's value changes.
-- **A write that lands late.** In the model a lost reply's effect happens at
-  once or never. A provider that applies a timed-out request after the retry
-  can still leave two.
+- **A late write is only as safe as the provider's key or the probe.** In the
+  model a lost reply's effect may land after any later step, the end of the run
+  included. The next attempt carries the same idempotency key until the operator
+  succeeds or a probe finds its fact absent. A provider that ignores the key can
+  still leave two, and so can one that applies a request after a probe has
+  answered that its effect is absent. A person's step is given no key.
 - **A value is only as strict as its schema.** Each fact declares a validator
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
