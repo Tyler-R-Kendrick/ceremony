@@ -1,20 +1,77 @@
 /**
  * One operator in place of a whole ceremony, so a larger ceremony can be
  * checked without exploring the inside of each of its parts.
+ *
+ * `summarize(part)` first checks the part on its own, from every starting
+ * world and with no limit on faults, and gives a summary only when that check
+ * is complete and finds nothing. The operator it returns then says:
+ *
+ * - `establishes`: the goal and what the goal rests on, less what it requires.
+ * - `requires`: the facts no operator of the part makes and no plan of the part
+ *   does without, with what they rest on. Those the part spends are consumed.
+ * - `outcomes`: one for each ending the check found, named by its key. Success
+ *   establishes. `unreachable` is `blocked`: the part has no way left, and the
+ *   rest may have another. A named stop, `unobservable` and `unstable` end the
+ *   whole run, so they are `terminal`. One more outcome for each required fact
+ *   that can be lost says that it is gone.
+ * - `cost`: the cheapest way through the part from what it requires alone.
+ * - `idempotent`: only when every operator of the part is.
+ *
+ * What is preserved. Take a ceremony made of the part and a rest, where the
+ * rest shares with the part no fact but the ones the summary names, and reads
+ * only the goal among those the part makes. The summary can end in every way
+ * the part can, and success leaves the same shared facts. The model lets any
+ * operator lose its reply, so the summary can also end in ways the part cannot.
+ * A property the rest breaks around the part is meant to be broken around the
+ * summary too, and a part that breaks a property on its own has no summary.
+ * `tests/kernel/model-summaries.test.ts` tests this on random pairs under
+ * faulty controllers; it is not proved.
+ *
+ * What is not preserved:
+ *
+ * - Everything inside: the part's own steps, probes, interfaces and traces, and
+ *   its order among the steps of the rest. The part is one step. A plan of the
+ *   whole that leaves the part half way for something cheaper in the rest, and
+ *   comes back, is not explored.
+ * - Cost, where the part starts with more than it requires. A summary costs the
+ *   same however much of the part is already done.
+ * - What a lost reply inside the part left behind. The check of the part shows
+ *   that the part reports it; the ceremony around the summary does not see it.
+ * - What a part that failed got done first. It may have made what its goal
+ *   rests on, or spent an input; after any ending but success or a lost reply
+ *   the summary leaves the facts as they were.
+ * - Which cause a `blocked` ending had. The summary may give up for want of a
+ *   fact it requires where the whole would have made that fact again.
+ * - Bounds. Both checks have their own `invalidations`, `attempts` and
+ *   `faults`. Use the same options for both.
+ *
+ * It is for checking. No adapter runs it.
  */
 import {
-  MACHINE_COST,
+  bits,
+  blocked,
   DEFAULT_ATTEMPTS,
   established,
+  invalidates,
+  names,
+  terminal,
   type Ceremony,
+  type Compiled,
   type Facts,
   type OperatorDecl,
   type Operators,
+  type OutcomeDecl,
 } from "./ceremony.js";
-import type { CheckOptions, CheckResult } from "./model.js";
+import {
+  check,
+  type CheckOptions,
+  type CheckResult,
+  type Ending,
+} from "./model.js";
+import { plan } from "./plan.js";
 
 /** How the part is explored. A summary of only some of its runs is not one. */
-export type SummarizeOptions = Omit<CheckOptions, "faultDepth">;
+export type SummarizeOptions = Omit<CheckOptions, "faultDepth" | "worlds">;
 
 /** The part has no summary. `result` is what checking it on its own found. */
 export class SummaryError extends Error {
@@ -28,25 +85,94 @@ export class SummaryError extends Error {
   }
 }
 
-/**
- * An operator that establishes the ceremony's goal. It knows no ending but
- * success and does not look at `options`, so a check that uses it says nothing
- * about the ceremony it stands for.
- */
+function union(masks: readonly number[], of: number): number {
+  return bits(of).reduce((out, f) => out | (masks[f] as number), 0);
+}
+
+/** Facts the part cannot make and cannot do without, and what they rest on. */
+function inputs(compiled: Compiled): number {
+  const made = compiled.operators.reduce((out, op) => out | op.establishes, 0);
+  const foreign = compiled.all & ~made;
+  const needed = bits(foreign).filter((f) => {
+    const others = foreign & ~(compiled.above[f] as number);
+    const held = union(compiled.below, others);
+    return plan(compiled, held, compiled.allOperators) === null;
+  });
+  return needed.reduce((out, f) => out | (compiled.below[f] as number), 0);
+}
+
+function outcomeFor({ key, failure }: Ending): OutcomeDecl {
+  if (failure === null) return established("The part reached its goal.");
+  switch (failure.kind) {
+    case "unreachable":
+      return blocked("The part has no way left to its goal.");
+    case "terminal":
+      return terminal(failure.reason, "The part ended with a named stop.");
+    default:
+      return terminal(key, "The part could not tell what holds.");
+  }
+}
+
+/** The operator that stands for the ceremony, or a `SummaryError`. */
 export function summarize<F extends Facts, O extends Operators>(
   ceremony: Ceremony<F, O>,
   options: SummarizeOptions = {},
 ): OperatorDecl {
-  void options;
+  const compiled = ceremony.compiled;
+  // A wider options object still type checks here; its limits must not apply.
+  const everyRun: CheckOptions = { ...options };
+  delete (everyRun as { faultDepth?: number }).faultDepth;
+  delete (everyRun as { worlds?: unknown }).worlds;
+  const result = check(ceremony, everyRun);
+  const refuse = (message: string): never => {
+    throw new SummaryError(ceremony.id, result, message);
+  };
+  if (result.violations.length > 0) {
+    const broken = result.violations.map((violation) => violation.property);
+    refuse(`checked on its own it breaks ${broken.join(", ")}`);
+  }
+  if (!result.complete) {
+    refuse(`its check stopped after ${result.states} states`);
+  }
+
+  const requires = inputs(compiled);
+  const cheapest = plan(compiled, requires, compiled.allOperators);
+  if (cheapest === null) {
+    return refuse(
+      `its goal is out of reach from {${names(compiled, requires).join(", ")}}, the facts it needs and cannot make`,
+    );
+  }
+  const establishes = union(compiled.below, compiled.goal) & ~requires;
+  if (cheapest.steps.length === 0) {
+    refuse("it makes none of its goal itself");
+  }
+
+  const consumes =
+    requires & compiled.operators.reduce((out, op) => out | op.consumes, 0);
+  const outcomes: Record<string, OutcomeDecl> = {};
+  for (const ending of result.endings) {
+    outcomes[ending.key] = outcomeFor(ending);
+  }
+  for (const f of bits(requires)) {
+    const canGo =
+      ((compiled.below[f] as number) & compiled.volatile) !== 0 ||
+      (consumes & (1 << f)) !== 0;
+    if (!canGo) continue;
+    const name = compiled.factNames[f] as string;
+    outcomes[`lost:${name}`] = invalidates(
+      [name],
+      `The part found "${name}" gone.`,
+    );
+  }
   return {
     description: ceremony.title,
-    establishes: ceremony.goal,
-    requires: [],
-    consumes: [],
+    establishes: names(compiled, establishes),
+    requires: names(compiled, requires),
+    consumes: names(compiled, consumes),
     actor: "machine",
-    idempotent: true,
-    cost: MACHINE_COST,
+    idempotent: compiled.operators.every((op) => op.idempotent),
+    cost: cheapest.cost,
     attempts: DEFAULT_ATTEMPTS,
-    outcomes: { success: established("The ceremony reached its goal.") },
+    outcomes,
   };
 }
