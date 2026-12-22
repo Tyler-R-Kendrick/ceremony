@@ -318,7 +318,8 @@ jobs:
       - run: npm run verify:models
   bombadil:
     # Bombadil explores the kernel example in headless Chromium for 90 seconds
-    # and fails on the first violated property in examples/kernel/properties.ts.
+    # in each of three font stacks, one after another, and fails on a violated
+    # property in examples/kernel/properties.ts.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
