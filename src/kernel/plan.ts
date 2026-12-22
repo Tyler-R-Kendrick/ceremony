@@ -14,6 +14,9 @@ export interface Plan {
   readonly steps: readonly number[];
 }
 
+/** Answers kept for one ceremony. The oldest makes room for a new one. */
+const MOST_KEPT = 4_096;
+
 const caches = new WeakMap<Compiled, Map<string, Plan | null>>();
 
 export function applyEffect(held: number, op: CompiledOperator): number {
@@ -123,6 +126,9 @@ export function plan(
       order += 1;
       push(heap, { state: next, cost, order, parent: node, via: op.index });
     }
+  }
+  if (cache.size >= MOST_KEPT) {
+    cache.delete(cache.keys().next().value as string);
   }
   cache.set(key, found);
   return found;
