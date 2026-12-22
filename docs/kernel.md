@@ -64,6 +64,14 @@ vault is the controller's durable memory: a run starts believing the facts it
 has custody of that no probe can check, and the operators that use them are
 the ones that report them stale.
 
+**One caller at a time.** Every machine step is journaled with an owner and
+the moment its lease runs out, one minute after it began. Until then the step
+is another caller's work, not a crash: a second `advance` returns
+`{ status: "busy", until }` and changes nothing. From `until` on the step is
+taken for a crash and the run goes on. A reply that comes in after that is
+refused with `JournalConflict`, and nothing of it reaches the vault. `now` in
+`RunDeps` is the clock; it defaults to the time of day.
+
 ## What was compared
 
 | Approach                                 | What it gives                                         | Why it is not the kernel                                                                                 |
@@ -127,9 +135,9 @@ Property tests carry the claims past the flows that happen to be declared:
   says is cheapest;
 - a finished ceremony run again does nothing but look;
 - each property is shown failing for a controller with one deliberate fault;
-- the interpreter is driven through scripted crashes, lost replies, removals
-  and replayed answers on random ceremonies, with a world double written
-  against the declarations (`run.test.ts`).
+- the interpreter is driven through scripted crashes, lost replies, removals,
+  replayed answers and second callers on random ceremonies, with a world double
+  written against the declarations (`run.test.ts`).
 
 ## What the checks found while this was built
 
@@ -187,11 +195,12 @@ invalidations (6,500 declarations), the interpreter under scripted crashes
 
 What it found that stays a limit:
 
-- **One caller at a time.** A second `advance` while a machine step is in
-  flight reads it as a crash and may run the step again. The journal refuses
-  the loser's write; it does not stop the loser's effect. A host must serialize
-  calls for one run. The verified lease in `src/server/persistence` is the
-  obvious way.
+- **A lease is a guess about time.** A machine step that is still out when its
+  lease ends can run again beside the first, so an adapter must give up well
+  within the minute. Callers on different machines must agree on the time to
+  within that margin. Two callers that go on at the same moment race for the
+  journal: one wins, the other is rejected with `JournalConflict` before its
+  step runs.
 - **A write that lands late.** In the model a lost reply's effect happens at
   once or never. A provider that applies a timed-out request after the retry
   can still leave two.
