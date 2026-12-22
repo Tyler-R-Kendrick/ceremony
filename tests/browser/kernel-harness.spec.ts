@@ -1,13 +1,15 @@
 /**
  * The kernel example in a real browser, on the cases an exploration reaches
  * only by luck: the longest account name at the narrowest width and largest
- * text, and a run that another caller is on.
+ * text, a run that another caller is on, and what a person meets that no box
+ * shows: the length of a real line, where Tab goes, and where labels sit.
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
 import { test as base, expect } from "../fixtures/browser-test.js";
 
 /** Each test has a harness of its own: runs and values live in its process. */
@@ -129,4 +131,157 @@ test("a page does not repeat an event in the world while the run is busy", async
     "/api/advance {}",
   ]);
   await expect(page.locator("body")).toHaveAttribute("data-phase", "awaiting");
+});
+
+/** Resize the page and wait until its boxes are drawn for the new width. */
+async function resize(page: Page, width: number, height: number) {
+  await page.setViewportSize({ width, height });
+  await expect
+    .poll(() =>
+      page.locator('[data-box="title"]').evaluate((el) => {
+        const [x = 0, , drawn = 0] = (el.dataset.model ?? "")
+          .split(",")
+          .map(Number);
+        return 2 * x + drawn;
+      }),
+    )
+    .toBe(width);
+}
+
+/** Make every interface the page is sent declare its primary action last. */
+async function declarePrimaryLast(page: Page): Promise<void> {
+  await page.route("**/api/*", async (route) => {
+    const response = await route.fetch();
+    const status = await response.json();
+    status.request?.interface.actions.reverse();
+    await route.fulfill({ response, json: status });
+  });
+}
+
+/** The lines the browser drew the text of `selector` in, top to bottom. */
+const linesOf = (page: Page, selector: string): Promise<string[]> =>
+  page.locator(selector).evaluate((el) => {
+    const text = el.firstChild as Text;
+    const lines: { top: number; words: string }[] = [];
+    for (let index = 0; index < text.data.length; index += 1) {
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      const rect = range.getClientRects()[0];
+      const last = lines[lines.length - 1];
+      if (rect && (last === undefined || rect.top > last.top + 2)) {
+        lines.push({ top: rect.top, words: "" });
+      }
+      const line = lines[lines.length - 1];
+      if (line) line.words += text.data[index];
+    }
+    return lines.map(({ words }) => words.trimEnd());
+  });
+
+async function registerApp(page: Page, harness: string): Promise<void> {
+  await page.goto(harness);
+  await page.getByRole("textbox").fill("octo");
+  await page.locator('[data-box="action:continue"] button').click();
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-operator",
+    "registerApp",
+  );
+}
+
+test("no line of body text is longer than 75 characters in the browser's own font", async ({
+  page,
+  harness,
+}) => {
+  await registerApp(page, harness);
+  for (const width of [320, 768, 1024, 1280]) {
+    await resize(page, width, 900);
+    const lines = await linesOf(page, '[data-box="body"]');
+    // Otherwise the body was short enough to prove nothing.
+    expect(lines.join(" ").length).toBeGreaterThan(75);
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(
+      75,
+    );
+  }
+});
+
+test("a primary action declared last is on the first screen, and Tab goes from box to box as they are read", async ({
+  page,
+  harness,
+}) => {
+  await declarePrimaryLast(page);
+  await registerApp(page, harness);
+  for (const [width, height] of [
+    [320, 568],
+    [1280, 900],
+  ] as const) {
+    await resize(page, width, height);
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.scrollTo(0, 0);
+    });
+    const primary = page.locator('#stage button[data-emphasis="primary"]');
+    await expect(primary).toBeInViewport({ ratio: 1 });
+    const read = await page.locator("#stage").evaluate((stage) =>
+      Array.from(stage.querySelectorAll<HTMLElement>("button, input"))
+        .map((el) => ({
+          name: el.closest<HTMLElement>("[data-box]")?.dataset.box,
+          at: el.getBoundingClientRect(),
+        }))
+        .sort((a, b) => a.at.top - b.at.top || a.at.left - b.at.left)
+        .map(({ name }) => name),
+    );
+    expect(read).toHaveLength(3);
+    const tabbed: (string | undefined)[] = [];
+    await page.locator("#stage").evaluate((stage) => {
+      stage.tabIndex = -1;
+      stage.focus();
+    });
+    for (const _ of read) {
+      await page.keyboard.press("Tab");
+      tabbed.push(
+        await page.evaluate(
+          () =>
+            document.activeElement?.closest<HTMLElement>("[data-box]")?.dataset
+              .box,
+        ),
+      );
+    }
+    expect(tabbed).toEqual(read);
+    // The first thing a person reads and reaches is the primary action.
+    await expect(
+      primary.locator("xpath=ancestor::*[@data-box][1]"),
+    ).toHaveAttribute("data-box", tabbed[0] as string);
+  }
+});
+
+test("the labels of buttons in a row sit on one line at every text size", async ({
+  page,
+  harness,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await registerApp(page, harness);
+  for (const scale of ["1", "1.5"]) {
+    await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
+    const labels = await page.locator("#stage button").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const text = range.getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return {
+          baseline: text.bottom,
+          left: box.left,
+          lines: range.getClientRects().length,
+        };
+      }),
+    );
+    expect(labels).toHaveLength(3);
+    // Side by side: otherwise there is no row to speak of.
+    expect(new Set(labels.map(({ left }) => left)).size).toBe(3);
+    for (const { baseline, lines } of labels) {
+      expect(lines).toBe(1);
+      expect(Math.abs(baseline - (labels[0]?.baseline ?? 0))).toBeLessThan(0.5);
+    }
+    await page.getByRole("button", { name: "Larger text" }).click();
+  }
 });
