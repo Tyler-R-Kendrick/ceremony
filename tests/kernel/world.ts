@@ -3,25 +3,89 @@ import {
   advance,
   bits,
   decide,
+  defineCeremony,
   memoryVault,
   replay,
+  DEFECT_TAG,
   JournalConflict,
   type Ceremony,
+  type CeremonyDecl,
   type CompiledOperator,
   type HumanAnswer,
   type Journal,
   type JournalEntry,
+  type OperatorDecl,
   type RunStatus,
 } from "../../src/kernel/index.js";
 
 class Crash extends Error {}
 
+type Awaiting = Extract<RunStatus, { status: "awaiting" }>;
+
+/** What the clock running out may mean. It never means that a fact is gone. */
+const EXPIRY_KINDS = ["unsure", "retry", "blocked", "terminal"] as const;
+
+const LENGTHS = [1, 2, 1_000, 3_600_000];
+
+/**
+ * The same ceremony with a deadline on some of its human steps, chosen by
+ * `pick`. A step that declares no outcome its deadline may name is given one.
+ */
+export function withDeadlines(decl: CeremonyDecl, pick: number): Ceremony {
+  const operators: Record<string, OperatorDecl> = {};
+  Object.entries(decl.operators).forEach(([id, op], index) => {
+    const dice = Math.floor(pick / 5 ** index) + index;
+    if (op.actor !== "human" || dice % 5 === 0) {
+      operators[id] = op;
+      return;
+    }
+    // The person may still act after the clock has run out, and only "unsure"
+    // says so. Where acting twice is harmless the other endings are true too.
+    const allowed = Object.entries(op.outcomes).filter(
+      ([, { effect }]) =>
+        effect.kind === "unsure" ||
+        (op.idempotent &&
+          (EXPIRY_KINDS as readonly string[]).includes(effect.kind)),
+    );
+    const outcomes =
+      allowed.length > 0
+        ? op.outcomes
+        : {
+            ...op.outcomes,
+            ranOut: { effect: { kind: "unsure" as const }, description: "" },
+          };
+    operators[id] = {
+      ...op,
+      outcomes,
+      expires: {
+        after: LENGTHS[dice % LENGTHS.length] as number,
+        outcome: allowed[dice % allowed.length]?.[0] ?? "ranOut",
+      },
+    };
+  });
+  return defineCeremony({
+    id: decl.id,
+    title: decl.title,
+    facts: decl.facts,
+    operators,
+    goal: decl.goal,
+    ...(decl.probeAttempts === undefined
+      ? {}
+      : { probeAttempts: decl.probeAttempts }),
+    ...(decl.staleReports === undefined
+      ? {}
+      : { staleReports: decl.staleReports }),
+  } as never) as unknown as Ceremony;
+}
+
 /**
  * A world that answers the interpreter the way the declarations allow, with
  * every choice taken from a script: which outcome an operator reports, whether
  * a reply is lost, when the environment removes a fact, when the process dies,
- * when a second caller comes in while a machine step is in flight. The clock is
- * the world's own and moves only when a caller waits for a lease to run out.
+ * when a second caller comes in while a machine step is in flight, whether a
+ * person answers before a deadline, at it, after it or never. The clock is the
+ * world's own and moves only when a caller waits for a lease to run out and
+ * while a request with a deadline is open.
  */
 export class World {
   readonly held = new Set<string>();
@@ -37,6 +101,12 @@ export class World {
   said: HumanAnswer | undefined;
   /** The step of the first caller was ended by a second one. */
   overtaken = false;
+  /** The host woke the run before its deadline: nothing may be different. */
+  early: { readonly status: Awaiting; readonly stored: string } | undefined;
+  /** By the position a request was opened at: the ending the journal must give it. */
+  readonly endings = new Map<number, string>();
+  /** By request: what the clock read when it was first seen. */
+  private readonly opened = new Map<string, number>();
   /** A second caller is at work; no third one comes in. */
   private crowded = false;
   private calls = 0;
@@ -323,15 +393,114 @@ export class World {
     ),
   };
 
-  answer(status: Extract<RunStatus, { status: "awaiting" }>): HumanAnswer {
+  stored(): string {
+    return JSON.stringify([this.entries, [...this.values]]);
+  }
+
+  private operatorOf(status: Awaiting): CompiledOperator {
     const compiled = this.ceremony.compiled;
-    const op = compiled.operators[
+    return compiled.operators[
       compiled.operatorIndex.get(status.request.operator) as number
     ] as CompiledOperator;
+  }
+
+  /** The moment the request closes, checked against what the run says of it. */
+  private closes(status: Awaiting): number | undefined {
+    const id = status.request.requestId;
+    const expires = (
+      this.ceremony.operators[status.request.operator] as OperatorDecl
+    ).expires;
+    if (expires === undefined) {
+      if ("wakeAt" in status) {
+        this.problems.push(`${id} has no deadline and says when to wake`);
+      }
+      return undefined;
+    }
+    const opened = this.opened.get(id) ?? this.clock;
+    this.opened.set(id, opened);
+    const closes = opened + expires.after;
+    if (status.wakeAt !== closes) {
+      this.problems.push(
+        `${id} closes at ${closes} and says to wake at ${status.wakeAt}`,
+      );
+    }
+    if (this.clock >= closes) {
+      this.problems.push(`${id} is open at ${this.clock}, past ${closes}`);
+    }
+    return closes;
+  }
+
+  /**
+   * The person was too late, or never came back. What they did on the other
+   * side may stand all the same where the declaration says so.
+   */
+  private expire(status: Awaiting, answered: boolean): HumanAnswer | undefined {
+    const compiled = this.ceremony.compiled;
+    const op = this.operatorOf(status);
+    const tag = (this.ceremony.operators[op.id] as OperatorDecl).expires
+      ?.outcome as string;
+    const kind = op.outcomes[op.outcomeIndex.get(tag) as number]?.kind;
+    this.endings.set(positionOf(status), tag);
+    tally[`expired as ${kind as (typeof EXPIRY_KINDS)[number]}`] += 1;
+    this.disturb();
+    const ready = (this.mask() & op.requires) === op.requires;
+    if (kind === "unsure" && ready && this.next(2) === 0) {
+      this.effect(op, true);
+      tally["acted too late"] += 1;
+    }
+    if (!answered) return undefined;
+    const values: Record<string, unknown> = {};
+    for (const f of bits(op.establishes)) {
+      values[compiled.factNames[f] as string] = "value:late";
+    }
+    return {
+      requestId: status.request.requestId,
+      outcome: op.outcomes.find((outcome) => outcome.kind === "established")
+        ?.tag as string,
+      values,
+    };
+  }
+
+  /** What the host calls with next: an answer, or nothing when it only wakes the run. */
+  answer(status: Awaiting): HumanAnswer | undefined {
+    const op = this.operatorOf(status);
+    const closes = this.closes(status);
+    if (closes !== undefined) {
+      const dice = this.next(7);
+      if (dice === 0) {
+        this.clock += this.next(closes - this.clock);
+        this.early = { status, stored: this.stored() };
+        tally["woken early"] += 1;
+        return undefined;
+      }
+      if (dice === 1) {
+        this.clock = closes;
+        tally["answered at the deadline"] += 1;
+        return this.expire(status, true);
+      }
+      if (dice === 2) {
+        this.clock = closes + 1 + this.next(1_000);
+        tally["answered after the deadline"] += 1;
+        return this.expire(status, true);
+      }
+      if (dice === 3) {
+        this.clock = closes + this.next(2);
+        tally["never answered"] += 1;
+        return this.expire(status, false);
+      }
+      if (dice === 4) {
+        this.clock = closes - 1;
+        tally["answered just before the deadline"] += 1;
+      }
+    }
     if (this.next(6) === 0) {
       return { requestId: "someone-else's", outcome: "ok" };
     }
     const result = this.outcome(op);
+    this.endings.set(
+      positionOf(status),
+      result.lost ? DEFECT_TAG : result.outcome,
+    );
     return {
       requestId: status.request.requestId,
       outcome: result.lost ? "not-a-declared-outcome" : result.outcome,
@@ -339,6 +508,10 @@ export class World {
     };
   }
 }
+
+/** Where in the journal a request was opened. */
+const positionOf = (status: Awaiting): number =>
+  Number(status.request.requestId.split(":").at(-1));
 
 type Ended = Exclude<RunStatus, { status: "awaiting" | "busy" }>;
 
@@ -350,6 +523,16 @@ export const tally = {
   awaited: 0,
   busy: 0,
   overtaken: 0,
+  "woken early": 0,
+  "answered just before the deadline": 0,
+  "answered at the deadline": 0,
+  "answered after the deadline": 0,
+  "never answered": 0,
+  "acted too late": 0,
+  "expired as unsure": 0,
+  "expired as retry": 0,
+  "expired as blocked": 0,
+  "expired as terminal": 0,
 };
 
 async function drive(world: World): Promise<Ended> {
@@ -371,6 +554,11 @@ async function drive(world: World): Promise<Ended> {
     }
     assert.deepEqual(world.problems, []);
     assert.ok(!world.overtaken, "a reply was taken from an overtaken caller");
+    if (world.early !== undefined) {
+      assert.deepEqual(status, world.early.status);
+      assert.equal(world.stored(), world.early.stored);
+      world.early = undefined;
+    }
     if (status.status === "busy") {
       // The caller before this one died with a step in flight.
       world.checkBusy(status.until);
@@ -385,6 +573,7 @@ async function drive(world: World): Promise<Ended> {
     }
     tally.awaited += 1;
     answer = world.answer(status);
+    assert.deepEqual(world.problems, []);
     world.said = answer;
   }
   throw new Error("the run did not end");
@@ -429,6 +618,21 @@ export async function runAndCheck(
       "work was begun and something else was written before it ended",
     );
   }
+  for (const [position, outcome] of world.endings) {
+    const begun = world.entries[position];
+    const ended = world.entries[position + 1];
+    assert.ok(begun?.kind === "begin" && begun.work.kind === "act");
+    assert.ok(ended?.kind === "end");
+    assert.deepEqual(ended.result, {
+      kind: "act",
+      operator: begun.work.operator,
+      outcome,
+    });
+  }
+  assert.ok(
+    ![...world.values.values()].includes("value:late"),
+    "a value that came in after the deadline was kept",
+  );
   assert.ok(
     !JSON.stringify(world.entries).includes("value:"),
     "a fact value reached the journal",
