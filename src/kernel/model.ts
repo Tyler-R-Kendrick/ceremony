@@ -7,6 +7,11 @@
  * and which outcomes each operator can report. The checker plays every
  * environment that contract allows against the controller and checks the
  * properties below on every state it reaches.
+ *
+ * A write whose reply was lost may land after any later step, the end of the
+ * run included. Three things stop it: what it required is gone, a probe has
+ * answered that what it establishes is absent, or a later attempt carrying the
+ * same idempotency key (`Mind.unsettled`) has taken effect in its place.
  */
 import {
   bits,
@@ -127,6 +132,10 @@ interface Config {
   readonly stale: number;
   /** Operators whose effect left something nobody holds. */
   readonly residue: number;
+  /** Operators with a lost write that may still land. */
+  readonly late: number;
+  /** Of those, the ones a later attempt under a new key has already overtaken. */
+  readonly overtaken: number;
   readonly invalidations: number;
   readonly mind: Mind;
 }
@@ -142,7 +151,7 @@ interface Successor {
 }
 
 function configKey(config: Config): string {
-  return `${config.world},${config.stale},${config.residue},${config.invalidations}/${mindKey(config.mind)}`;
+  return `${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
 }
 
 function show(compiled: Compiled, mask: number): string {
@@ -188,6 +197,58 @@ function startingMind(
   });
 }
 
+/** The configuration with these operators' lost writes no longer on their way. */
+function withoutLate(config: Config, ops: number): Config {
+  if ((config.late & ops) === 0) return config;
+  return {
+    ...config,
+    late: config.late & ~ops,
+    overtaken: config.overtaken & ~ops,
+  };
+}
+
+/** A lost write is refused for good once anything it required is gone. */
+function refuseLate(compiled: Compiled, config: Config): Config {
+  let refused = 0;
+  for (const index of bits(config.late)) {
+    const { requires } = compiled.operators[index] as CompiledOperator;
+    if ((config.world & requires) !== requires) refused |= 1 << index;
+  }
+  return withoutLate(config, refused);
+}
+
+/** What a probe's true answer changes outside the controller's mind. */
+function probed(
+  compiled: Compiled,
+  config: Config,
+  f: number,
+  holds: boolean,
+): Config {
+  // Seeing a fact gone ends the excuse for believing what rests on it.
+  const stale =
+    config.stale & ~(holds ? 1 << f : (compiled.above[f] as number));
+  if (holds) return { ...config, stale };
+  let settled = 0;
+  for (const op of compiled.operators) {
+    if ((op.establishes & (1 << f)) !== 0) settled |= 1 << op.index;
+  }
+  return { ...withoutLate(config, settled), stale };
+}
+
+/**
+ * The attempt took effect while an earlier one may still land. Under the same
+ * key the provider treats both as one write; under a new key they are two.
+ * A person's step is given no key by the interpreter. Read as one write here,
+ * a second effect of such a step is only what `residue-accounted` covers.
+ */
+function overtake(config: Config, op: CompiledOperator): Config {
+  const bit = 1 << op.index;
+  if ((config.late & bit) === 0) return config;
+  return (config.mind.unsettled & bit) !== 0
+    ? withoutLate(config, bit)
+    : { ...config, overtaken: config.overtaken | bit };
+}
+
 function applyToWorld(
   compiled: Compiled,
   config: Config,
@@ -214,13 +275,32 @@ function applyToWorld(
   }
   return {
     duplicate,
-    config: {
+    config: refuseLate(compiled, {
       ...config,
       world: withoutConsumed | gained,
       stale: stale & ~gained,
       residue,
-    },
+    }),
   };
+}
+
+/**
+ * Every lost write landing now. It lands on top of itself only where a later
+ * attempt of the same operator already took effect and that effect still holds.
+ */
+function landings(compiled: Compiled, config: Config): Successor[] {
+  return bits(config.late).map((index) => {
+    const op = compiled.operators[index] as CompiledOperator;
+    const applied = applyToWorld(compiled, config, op, true);
+    const overtaken = (config.overtaken & (1 << index)) !== 0;
+    return {
+      label: `${op.id}: the effect of a lost reply lands late`,
+      // The lost reply was the fault; this is the rest of it.
+      fault: false,
+      config: withoutLate(applied.config, 1 << index),
+      ...(overtaken && applied.duplicate ? { duplicate: op.id } : {}),
+    };
+  });
 }
 
 function successors(
@@ -229,19 +309,19 @@ function successors(
   config: Config,
   command: Command,
 ): Successor[] {
-  const out: Successor[] = [];
+  const out: Successor[] = landings(compiled, config);
   if (config.invalidations > 0) {
     for (const v of bits(config.world & compiled.volatile)) {
       const lost = (compiled.above[v] as number) & config.world;
       out.push({
         label: `the environment removes ${compiled.factNames[v]}`,
         fault: true,
-        config: {
+        config: refuseLate(compiled, {
           ...config,
           world: config.world & ~lost,
           stale: config.stale | lost,
           invalidations: config.invalidations - 1,
-        },
+        }),
       });
     }
   }
@@ -252,9 +332,7 @@ function successors(
       label: `probe ${compiled.factNames[f]}: ${holds ? "held" : "absent"}`,
       fault: false,
       config: {
-        ...config,
-        // Seeing a fact gone ends the excuse for believing what rests on it.
-        stale: config.stale & ~(holds ? 1 << f : (compiled.above[f] as number)),
+        ...probed(compiled, config, f, holds),
         mind: ctl.absorb(compiled, config.mind, {
           kind: "probe",
           fact: f,
@@ -289,14 +367,20 @@ function successors(
     }),
   });
   const lostReply = (tag: string, outcome: number): void => {
+    // A write still on its way need never land, so where one could take effect
+    // this is also the case in which nothing happens. One is tracked per
+    // operator: a second on its way adds no duplicate the first cannot show.
     out.push({
-      label: `${op.id}: ${tag} (nothing happened)`,
+      label: `${op.id}: ${tag} (${ready ? "nothing happened yet" : "nothing happened"})`,
       fault: true,
-      config: observe(config, outcome),
+      config: observe(
+        ready ? { ...config, late: config.late | (1 << op.index) } : config,
+        outcome,
+      ),
       exercised: `${op.id}.${tag}`,
     });
     if (ready) {
-      const applied = applyToWorld(compiled, config, op, true);
+      const applied = applyToWorld(compiled, overtake(config, op), op, true);
       out.push({
         label: `${op.id}: ${tag} (the effect happened)`,
         fault: true,
@@ -310,7 +394,7 @@ function successors(
     switch (outcome.kind) {
       case "established": {
         if (!ready) return;
-        const applied = applyToWorld(compiled, config, op, false);
+        const applied = applyToWorld(compiled, overtake(config, op), op, false);
         out.push({
           label: `${op.id}: ${outcome.tag}`,
           fault: false,
@@ -359,12 +443,7 @@ function cooperativeSuccessor(
       label: `probe ${compiled.factNames[command.fact]}: ${holds ? "held" : "absent"}`,
       fault: false,
       config: {
-        ...config,
-        stale:
-          config.stale &
-          ~(holds
-            ? 1 << command.fact
-            : (compiled.above[command.fact] as number)),
+        ...probed(compiled, config, command.fact, holds),
         mind: ctl.absorb(compiled, config.mind, {
           kind: "probe",
           fact: command.fact,
@@ -384,7 +463,7 @@ function cooperativeSuccessor(
           (outcome.facts & ~config.world) !== 0,
       );
   const applied = ready
-    ? applyToWorld(compiled, config, op, false).config
+    ? applyToWorld(compiled, overtake(config, op), op, false).config
     : config;
   return {
     label: `${op.id}: ${index < 0 ? DEFECT_TAG : (op.outcomes[index] as CompiledOutcome).tag}`,
@@ -469,6 +548,8 @@ export function cooperate<F extends Facts, O extends Operators>(
     world: resolveWorld(compiled, world),
     stale: 0,
     residue: 0,
+    late: 0,
+    overtaken: 0,
     invalidations: 0,
     mind: startingMind(ctl, compiled, resolveWorld(compiled, world)),
   };
@@ -584,6 +665,8 @@ export function check<F extends Facts, O extends Operators>(
     world,
     stale: 0,
     residue: 0,
+    late: 0,
+    overtaken: 0,
     invalidations,
     mind: startingMind(ctl, compiled, world),
   });
@@ -607,6 +690,14 @@ export function check<F extends Facts, O extends Operators>(
 
   // Pass 1: every environment the declarations allow.
   const all = new Search();
+  const reportDuplicate = (op: string, id: number, last: string): void =>
+    report(
+      all,
+      "no-duplicate-effect",
+      `${op} is not idempotent and its effect landed on top of itself`,
+      id,
+      last,
+    );
   const endings = new Map<
     string,
     { failure: Failure | null; count: number; first: number }
@@ -648,6 +739,11 @@ export function check<F extends Facts, O extends Operators>(
 
     const command = ctl.decide(compiled, mind);
     if (command.kind === "succeed" || command.kind === "fail") {
+      for (const next of landings(compiled, config)) {
+        if (next.duplicate !== undefined) {
+          reportDuplicate(next.duplicate, id, next.label);
+        }
+      }
       const failure = command.kind === "fail" ? command.failure : null;
       if (failure === null && (mind.held & compiled.goal) !== compiled.goal) {
         report(
@@ -706,13 +802,7 @@ export function check<F extends Facts, O extends Operators>(
         }
       }
       if (next.duplicate !== undefined) {
-        report(
-          all,
-          "no-duplicate-effect",
-          `${next.duplicate} is not idempotent and its effect landed on top of itself`,
-          id,
-          next.label,
-        );
+        reportDuplicate(next.duplicate, id, next.label);
       }
       if (faultDepth === null) {
         all.enqueue(next.config, id, next.label, 0);
