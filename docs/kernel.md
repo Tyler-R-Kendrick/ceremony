@@ -292,10 +292,12 @@ What it found that stays a limit:
   longer than that, as the harness does. The harness measures the printable
   characters of ASCII. One that is wider than all of those in the page's font
   (CJK in a narrow font, emoji) takes more room than the layout counts.
-- **A body line is counted in ems, not letters.** The rule counts a character
-  at 0.6 of the font size, or at the widest one where that is less. In a
-  fixed-width font it bounds the characters on a line. A proportional font
-  has letters narrower than that, and a line of them can hold more than 75.
+- **The length of a body line rests on what the page measures.** At most 75
+  characters is proved for the `narrow` a page states. A page that measures it
+  wrongly, or before its font is there, can draw a longer line. The harness uses
+  system fonts and measures each body once. Of narrow letters followed by wide
+  ones, the limit fits the narrow ones, so the other lines are shorter than they
+  need be.
 
 ## Lint rules
 
@@ -340,7 +342,8 @@ Two things go past the original:
 `sheet.ts` lays out a ceremony interface and states its rules: gutters, target
 sizes of 44 px, clearance between neighbours, labels that fit their buttons.
 They are proved for every width from 320 to 1280, every text scale from 1 to 2
-and every font whose widest character takes from 0.5 to 1.3 of the font size,
+and every font whose widest character takes from 0.5 to 1.3 of the font size
+and whose full lines take from 0.2 to 0.8 of it a character,
 for all 25 interfaces the flows derive, in under two seconds each. Without
 label wrapping the prover returns the phone, text size and font that cut a
 label off.
@@ -351,7 +354,7 @@ Four more rules are about what a person meets when every box is in bounds:
 | ---------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------- |
 | Tab order is reading order                                                   | listing its boxes in `order`, which the page's document follows | `tabAsPlaced: false`                |
 | The primary action is on a 320 by 568 screen when the content ends by 400 px | placing the primary action first, wherever it is declared       | `primaryFirst: false`               |
-| A line of body text is at most 75 characters                                 | a body no wider than 75 characters of 0.6 of the font size      | `limitBody: false`                  |
+| A line of body text is at most 75 characters                                 | a body no wider than 75 characters of the least a full line has | `limitBody: false`                  |
 | Buttons in a row share a baseline                                            | making each button in a row as wide as its label                | `fitActions: false`                 |
 
 A value an interface shows is the one content whose length is not known in
@@ -364,14 +367,25 @@ the length alone, shows that the next line is given before the whole characters
 that fit on the last one run out. An interface that shows a fact with no
 declared bound is refused.
 
-Scope: the rules hold to within 1/64 px. Text is measured by a single number,
-`advance`: the most any character takes, as a share of the font size. Only the
+Scope: the rules hold to within 1/64 px. Text is measured by two numbers. The
+first is `advance`: the most any character takes, as a share of the font size. Only the
 page knows its font, so it measures that once, over every printable character,
 kind of text and text size, and hands it to the layout as an input. A line with
 room for so many of the widest character has room for as many of any, so text
 always fits; in a proportional font a box can have a line to spare. The page
 states the number in `data-advance`. A font wider than the range still gets
 the lines it needs, but the other rules are not proved for it.
+
+The second is `narrow`: the least a character takes on average over any 76 in a
+row of the body, which depends on the words as well as the font. The page
+measures it for each body, at every text size it offers. Every line of 76
+characters is at least 76 times that wide, and the body is narrower, so no line
+has more than 75, in a proportional font as in a fixed-width one.
+
+What a page adds around its text is in `SHEET_STYLE`: the padding and border of
+a button, the height of a field's control and the space above it, the font sizes
+and the line height. The layout counts on those numbers and the harness writes
+its styles from them, so the two cannot differ.
 
 ## In the browser
 
@@ -383,6 +397,11 @@ in the document in the layout's order, which Tab follows. The page
 holds no secret and names no value; it says which action was chosen. For each
 fact an interface shows, the server sends the words to draw and their bound.
 An account name that does not fit its bound is asked for again, not cut short.
+
+The harness gives each of the two steps at GitHub a deadline: ten minutes, or
+`HAND_OFF_MS` milliseconds. The server sets a timer for `wakeAt` and advances
+the run then, whether or not a page is open. It passes `wakeAt` on to the page,
+which asks where the run stands at that time and draws what it is told.
 
 `examples/kernel/properties.ts` is a Bombadil specification. Bombadil answers
 the interfaces, plays the environment, enlarges the text and resizes the
@@ -408,7 +427,7 @@ assumptions the proofs rest on.
 ```sh
 npm run test:kernel      # declarations, controller, checker, interpreter, layouts
 npm run kernel:harness   # http://127.0.0.1:4180
-npm run test:bombadil    # needs Chromium; not part of npm test
+npm run test:bombadil    # needs Chromium; not part of npm test, a CI job of its own
 ```
 
 ## Flows declared
@@ -451,8 +470,8 @@ models that point at the code, each with a project skill that reruns it. See
   makes, split by the outcomes the declaration names.
 - Journal and vault have in-memory implementations only. `AsyncCeremonyStore`
   already has the revision check the journal needs.
-- No host schedules a wake-up at `wakeAt` yet, so a request that nobody answers
+- Only the harness schedules a wake-up at `wakeAt`, and it sets its own deadline
+  on the two steps at GitHub. Under any other host a request that nobody answers
   closes at the next call after its deadline.
 - The UI SDK primitive lives in the example. It moves into the package with
   the first host that renders kernel interfaces.
-- `npm run test:bombadil` is not in CI.
