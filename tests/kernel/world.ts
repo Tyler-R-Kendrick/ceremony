@@ -19,7 +19,9 @@ class Crash extends Error {}
 /**
  * A world that answers the interpreter the way the declarations allow, with
  * every choice taken from a script: which outcome an operator reports, whether
- * a reply is lost, when the environment removes a fact, when the process dies.
+ * a reply is lost, when the environment removes a fact, when the process dies,
+ * when a second caller comes in while a machine step is in flight. The clock is
+ * the world's own and moves only when a caller waits for a lease to run out.
  */
 export class World {
   readonly held = new Set<string>();
@@ -30,6 +32,14 @@ export class World {
   readonly vault = memoryVault(this.values);
   readonly orphans = new Set<string>();
   readonly problems: string[] = [];
+  clock = 1_000_000;
+  /** The last answer given, which a second caller may send again. */
+  said: HumanAnswer | undefined;
+  /** The step of the first caller was ended by a second one. */
+  overtaken = false;
+  /** A second caller is at work; no third one comes in. */
+  private crowded = false;
+  private calls = 0;
   private cursor = 0;
   private removals = 2;
   private serial = 0;
@@ -154,6 +164,94 @@ export class World {
     return { outcome: chosen.tag, values };
   }
 
+  /** What every caller of this run is given. */
+  deps() {
+    return {
+      runId: "run",
+      adapters: this.adapters as never,
+      journal: this.journal,
+      vault: this.vault,
+      now: () => this.clock,
+    };
+  }
+
+  /** A caller may only be told to wait for work that is the machine's. */
+  checkBusy(until: number): void {
+    const compiled = this.ceremony.compiled;
+    const last = this.entries.at(-1);
+    const machine =
+      last?.kind === "begin" &&
+      (last.work.kind === "probe" ||
+        !compiled.operators[
+          compiled.operatorIndex.get(last.work.operator) as number
+        ]?.human);
+    if (!machine) this.problems.push("busy with nothing in flight");
+    if (!(until > this.clock)) {
+      this.problems.push(`busy until ${until}, which is not ahead`);
+    }
+  }
+
+  /**
+   * A second caller while the operator `id` is in flight: it is told to wait
+   * and leaves everything as it was. Returns when the wait ends.
+   */
+  private async intrude(id: string): Promise<number | undefined> {
+    if (this.crowded || this.next(3) !== 0) return undefined;
+    const seen = (): string =>
+      JSON.stringify([
+        this.entries,
+        [...this.values],
+        [...this.held],
+        this.calls,
+      ]);
+    const before = seen();
+    const answer = this.next(2) === 0 ? this.said : undefined;
+    this.crowded = true;
+    try {
+      const status = await advance(this.ceremony, this.deps(), answer);
+      if (status.status !== "busy") {
+        this.problems.push(
+          `a second caller got "${status.status}" while ${id} was in flight`,
+        );
+        return undefined;
+      }
+      this.checkBusy(status.until);
+      tally.busy += 1;
+      return status.until;
+    } catch (error) {
+      this.problems.push(
+        `a second caller failed while ${id} was in flight: ${String(error)}`,
+      );
+      return undefined;
+    } finally {
+      this.crowded = false;
+      if (seen() !== before) {
+        this.problems.push(
+          `a second caller changed something while ${id} was in flight`,
+        );
+      }
+    }
+  }
+
+  /** The lease runs out before the reply is in, and a second caller goes on. */
+  private async overtake(id: string, until: number): Promise<void> {
+    this.clock = until;
+    const length = this.entries.length;
+    this.crowded = true;
+    try {
+      const status = await advance(this.ceremony, this.deps());
+      if (status.status === "busy") {
+        this.problems.push(`${id} was still leased at the end of its lease`);
+      }
+    } catch (error) {
+      if (!(error instanceof Crash)) throw error;
+    } finally {
+      this.crowded = false;
+      this.overtaken = this.entries.length > length;
+      if (this.overtaken) tally.overtaken += 1;
+    }
+  }
+
   readonly journal: Journal = {
     read: async () => this.entries.slice(),
     append: async (entry) => {
@@ -175,6 +273,7 @@ export class World {
           (_, name: string) =>
           async (context: { read(fact: string): Promise<unknown> }) => {
             const compiled = this.ceremony.compiled;
+            this.calls += 1;
             this.disturb();
             if (this.next(8) === 0) throw new Error("probe failed");
             this.stale.delete(name);
@@ -200,6 +299,7 @@ export class World {
           (_, id: string) =>
           async (context: { values: Record<string, unknown> }) => {
             const compiled = this.ceremony.compiled;
+            this.calls += 1;
             const op = compiled.operators[
               compiled.operatorIndex.get(id) as number
             ] as CompiledOperator;
@@ -208,8 +308,15 @@ export class World {
                 this.problems.push(`${id} ran without a value for ${name}`);
               }
             }
+            await this.intrude(id);
             const result = this.outcome(op);
-            if (result.lost) throw new Error("reply lost");
+            const until = await this.intrude(id);
+            if (result.lost) {
+              if (until !== undefined && this.next(2) === 0) {
+                await this.overtake(id, until);
+              }
+              throw new Error("reply lost");
+            }
             return result;
           },
       },
@@ -233,7 +340,7 @@ export class World {
   }
 }
 
-type Ended = Exclude<RunStatus, { status: "awaiting" }>;
+type Ended = Exclude<RunStatus, { status: "awaiting" | "busy" }>;
 
 export const tally = {
   success: 0,
@@ -241,23 +348,34 @@ export const tally = {
   crashes: 0,
   orphans: 0,
   awaited: 0,
+  busy: 0,
+  overtaken: 0,
 };
 
 async function drive(world: World): Promise<Ended> {
-  const deps = {
-    runId: "run",
-    adapters: world.adapters as never,
-    journal: world.journal,
-    vault: world.vault,
-  };
   let answer: HumanAnswer | undefined;
   for (let turn = 0; turn < 2_000; turn += 1) {
     let status: RunStatus;
     try {
-      status = await advance(world.ceremony, deps, answer);
+      status = await advance(world.ceremony, world.deps(), answer);
     } catch (error) {
+      assert.deepEqual(world.problems, []);
+      if (error instanceof JournalConflict && world.overtaken) {
+        // The late caller is refused; whoever calls next goes on from there.
+        world.overtaken = false;
+        continue;
+      }
       if (!(error instanceof Crash)) throw error;
       tally.crashes += 1;
+      continue;
+    }
+    assert.deepEqual(world.problems, []);
+    assert.ok(!world.overtaken, "a reply was taken from an overtaken caller");
+    if (status.status === "busy") {
+      // The caller before this one died with a step in flight.
+      world.checkBusy(status.until);
+      assert.deepEqual(world.problems, []);
+      world.clock = status.until;
       continue;
     }
     if (status.status !== "awaiting") {
@@ -267,6 +385,7 @@ async function drive(world: World): Promise<Ended> {
     }
     tally.awaited += 1;
     answer = world.answer(status);
+    world.said = answer;
   }
   throw new Error("the run did not end");
 }
