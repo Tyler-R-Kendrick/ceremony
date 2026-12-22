@@ -15,7 +15,12 @@ createParts(ceremonyStep, {
   action: { tag: "ceremony-step-action", target: wrappedButton },
 });
 
-type Status =
+/** Another caller is on this step, until its lease runs out. */
+type Busy = { readonly status: "busy"; readonly until: number };
+
+type Status = Busy | Settled;
+
+type Settled =
   | { readonly status: "awaiting"; readonly request: InterfaceRequest }
   | { readonly status: "success"; readonly leftBehind: readonly string[] }
   | {
@@ -26,16 +31,37 @@ type Status =
 
 const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
 let scale = 1;
-let current: Status | null = null;
+let current: Settled | null = null;
 
-async function post(path: string, body: unknown): Promise<Status> {
-  document.body.dataset.phase = "working";
+/** How long to wait before asking again about a step another caller is on. */
+const ASK_AGAIN_MS = 500;
+
+async function send(path: string, body: unknown): Promise<Status> {
   const response = await fetch(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   return (await response.json()) as Status;
+}
+
+/**
+ * Send a request and wait until the run ends or needs a person. A busy run took
+ * no answer, so an answer is sent again; an event in the world has happened, so
+ * after it the page only asks where the run stands.
+ */
+async function post(
+  path: "/api/advance" | "/api/world",
+  body: unknown,
+): Promise<Settled> {
+  document.body.dataset.phase = "working";
+  const again = path === "/api/world" ? {} : body;
+  let status = await send(path, body);
+  while (status.status === "busy") {
+    await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
+    status = await send("/api/advance", again);
+  }
+  return status;
 }
 
 function place(
@@ -144,7 +170,7 @@ function draw(): void {
   stage.append(root);
 }
 
-function show(status: Status): void {
+function show(status: Settled): void {
   current = status;
   draw();
 }
