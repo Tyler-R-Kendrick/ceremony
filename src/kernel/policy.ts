@@ -328,8 +328,14 @@ function learn(
     };
   }
   if (observation.kind === "lost") {
-    return reportStale(compiled, before, 1 << observation.fact, (counted) =>
-      withAbsent(compiled, counted, 1 << observation.fact),
+    const bit = 1 << observation.fact;
+    // Where a probe can check the fact, the probe has just found it: only the
+    // value is missing, and running the step again would repeat its effect.
+    // Elsewhere holding the value is all there was to believe in.
+    return reportStale(compiled, before, bit, (counted) =>
+      (compiled.observable & bit) !== 0
+        ? counted
+        : withAbsent(compiled, counted, bit),
     );
   }
   const mind: Mind = { ...before, pending: null };
