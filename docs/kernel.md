@@ -124,10 +124,20 @@ Scope, stated plainly:
 - **Bounds.** By default the environment removes at most one fact per run
   (`invalidations`), and each operator's attempts are capped at two while
   checking. The properties depend on a budget running out, not on its size.
-- **Large ceremonies.** GitHub user access is too large to explore under
-  unbounded faults. It is checked against every combination of up to three
-  faults, and the result reports that bound (`faultDepth`). The other twelve
-  flows are explored without one.
+- **Large ceremonies.** GitHub user access is too large to explore whole under
+  unbounded faults. Whole, it is checked against every combination of up to
+  three faults, and the result reports that bound (`faultDepth`). With one of
+  its two parts replaced by a summary it is explored without a bound, once for
+  each part. The other twelve flows are explored whole without one.
+- **Summaries.** `summarize(part)` checks a part on its own and returns one
+  operator whose outcomes are the part's endings. A part that breaks a property,
+  was not explored to the end, or cannot reach its goal from what it asks for
+  has none. The rest of the ceremony may share with the part only the facts the
+  summary names. The part becomes one step, so an order in which the run leaves
+  it half way and comes back is not explored, and what a failed part got done
+  first is not shown. That a check with the summary reports what a check of the
+  whole does is tested on random pairs under faulty controllers, not proved.
+  `src/kernel/summarize.ts` lists what is and is not preserved.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
@@ -140,6 +150,9 @@ Scope, stated plainly:
 Property tests carry the claims past the flows that happen to be declared:
 
 - random well-formed ceremonies pass every property (`metatheory.test.ts`);
+- a random ceremony with one part summarized breaks every property the whole
+  one breaks, under controllers with one deliberate fault
+  (`model-summaries.test.ts`);
 - the fault-free run costs exactly what an independent search over fact sets
   says is cheapest;
 - a finished ceremony run again does nothing but look;
