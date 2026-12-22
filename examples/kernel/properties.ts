@@ -23,6 +23,13 @@ const page = extract((state) => {
   const origin = stage?.getBoundingClientRect() ?? { x: 0, y: 0 };
   const step = state.document.querySelector("ceremony-step");
   const html = state.document.documentElement.outerHTML;
+  const copy = state.document.querySelector('[data-box="body"]');
+  const range = state.document.createRange();
+  if (copy?.firstChild) {
+    range.setStart(copy.firstChild, 0);
+    range.setEnd(copy.firstChild, 1);
+  }
+  const character = range.getBoundingClientRect().width;
   return {
     phase: body.dataset.phase ?? "",
     operator: body.dataset.operator ?? "",
@@ -34,6 +41,15 @@ const page = extract((state) => {
     leaked: ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"].some((marker) =>
       html.includes(marker),
     ),
+    /** Characters of the body's own font that fit on one of its lines. */
+    perLine: copy === null ? 0 : copy.getBoundingClientRect().width / character,
+    /** Where each control of the step is, in the order Tab reaches them. */
+    stops: Array.from(
+      state.document.querySelectorAll("#stage button, #stage input"),
+    ).map((element) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      return { left, right, top, bottom };
+    }),
     boxes: Array.from(state.document.querySelectorAll("[data-box]")).map(
       (element) => {
         const el = element as HTMLElement;
@@ -75,7 +91,7 @@ export const drawnWhereProved = always(() =>
   page.current.boxes.every((box) => box.off <= 1),
 );
 
-/** The layout's one assumption, the width of a character, holds for the real font. */
+/** No character of the real font is wider than the layout counts it. */
 export const textIsNeverCutOff = always(() =>
   page.current.boxes.every((box) => !box.spills),
 );
@@ -96,6 +112,21 @@ export const shownValuesAreNeverCutOff = always(() =>
         !box.outside,
     ),
   ),
+);
+
+/** The layout counts a line in the narrowest font the page asks for. */
+export const bodyLinesAreShortEnoughToFollow = always(
+  () => page.current.perLine < 76,
+);
+
+/** Tab goes right within a row and down everywhere else, never back. */
+export const tabOrderIsReadingOrder = always(() =>
+  page.current.stops.slice(1).every((to, index) => {
+    const from = page.current.stops[index];
+    if (from === undefined) return false;
+    const inOneRow = to.top < from.bottom - 1 && from.top < to.bottom - 1;
+    return inOneRow ? to.left >= from.right - 1 : to.top >= from.bottom - 1;
+  }),
 );
 
 export const everyTargetCanBeHit = always(() =>
