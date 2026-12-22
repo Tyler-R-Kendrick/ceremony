@@ -410,9 +410,6 @@ link is shown again. Each unanswered deadline spends one of the step's attempts,
 three unless it declares another number; when they are spent the step leaves the
 plan, and a run with no other way fails.
 
-GitHub user access has no ending for `unverified_user_email`, which GitHub
-answers when the person has not verified their primary email address.
-
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
