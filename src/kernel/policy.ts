@@ -255,6 +255,24 @@ function reportStale(
   };
 }
 
+/** A probe's true answer that a fact does not hold. */
+function foundAbsent(compiled: Compiled, before: Mind, fact: number): Mind {
+  const bit = 1 << fact;
+  // It answers for every lost write that would have established the fact.
+  let settled = 0;
+  for (const op of compiled.operators) {
+    if ((op.establishes & bit) !== 0) settled |= 1 << op.index;
+  }
+  const mind = { ...before, unsettled: before.unsettled & ~settled };
+  // Finding a believed fact gone is a stale belief like any other, and is
+  // counted, so a world or a vault that keeps losing it ends the run.
+  return (mind.held & bit) !== 0
+    ? reportStale(compiled, mind, bit, (counted) =>
+        withAbsent(compiled, counted, bit),
+      )
+    : withAbsent(compiled, mind, bit);
+}
+
 export function absorb(
   compiled: Compiled,
   before: Mind,
@@ -278,13 +296,7 @@ export function absorb(
     const bit = 1 << observation.fact;
     if (observation.result === "held") return withHeld(compiled, mind, bit);
     if (observation.result === "absent") {
-      // Finding a believed fact gone is a stale belief like any other, and is
-      // counted, so a world or a vault that keeps losing it ends the run.
-      return (mind.held & bit) !== 0
-        ? reportStale(compiled, mind, bit, (counted) =>
-            withAbsent(compiled, counted, bit),
-          )
-        : withAbsent(compiled, mind, bit);
+      return foundAbsent(compiled, mind, observation.fact);
     }
     const probeFailures = mind.probeFailures + 1;
     const exhausted = probeFailures >= compiled.probeAttempts;
@@ -310,7 +322,11 @@ export function absorb(
     case "established":
       return withHeld(
         compiled,
-        withAbsent(compiled, mind, op.consumes),
+        withAbsent(
+          compiled,
+          { ...mind, unsettled: mind.unsettled & ~(1 << op.index) },
+          op.consumes,
+        ),
         op.establishes,
       );
     case "retry":
@@ -323,6 +339,7 @@ export function absorb(
         ...charged,
         held: charged.held & ~(op.establishes & compiled.observable),
         absent: charged.absent & ~(op.establishes & compiled.observable),
+        unsettled: charged.unsettled | (1 << op.index),
       };
       return op.leavesResidue
         ? { ...doubted, residue: doubted.residue | (1 << op.index) }
@@ -404,6 +421,7 @@ export function mindKey(mind: Mind): string {
     mind.absent,
     mind.blocked,
     mind.residue,
+    mind.unsettled,
     mind.attempts.join("."),
     mind.probeFailures,
     mind.staleReports,
