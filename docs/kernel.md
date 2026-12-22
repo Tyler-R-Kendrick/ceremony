@@ -431,6 +431,10 @@ values count as its facts.
 - Values for different audiences and tenants are kept side by side. For one
   audience and tenant the vault keeps the latest approval only. A value with too
   little is not deleted: it stays for a run that asks for less.
+- A token that a probe finds to have lost some of its scopes is dropped, not kept
+  for the scopes it still has. A later run that asks for less goes to the person,
+  although the token would still do. Rewriting the token instead could undo what
+  another run has just learned about it, since a vault has no compare-and-set.
 - The scopes of a token are the ones its value states in `scope`. When it states
   none, they are the ones that were approved or, for a refresh, the ones asked
   for. A probe that states none says nothing about a token the vault does not
