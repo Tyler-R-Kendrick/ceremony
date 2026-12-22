@@ -14,6 +14,7 @@ import {
   established,
   fact,
   invalidates,
+  JournalConflict,
   JournalMismatch,
   memoryJournal,
   memoryVault,
@@ -392,6 +393,111 @@ test("the idempotency key is kept across a lost reply and changes once a probe s
   assert.equal(status.status, "success");
   assert.equal(keys.length, 2);
   assert.notEqual(keys[0], keys[1]);
+});
+
+/** Callers of one order whose first probe and first placing wait to be let go. */
+function twoCallers(held: "probe" | "act") {
+  const journal: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  let clock = 0;
+  let waiting = true;
+  let reached = (): void => {};
+  let release = (): void => {};
+  const out = new Promise<void>((resolve) => (reached = resolve));
+  const go = new Promise<void>((resolve) => (release = resolve));
+  const wait = async (): Promise<void> => {
+    if (!waiting) return;
+    waiting = false;
+    reached();
+    await go;
+  };
+  let seen = 0;
+  const shared = deps(
+    journal,
+    memoryVault(values),
+    {
+      place: async () => {
+        if (held === "act") await wait();
+        return { outcome: "placed", values: { order: "placed" } };
+      },
+    },
+    {
+      order: async () => {
+        seen += 1;
+        const mine = seen;
+        if (held === "probe") await wait();
+        return mine === 1 ? probed : { held: true, value: "current" };
+      },
+    },
+  );
+  let probed: unknown = { held: false };
+  return {
+    journal,
+    values,
+    out,
+    release: () => release(),
+    firstProbe: (result: unknown) => (probed = result),
+    at: (time: number) => (clock = time),
+    call: () => advance(orders, { ...shared, now: () => clock }),
+  };
+}
+
+for (const [says, late] of [
+  ["held", { held: true, value: "outdated" }],
+  ["gone", { held: false }],
+] as const) {
+  test(`a probe is leased, and one that says ${says} after its lease ran out leaves the vault alone`, async () => {
+    const two = twoCallers("probe");
+    two.firstProbe(late);
+    const first = two.call();
+    await two.out;
+    const waiting = await two.call();
+    assert.ok(waiting.status === "busy");
+    assert.equal(two.journal.length, 2);
+
+    two.at(waiting.until);
+    assert.equal((await two.call()).status, "success");
+    assert.deepEqual([...two.values], [["order", "current"]]);
+    const settled = two.journal.slice();
+
+    two.release();
+    await assert.rejects(first, JournalConflict);
+    assert.deepEqual([...two.values], [["order", "current"]]);
+    assert.deepEqual(two.journal, settled);
+  });
+}
+
+test("a reply refused because its lease ran out leaves nothing staged", async () => {
+  const two = twoCallers("act");
+  const first = two.call();
+  await two.out;
+  const waiting = await two.call();
+  assert.ok(waiting.status === "busy");
+  two.at(waiting.until);
+  assert.equal((await two.call()).status, "success");
+  two.release();
+  await assert.rejects(first, JournalConflict);
+  assert.deepEqual([...two.values], [["order", "current"]]);
+});
+
+test("every machine step names its owner and its lease, and a person's step has none", async () => {
+  const journal: JournalEntry[] = [];
+  const probes = new Proxy({}, { get: () => async () => ({ held: false }) });
+  const open = await advance(
+    githubAppAccess,
+    deps(journal, memoryVault(), {}, probes),
+  );
+  assert.equal(open.status, "awaiting");
+  const begun = journal.flatMap((entry) =>
+    entry.kind === "begin" ? [entry] : [],
+  );
+  const asked = begun.pop();
+  assert.equal(asked?.work.kind, "act");
+  assert.equal(asked?.lease, undefined);
+  assert.ok(begun.length > 0);
+  const owners = new Set(begun.map((entry) => entry.lease?.owner));
+  assert.equal(owners.size, 1);
+  assert.ok(![...owners].includes(undefined));
 });
 
 test("a journal written for another declaration is refused", () => {
