@@ -475,6 +475,9 @@ test("a reply refused because its lease ran out leaves nothing staged", async ()
   assert.ok(waiting.status === "busy");
   two.at(waiting.until);
   assert.equal((await two.call()).status, "success");
+  two.values.set = () => {
+    throw new Error("a caller that was given up on wrote to the vault");
+  };
   two.release();
   await assert.rejects(first, JournalConflict);
   assert.deepEqual([...two.values], [["order", "current"]]);
@@ -499,6 +502,290 @@ test("every machine step names its owner and its lease, and a person's step has 
   assert.equal(owners.size, 1);
   assert.ok(![...owners].includes(undefined));
 });
+
+/** An account no longer there, a key that rests on it, and a file. */
+const keyed = defineCeremony({
+  id: "keyed",
+  title: "keyed",
+  facts: {
+    account: fact({
+      description: "",
+      value: of<string>(),
+      observable: true,
+      discoverable: true,
+      volatile: true,
+    }),
+    key: fact({ description: "", value: of<string>(), requires: ["account"] }),
+    file: fact({
+      description: "",
+      value: of<string>(),
+      observable: true,
+      discoverable: true,
+    }),
+  },
+  operators: {
+    open: operator({
+      description: "",
+      establishes: ["account"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: { opened: established("") },
+    }),
+    makeKey: operator({
+      description: "",
+      establishes: ["key"],
+      requires: ["account"],
+      actor: "machine",
+      idempotent: false,
+      outcomes: {
+        made: established(""),
+        noAccount: invalidates(["account"], ""),
+      },
+    }),
+    upload: operator({
+      description: "",
+      establishes: ["file"],
+      requires: ["key"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: { sent: established(""), badKey: invalidates(["key"], "") },
+    }),
+  },
+  goal: ["file"],
+});
+
+/**
+ * Callers of `keyed` on one journal and one vault. The first time the vault is
+ * asked to do `op` to `name`, that call waits until it is let go, and so does
+ * the next one after `again`.
+ */
+function slowVault(op: "put" | "delete", name: string, replies: string[] = []) {
+  const journal: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  const inner = memoryVault(values);
+  let clock = 0;
+  let waiting = true;
+  let reached = (): void => {};
+  let release = (): void => {};
+  const again = (): Promise<void> => {
+    waiting = true;
+    return new Promise<void>((resolve) => (reached = resolve));
+  };
+  const out = again();
+  const go = new Promise<void>((resolve) => (release = resolve));
+  const wait = async (did: string, to: string): Promise<void> => {
+    if (!waiting || did !== op || to !== name) return;
+    waiting = false;
+    reached();
+    await go;
+  };
+  const there = new Map<string, string>();
+  const sent: string[] = [];
+  let made = 0;
+  const look = (fact: string) => async () =>
+    there.has(fact) ? { held: true, value: there.get(fact) } : { held: false };
+  const shared = deps(
+    journal,
+    {
+      get: inner.get,
+      put: async (to, value) => {
+        await wait("put", to);
+        await inner.put(to, value);
+      },
+      delete: async (to) => {
+        await wait("delete", to);
+        await inner.delete(to);
+      },
+    },
+    {
+      open: async () => {
+        there.set("account", "a");
+        return { outcome: "opened", values: { account: "a" } };
+      },
+      makeKey: async () => {
+        made += 1;
+        return { outcome: "made", values: { key: `k${made}` } };
+      },
+      upload: async (context: never) => {
+        sent.push((context as { values: { key: string } }).values.key);
+        const reply = replies.shift() ?? "sent";
+        if (reply !== "sent") return { outcome: reply };
+        there.set("file", "f");
+        return { outcome: "sent", values: { file: "f" } };
+      },
+    },
+    { account: look("account"), file: look("file") },
+  );
+  return {
+    journal,
+    values,
+    out,
+    again,
+    sent,
+    made: () => made,
+    release: () => release(),
+    at: (time: number) => (clock = time),
+    call: () => advance(keyed, { ...shared, now: () => clock }),
+  };
+}
+
+for (const [what, op, name, replies, keys] of [
+  ["dropping what an absent fact held up", "delete", "key", [], 1],
+  ["storing the values of a result", "put", "key", [], 1],
+  ["dropping a key reported bad", "delete", "key", ["badKey"], 2],
+] as const) {
+  test(`a caller still ${what} is not run beside`, async () => {
+    const s = slowVault(op, name, [...replies]);
+    const first = s.call();
+    await s.out;
+    assert.equal(s.journal.at(-1)?.kind, "end");
+    const before = structuredClone([s.journal, [...s.values]]);
+    const second = await s.call();
+    assert.ok(second.status === "busy");
+    assert.ok(second.until > 0);
+    assert.deepEqual([s.journal, [...s.values]], before);
+    s.release();
+    assert.equal((await first).status, "success");
+    assert.equal(s.made(), keys);
+    assert.equal(new Set(s.sent).size, keys);
+    assert.equal((await s.call()).status, "success");
+    assert.deepEqual(
+      [...s.values.keys()].filter((key) => key.startsWith("#")),
+      [],
+    );
+  });
+}
+
+test("a caller that dies while storing values is waited for, and the next one stores them", async () => {
+  const s = slowVault("put", "key");
+  void s.call();
+  await s.out;
+  const waiting = await s.call();
+  assert.ok(waiting.status === "busy");
+  s.at(waiting.until - 1);
+  assert.deepEqual(await s.call(), waiting);
+  s.at(waiting.until);
+  assert.equal((await s.call()).status, "success");
+  assert.equal(s.made(), 1);
+  assert.deepEqual(s.sent, ["k1"]);
+});
+
+test("a caller that finishes storing for a dead one is waited for in its turn", async () => {
+  const s = slowVault("put", "key");
+  void s.call();
+  await s.out;
+  const waiting = await s.call();
+  assert.ok(waiting.status === "busy");
+  s.at(waiting.until);
+  const storing = s.again();
+  void s.call();
+  await storing;
+  const third = await s.call();
+  assert.ok(third.status === "busy");
+  assert.ok(third.until > waiting.until);
+});
+
+test("a caller that fails gives up its own lease and no one else's", async () => {
+  const journal: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  let placed = 0;
+  let failing = true;
+  const shared = deps(
+    journal,
+    memoryVault(values),
+    {
+      place: async () => {
+        placed += 1;
+        return { outcome: "placed", values: { order: "o" } };
+      },
+    },
+    {
+      order: async () =>
+        placed > 0 ? { held: true, value: "o" } : { held: false },
+    },
+  );
+  const store = shared.journal;
+  const call = () =>
+    advance(orders, {
+      ...shared,
+      now: () => 0,
+      journal: {
+        read: store.read,
+        append: async (entry) => {
+          if (failing && entry.kind === "end" && entry.result.kind === "act") {
+            failing = false;
+            throw new Error("disk full");
+          }
+          await store.append(entry);
+        },
+      },
+    });
+  await assert.rejects(call(), /disk full/);
+  const tail = journal.at(-1);
+  assert.ok(tail?.kind === "begin" && tail.lease !== undefined);
+
+  // The same step, had it been begun by a caller that is still at work.
+  const theirs = {
+    ...tail,
+    lease: { ...tail.lease, owner: "another caller" },
+  };
+  journal[journal.length - 1] = theirs;
+  assert.deepEqual(await call(), { status: "busy", until: tail.lease.until });
+  journal[journal.length - 1] = tail;
+
+  assert.equal((await call()).status, "success");
+  assert.equal(placed, 1);
+  assert.deepEqual([...values], [["order", "o"]]);
+});
+
+for (const [then, moved] of [
+  ["died before storing it", false],
+  ["went on", true],
+] as const) {
+  test(`values are staged until they are stored, when another caller journaled the same outcome and ${then}`, async () => {
+    const journal: JournalEntry[] = [];
+    const values = new Map<string, unknown>();
+    const base = deps(
+      journal,
+      memoryVault(values),
+      { place: async () => ({ outcome: "placed", values: { order: "o" } }) },
+      { order: async () => ({ held: false }) },
+    );
+    const store = base.journal;
+    let clock = 0;
+    let raced = false;
+    const shared = {
+      ...base,
+      now: () => clock,
+      journal: {
+        read: store.read,
+        append: async (entry: JournalEntry) => {
+          if (!raced && entry.kind === "end" && entry.result.kind === "act") {
+            raced = true;
+            await store.append(entry);
+            if (moved) {
+              await store.append({
+                seq: entry.seq + 1,
+                kind: "begin",
+                work: { kind: "probe", fact: "order" },
+              });
+            }
+          }
+          await store.append(entry);
+        },
+      },
+    };
+    await assert.rejects(advance(orders, shared), JournalConflict);
+    const left = [...values.keys()].filter((key) => key.startsWith("#staged"));
+    assert.equal(left.length, moved ? 0 : 1);
+    if (moved) return;
+    const waiting = await advance(orders, shared);
+    assert.ok(waiting.status === "busy");
+    clock = waiting.until;
+    assert.equal((await advance(orders, shared)).status, "success");
+    assert.deepEqual([...values], [["order", "o"]]);
+  });
+}
 
 test("a journal written for another declaration is refused", () => {
   assert.throws(
