@@ -3,7 +3,7 @@
  *
  * Bombadil explores the harness on its own: it answers the ceremony's
  * interfaces, plays the environment (expires the token, removes the
- * installation, deletes the app, starts new runs), enlarges the text and
+ * installation, deletes the app, starts new runs, names new accounts), enlarges the text and
  * resizes the window. These properties are checked in every state it reaches.
  * The model checker proves the flow and the layout prover proves the
  * geometry; this checks that the pixels and the page obey what was proved.
