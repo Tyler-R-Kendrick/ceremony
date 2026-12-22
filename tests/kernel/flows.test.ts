@@ -764,7 +764,7 @@ test("refreshing is preferred to asking the person again, and a refused refresh 
 
 const githubUserBound: Bound = {
   faultDepth: 3,
-  states: 5_891_854,
+  states: 6_558_374,
   why: "two removals, three ways to a token and an app that can be made or adopted: a minute and 4 GB for each run of this file",
 };
 
@@ -1600,12 +1600,14 @@ const contracts: Readonly<Record<string, Contract>> = {
         approved: "established",
         denied: "terminal:declined",
         noBrowser: "blocked",
+        callbackMismatch: "blocked",
         appMissing: "invalidates:app",
         abandoned: "retry",
       },
       exchangeUserGrant: {
         exchanged: "established",
         grantRejected: "invalidates:userGrant",
+        emailUnverified: "terminal:email-unverified",
         appRejected: "invalidates:app",
         ...network,
         ...lostReply,
@@ -1621,6 +1623,7 @@ const contracts: Readonly<Record<string, Contract>> = {
         approved: "established",
         denied: "terminal:declined",
         deviceFlowDisabled: "blocked",
+        emailUnverified: "terminal:email-unverified",
         appMissing: "invalidates:app",
         expired: "retry",
       },
@@ -1962,6 +1965,29 @@ const documents: Readonly<
       RequestDenied: "signInAtProvider.notAssigned",
       NoAuthnContext: "signInAtProvider.requestRejected",
       NoPassive: { left: "a passive sign-in is never asked for" },
+      UnknownPrincipal: "signInAtProvider.authenticationFailed",
+      InvalidNameIDPolicy: "signInAtProvider.requestRejected",
+      UnsupportedBinding: "signInAtProvider.requestRejected",
+      RequestUnsupported: "signInAtProvider.requestRejected",
+      RequestVersionDeprecated: "signInAtProvider.requestRejected",
+      RequestVersionTooHigh: "signInAtProvider.requestRejected",
+      RequestVersionTooLow: "signInAtProvider.requestRejected",
+      ProxyCountExceeded: "signInAtProvider.requestRejected",
+      NoSupportedIDP: "signInAtProvider.requestRejected",
+      NoAvailableIDP: "signInAtProvider.unavailable",
+      PartialLogout: {
+        left: "it answers a logout request, and this flow only signs in",
+      },
+      InvalidAttrNameOrValue: {
+        left: "they answer an attribute query, and this flow sends only a sign-in request",
+      },
+      UnknownAttrProfile: {
+        left: "they answer an attribute query, and this flow sends only a sign-in request",
+      },
+      ResourceNotRecognized: { left: "a sign-in request names no resource" },
+      TooManyResponses: {
+        left: "a sign-in asks for one response, not for a set of results",
+      },
     },
     "docs/auth-catalog.md: SAML federation": {
       signature: "validateAssertion.untrusted",
@@ -2179,6 +2205,12 @@ const documents: Readonly<
       expired_token: "authorizeUserByDevice.expired",
       authorization_pending: polling,
       slow_down: polling,
+      unverified_user_email: "exchangeUserGrant.emailUnverified",
+      "unverified_user_email in the device flow":
+        "authorizeUserByDevice.emailUnverified",
+      redirect_uri_mismatch: "authorizeUser.callbackMismatch",
+      unsupported_grant_type: malformed,
+      incorrect_device_code: malformed,
     },
   },
 };
