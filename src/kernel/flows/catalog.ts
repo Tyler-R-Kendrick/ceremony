@@ -185,6 +185,23 @@ export const httpBasic = suppliedCredential({
   ),
 });
 
+/**
+ * An access token as a token endpoint returns it. `scope` is the scopes the
+ * provider stated, separated by spaces; RFC 6749, section 5.1, has it state
+ * them when they differ from what was requested.
+ */
+const bearerToken = of<{
+  readonly token: string;
+  readonly expiresAt: string;
+  readonly scope?: string | undefined;
+}>(
+  z.object({
+    token: text,
+    expiresAt: z.iso.datetime({ offset: true }),
+    scope: z.string().optional(),
+  }),
+);
+
 const oauthFacts = {
   client: fact({
     description: "Ceremony is registered as a client of the provider.",
@@ -198,15 +215,15 @@ const oauthFacts = {
     value: of<string>(text),
     volatile: true,
     secret: true,
+    access: "approval",
   }),
   accessToken: fact({
     description: "Ceremony holds an unexpired access token.",
-    value: of<{ readonly token: string; readonly expiresAt: string }>(
-      z.object({ token: text, expiresAt: z.iso.datetime({ offset: true }) }),
-    ),
+    value: bearerToken,
     volatile: true,
     observable: true,
     secret: true,
+    access: "token",
   }),
 } as const;
 
@@ -257,6 +274,7 @@ export const oauthAuthorizationCode = defineCeremony({
       requires: ["client"],
       volatile: true,
       secret: true,
+      access: "approval",
     }),
   },
   operators: {
@@ -331,6 +349,7 @@ const deviceGrant = fact({
   // Shown as the address and the code. RFC 8628 asks for both to be short
   // enough to type; it sets no limit, so a host refuses a longer pair.
   longest: 160,
+  access: "request",
 });
 
 const startDevice = operator({
@@ -2325,6 +2344,7 @@ export const mcpAuthorization = defineCeremony({
       }>(z.object({ resource: z.url(), scope: text.optional() })),
       requires: ["client"],
       volatile: true,
+      access: "approval",
     }),
     authorizationCode: fact({
       description:
@@ -2335,6 +2355,7 @@ export const mcpAuthorization = defineCeremony({
       requires: ["grant"],
       volatile: true,
       secret: true,
+      access: "approval",
     }),
     // A refreshed token has at most the scope the person approved, so both
     // tokens go when the approval turns out to be too small.
@@ -2344,22 +2365,23 @@ export const mcpAuthorization = defineCeremony({
       requires: ["grant"],
       volatile: true,
       secret: true,
+      access: "approval",
     }),
     accessToken: fact({
       description:
         "Ceremony holds an unexpired access token issued for this server.",
-      value: of<{ readonly token: string; readonly expiresAt: string }>(
-        z.object({ token: text, expiresAt: z.iso.datetime({ offset: true }) }),
-      ),
+      value: bearerToken,
       requires: ["grant"],
       volatile: true,
       secret: true,
+      access: "token",
     }),
     resourceAccess: fact({
       description: "The MCP server answers calls that carry the access token.",
       value: of<true>(z.literal(true)),
       volatile: true,
       observable: true,
+      access: "proof",
     }),
   },
   operators: {
@@ -2590,6 +2612,7 @@ export const jwtAssertion = defineCeremony({
       requires: ["signingKey"],
       volatile: true,
       secret: true,
+      access: "request",
     }),
     accessToken: oauthFacts.accessToken,
   },

@@ -410,6 +410,42 @@ link is shown again. Each unanswered deadline spends one of the step's attempts,
 three unless it declares another number; when they are spent the step leaves the
 plan, and a run with no other way fails.
 
+### Scopes, audience and tenant
+
+A token for `read` is not the token a run needs when it asks for `write`.
+`asking(flow, { scopes, audience, tenant })` returns the flow for one request,
+with its own `advance` and a `view` of the vault. The steps, the interfaces and
+every checked property stay those of the flow; what changes is which stored
+values count as its facts.
+
+- A fact whose value is good only for some access declares `access`: `token`,
+  `approval` (a code, a refresh token, a grant), `request` (a device code or a
+  signed assertion, which nobody has approved yet) or `proof`. Its value is kept
+  together with the scopes, audience and tenant it is good for.
+- A value counts when it has every scope asked for, at the same audience, in the
+  same tenant. A `request` has to match exactly. So asking for more than is held
+  goes back to the person, and asking for the same or less asks nobody.
+- Values for different audiences and tenants are kept side by side. For one
+  audience and tenant the vault keeps the latest approval only. A value with too
+  little is not deleted: it stays for a run that asks for less.
+- The scopes of a token are the ones its value states in `scope`. When it states
+  none, they are the ones that were approved or, for a refresh, the ones asked
+  for. A probe that states none says nothing about a token the vault does not
+  have, and that token covers no scope. Neither does a value stored by the flow
+  without `asking`.
+- An answer with less than was asked ends the step as `requestRejected`, or as
+  `refreshRejected` for a refresh, which goes back to the person. Nothing of the
+  answer is kept, so a token the provider did issue stays live there until it
+  expires.
+
+Scopes are compared as names. An adapter for a provider that answers with other
+names than it was asked with, or leaves some out (`offline_access` is a common
+one), has to state the names the run uses. The adapter also has to send the
+access that was asked for; the kernel does not. The families that can be asked
+are the ones that end with an OAuth access token: authorization code, device,
+client credentials, token exchange, JWT assertion and MCP authorization.
+`asking` refuses any other flow.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
