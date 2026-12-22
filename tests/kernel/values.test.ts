@@ -24,6 +24,7 @@ import {
   type CeremonyDecl,
   type FactDecl,
   type HumanAnswer,
+  type Journal,
   type JournalEntry,
   type ValueType,
   type Vault,
@@ -907,6 +908,20 @@ test("a call that works proves only the access of the token it was made with", a
   assert.equal(unknown.request.operator, "authorize");
 });
 
+test("a proof made with no token that is held is not kept, not even for no scope", async () => {
+  const vault = memoryVault();
+  const more = asking(catalog.mcpAuthorization, writes);
+  await more.view(vault).put("resourceAccess", true);
+  await more.advance({
+    runId: "proof",
+    adapters: mcpAdapters(async () => ({ held: true, value: true })),
+    journal: memoryJournal(),
+    vault,
+  });
+  const none = asking(catalog.mcpAuthorization, { scopes: [] }).view(vault);
+  assert.equal(await none.get("resourceAccess"), undefined);
+});
+
 test("an approval of less than was asked is refused even when no token states its scopes", async () => {
   const approved = async (scope: string) => {
     const journal: JournalEntry[] = [];
@@ -1123,6 +1138,272 @@ test("a held token whose scopes were withdrawn is no longer the goal fact", asyn
   assert.equal(narrowed.status.request.operator, "authorize");
   assert.equal(narrowed.token, undefined);
   assert.equal((await now("write read")).status.status, "success");
+});
+
+/** A vault and a journal that take `left` more writes, as before a crash. */
+function crashing(vault: Vault, journal: Journal, left: number) {
+  let crashed = false;
+  const write = async <T>(change: () => Promise<T>): Promise<T> => {
+    if (left === 0) crashed = true;
+    if (crashed) throw new Error("the process died");
+    left -= 1;
+    return change();
+  };
+  return {
+    vault: {
+      get: (key) => vault.get(key),
+      put: (key, value) => write(() => vault.put(key, value)),
+      delete: (key) => write(() => vault.delete(key)),
+    } satisfies Vault,
+    journal: {
+      read: () => journal.read(),
+      append: (...entry) => write(() => journal.append(...entry)),
+    } satisfies Journal,
+    crashed: () => crashed,
+  };
+}
+
+test("what a probe found before a crash says nothing about another token or place", async () => {
+  const held = { ...unstated("held"), scope: "read write" };
+  for (const [later, place] of [
+    [{ ...held, token: "later" }, {}],
+    [held, { audience: "other" }],
+  ] as const) {
+    let crashed = true;
+    for (let writesLeft = 0; crashed; writesLeft += 1) {
+      const vault = memoryVault();
+      const first = asking(catalog.oauthAuthorizationCode, writes);
+      await first.view(vault).put("accessToken", held);
+      const process = crashing(vault, memoryJournal(), writesLeft);
+      const adapters = {
+        probes: {
+          client: async () => ({ held: true, value: { clientId: "client" } }),
+          accessToken: async () => ({
+            held: true,
+            value: { ...held, scope: "read" },
+          }),
+        },
+        operators: {},
+      } as never;
+      await first
+        .advance({
+          runId: "first",
+          adapters,
+          vault: process.vault,
+          journal: process.journal,
+        })
+        .catch(() => undefined);
+      crashed = process.crashed();
+
+      const at = { ...writes, ...place };
+      const view = asking(catalog.oauthAuthorizationCode, at).view(vault);
+      await view.put("accessToken", later);
+      await view.delete("accessToken");
+      const less = asking(catalog.oauthAuthorizationCode, {
+        ...at,
+        ...reads,
+      }).view(vault);
+      assert.equal(await less.get("accessToken"), undefined);
+    }
+  }
+});
+
+test("a token found with too few scopes and never held is not written anywhere", async () => {
+  const { vault, puts } = recording();
+  await probing(vault, async () => ({
+    held: true,
+    value: { ...unstated("elsewhere"), scope: "read" },
+  }));
+  assert.deepEqual(
+    puts.filter((put) => put.includes("elsewhere")),
+    [],
+  );
+});
+
+/** A run of the code flow whose token probe answers `finding`. */
+const finds = (finding: unknown) =>
+  ({
+    probes: {
+      client: async () => ({ held: true, value: { clientId: "client" } }),
+      accessToken: async () =>
+        finding === undefined
+          ? { held: false }
+          : { held: true, value: finding },
+    },
+    operators: {},
+  }) as never;
+
+/** Run `asked` up to where what its token probe found is journaled. */
+async function pausedAtFinding(
+  vault: Vault,
+  scopes: readonly string[],
+  finding: unknown,
+) {
+  const journal = memoryJournal();
+  let reached = () => {};
+  let resume = () => {};
+  const there = new Promise<void>((resolve) => (reached = resolve));
+  const on = new Promise<void>((resolve) => (resume = resolve));
+  const running = asking(catalog.oauthAuthorizationCode, { scopes }).advance({
+    runId: "paused",
+    adapters: finds(finding),
+    journal: {
+      read: () => journal.read(),
+      append: async (entry) => {
+        if (
+          entry.kind === "end" &&
+          entry.result.kind === "probe" &&
+          entry.result.fact === "accessToken"
+        ) {
+          reached();
+          await on;
+        }
+        await journal.append(entry);
+      },
+    },
+    vault,
+  });
+  await there;
+  return async () => {
+    resume();
+    await running;
+  };
+}
+
+for (const recorded of [true, false]) {
+  const kind = recorded ? "with" : "without";
+  const holding = async (scope: string) => {
+    const vault = memoryVault();
+    const token = { ...unstated("held"), scope };
+    const flow = asking(catalog.oauthAuthorizationCode, writes);
+    await (recorded ? flow.view(vault) : vault).put("accessToken", token);
+    return vault;
+  };
+  const seen = (vault: Vault, ...scopes: string[]) =>
+    asking(catalog.oauthAuthorizationCode, { scopes })
+      .view(vault)
+      .get("accessToken");
+  const finding = (scope: string) => ({ ...unstated("held"), scope });
+
+  test(`a token found gone after a crash is not brought back by what was found before it, ${kind} a record`, async () => {
+    let forgotten = 0;
+    let crashed = true;
+    for (let writesLeft = 0; crashed; writesLeft += 1) {
+      const vault = await holding("read write");
+      const journal = memoryJournal();
+      const process = crashing(vault, journal, writesLeft);
+      let now = 0;
+      const deps = { runId: "more", now: () => now };
+      const more = asking(catalog.oauthAuthorizationCode, writes);
+      await more
+        .advance({
+          ...deps,
+          adapters: finds(finding("read")),
+          vault: process.vault,
+          journal: process.journal,
+        })
+        .catch(() => undefined);
+      crashed = process.crashed();
+      // From here on the finding is the last thing known about the token.
+      const known = (await journal.read()).some(
+        (entry) =>
+          entry.kind === "end" &&
+          entry.result.kind === "probe" &&
+          entry.result.fact === "accessToken",
+      );
+      if (known) continue;
+      now += 24 * 60 * 60 * 1000;
+      await more.advance({
+        ...deps,
+        adapters: finds(undefined),
+        vault,
+        journal,
+      });
+      assert.equal(
+        await seen(vault, "read"),
+        undefined,
+        `${writesLeft} writes`,
+      );
+      forgotten += 1;
+    }
+    assert.ok(forgotten > 2, `only ${forgotten} crash points`);
+  });
+
+  test(`a finding that comes late does not bring back a token another run found gone, ${kind} a record`, async () => {
+    const vault = await holding("admin read write");
+    const resume = await pausedAtFinding(
+      vault,
+      ["admin", "read"],
+      finding("read write"),
+    );
+    await asking(catalog.oauthAuthorizationCode, writes).advance({
+      runId: "gone",
+      adapters: finds(undefined),
+      journal: memoryJournal(),
+      vault,
+    });
+    assert.equal(await seen(vault, "read"), undefined);
+    await resume();
+    assert.equal(await seen(vault, "read"), undefined);
+  });
+
+  test(`a token found to have lost a scope is dropped, and nothing brings it back, ${kind} a record`, async () => {
+    for (const newer of ["admin read", "read"]) {
+      const vault = await holding("admin read write");
+      const resume = await pausedAtFinding(
+        vault,
+        ["admin", "read"],
+        finding("read write"),
+      );
+      const deps = {
+        runId: "newer",
+        adapters: finds({ ...finding(newer), expiresAt: BAD }),
+        journal: memoryJournal(),
+        vault,
+      };
+      const more = asking(catalog.oauthAuthorizationCode, writes);
+      const open = await more.advance(deps);
+      assert.ok(open.status === "awaiting");
+      await resume();
+      const { requestId } = open.request;
+      await more.advance(deps, { requestId, action: "cancel" });
+      for (const scopes of [["read"], ["read", "write"], ["admin", "read"]])
+        assert.equal(await seen(vault, ...scopes), undefined, scopes.join());
+      const less = await asking(catalog.oauthAuthorizationCode, reads).advance({
+        ...deps,
+        runId: "less",
+        adapters: codeAdapters(),
+        journal: memoryJournal(),
+      });
+      assert.equal(less.status, "awaiting");
+    }
+  });
+}
+
+test("another token found with fewer scopes does not take the place of the one held", async () => {
+  const vault = memoryVault();
+  await asking(catalog.oauthAuthorizationCode, writes)
+    .view(vault)
+    .put("accessToken", { ...unstated("held"), scope: "read write" });
+  await probing(vault, async () => ({
+    held: true,
+    value: { ...unstated("other"), scope: "read" },
+  }));
+  const less = asking(catalog.oauthAuthorizationCode, reads).view(vault);
+  assert.equal(await less.get("accessToken"), undefined);
+});
+
+test("a token with no record of its access is not used for an audience or a tenant", async () => {
+  for (const place of [{ audience: "other" }, { tenant: "other" }]) {
+    const vault = memoryVault();
+    await vault.put("accessToken", { ...unstated("held"), scope: "read" });
+    const flow = asking(catalog.oauthAuthorizationCode, { ...reads, ...place });
+    assert.equal(await flow.view(vault).get("accessToken"), undefined);
+  }
+  const vault = memoryVault();
+  await vault.put("accessToken", { ...unstated("held"), scope: "read" });
+  const flow = asking(catalog.oauthAuthorizationCode, reads);
+  assert.ok(await flow.view(vault).get("accessToken"));
 });
 
 test("a token put through a view has the scopes it states, not those of the view", async () => {
