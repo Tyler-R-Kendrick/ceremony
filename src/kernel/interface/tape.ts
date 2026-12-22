@@ -159,6 +159,49 @@ export class Tape {
     return ref;
   }
 
+  /**
+   * `a - b`, worked out for each side of the maximum, minimum or blend that
+   * `b` was built as. A plain sum flattens `b` and what is subtracted from one
+   * side no longer cancels with it: `c - min(a, c)` is bounded only by a range
+   * of `a`, where the two sides show it is never negative.
+   */
+  less(a: Ref, b: Ref): Ref {
+    const hint = this.hints.get(b);
+    switch (hint?.kind) {
+      case "blend":
+        return this.blend(
+          hint.gate,
+          this.less(a, hint.then),
+          this.less(a, hint.otherwise),
+        );
+      case "max":
+        return this.min(this.less(a, hint.a), this.less(a, hint.b));
+      case "min":
+        return this.max(this.less(a, hint.a), this.less(a, hint.b));
+      default:
+        return this.sub(a, b);
+    }
+  }
+
+  /** `a + by`, still a maximum, a minimum or a blend where `a` was built as one. */
+  shift(a: Ref, by: number): Ref {
+    const hint = this.hints.get(a);
+    switch (hint?.kind) {
+      case "blend":
+        return this.blend(
+          hint.gate,
+          this.shift(hint.then, by),
+          this.shift(hint.otherwise, by),
+        );
+      case "max":
+        return this.max(this.shift(hint.a, by), this.shift(hint.b, by));
+      case "min":
+        return this.min(this.shift(hint.a, by), this.shift(hint.b, by));
+      default:
+        return this.affine(a, 1, by);
+    }
+  }
+
   /** `then` where `condition` is zero or more, `otherwise` elsewhere. */
   when(condition: Ref, then: Ref, otherwise: Ref): Ref {
     return this.blend(this.step(condition), then, otherwise);
