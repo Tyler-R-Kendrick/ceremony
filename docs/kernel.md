@@ -201,7 +201,13 @@ What it found that stays a limit:
   included. The next attempt carries the same idempotency key until the operator
   succeeds or a probe finds its fact absent. A provider that ignores the key can
   still leave two, and so can one that applies a request after a probe has
-  answered that its effect is absent. A person's step is given no key.
+  answered that its effect is absent.
+- **A lost hand-off can end the run.** A person's step is given no key, so a
+  non-idempotent one whose reply is lost is asked for again only after a probe
+  has found its fact absent. Where a fact it establishes can only come back with
+  the reply, no probe can say that: the step leaves the plan, and a run with no
+  other way fails as `unreachable` with the step in `leftBehind`. Creating a
+  GitHub App is such a step. The host decides whether to start another run.
 - **A value is only as strict as its schema.** Each fact declares a validator
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
