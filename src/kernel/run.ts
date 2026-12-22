@@ -11,8 +11,10 @@
  * another caller's work in flight and not a crash, so a second caller is told
  * to wait. The journal then refuses the reply of a caller that was given up on.
  * What a result changes in the vault is leased in the same way, from the
- * journal entry until the last change is made. A caller that fails without
- * dying gives its lease up.
+ * journal entry until the last change is made. A caller that finishes those
+ * changes for one that is gone first claims them in the journal, so of several
+ * callers that resume at once only one touches the vault. A caller that fails
+ * without dying gives its lease up.
  */
 import {
   bits,
@@ -127,7 +129,7 @@ export type JournalResult =
   /** First entry of a run: facts no probe can check whose values the vault holds. */
   | { readonly kind: "custody"; readonly facts: readonly string[] };
 
-/** Whose a machine step is, and the moment from which it is nobody's. */
+/** Whose a piece of work is, and the moment from which it is nobody's. */
 export interface Lease {
   readonly owner: string;
   /** Milliseconds on the clock of `RunDeps.now`. */
@@ -150,6 +152,16 @@ export type JournalEntry =
       readonly seq: number;
       readonly kind: "end";
       readonly result: JournalResult;
+      /** Where the vault keeps the changes this result makes, if it makes any. */
+      readonly stage?: string;
+      /** Who makes those changes. Present exactly when `stage` is. */
+      readonly lease?: Lease;
+    }
+  /** The changes of the last result are taken over from a caller that is gone. */
+  | {
+      readonly seq: number;
+      readonly kind: "claim";
+      readonly lease: Lease;
     };
 
 export class JournalConflict extends Error {
@@ -309,6 +321,8 @@ export function replay(
   for (const entry of entries) {
     if (entry.kind === "end") {
       mind = absorb(compiled, mind, toObservation(compiled, entry.result));
+    } else if (entry.kind === "claim") {
+      // Nothing is learnt from who finishes the work.
     } else if (entry.work.kind === "probe") {
       mind = begin(mind, {
         kind: "probe",
@@ -349,19 +363,21 @@ export async function advance<F extends Facts, O extends Operators>(
 
   /**
    * What a result changes in the vault is staged before the result is
-   * journaled and applied after it. The journal entry is the commit point: a
-   * crash on either side of it leaves enough to finish the job on a later
-   * call. A stage belongs to one run and one journal position, and is only
-   * applied when the journal committed the very outcome it was staged for; any
-   * other stage found there is someone else's and is dropped. While its lease
-   * runs, the caller that staged it is still applying it.
+   * journaled and applied after it. The journal entry is the commit point and
+   * names the stage: a crash on either side of it leaves enough to finish the
+   * job on a later call. A stage is written by one caller only, for one journal
+   * position, so callers that race for a position never touch each other's.
+   * Fact values change only in the hands of the caller whose entry is last.
    */
   interface Staged {
     readonly outcome: string;
     readonly values: Readonly<Record<string, unknown>>;
     /** Facts whose values are dropped. */
-    readonly gone?: readonly string[];
-    readonly lease?: Lease;
+    readonly gone: readonly string[];
+  }
+  interface Found {
+    readonly key: string;
+    readonly stage: Staged;
   }
 
   type WorkResult = Exclude<JournalResult, { kind: "custody" }>;
@@ -373,40 +389,61 @@ export async function advance<F extends Facts, O extends Operators>(
         ? [result.fact, "lost"]
         : [result.operator, result.outcome];
 
+  const owner = globalThis.crypto.randomUUID();
+  const lease = (): Lease => ({ owner, until: now() + LEASE_MS });
+
   /** `opened` is the position just before the entry that ends the work. */
-  const stageKey = (work: string, opened: number): string =>
+  const placeOf = (work: string, opened: number): string =>
     `#staged:${deps.runId}:${work}:${opened}`;
-  const staged = async (
+  const stagedAt = async (key: string): Promise<Found | undefined> => {
+    const stage = (await deps.vault.get(key)) as Staged | undefined;
+    return stage && { key, stage };
+  };
+  /** Who began the work, when the journal says so. */
+  const beganBy = (opened: number): string | undefined => {
+    const begun = entries[opened];
+    return begun?.kind === "begin" ? begun.lease?.owner : undefined;
+  };
+  /**
+   * What another caller staged for work the journal has not seen the end of.
+   * When no lease in the journal names that caller, the vault does.
+   */
+  const stagedBefore = async (
     work: string,
     opened: number,
-  ): Promise<Staged | undefined> =>
-    (await deps.vault.get(stageKey(work, opened))) as Staged | undefined;
+  ): Promise<Found | undefined> => {
+    const place = placeOf(work, opened);
+    const who = beganBy(opened) ?? (await deps.vault.get(place));
+    return who === undefined || who === owner
+      ? undefined
+      : stagedAt(`${place}:${String(who)}`);
+  };
 
-  /** The last owner that failed and said so: its lease is worth nothing. */
+  /**
+   * The owners whose leases are worth nothing: the last one that failed and said
+   * so, and the one it was taking over from, whose lease may still be the last.
+   */
   const releasedKey = `#released:${deps.runId}`;
 
   // Someone else's step, not a crash: nothing is written and nothing is run.
   const tail = entries.at(-1);
-  const ended =
-    tail?.kind === "end" && tail.result.kind !== "custody"
-      ? tail.result
-      : undefined;
-  const unapplied =
-    ended && (await staged(ending(ended)[0], entries.length - 2));
-  // A stage for another outcome was left by a caller that is gone.
+  const last = entries.findLast((entry) => entry.kind !== "claim");
+  /** Changes of the last result that are not all made yet. */
   const due =
-    ended !== undefined && unapplied?.outcome === ending(ended)[1]
-      ? unapplied
+    last?.kind === "end" && last.stage !== undefined
+      ? await stagedAt(last.stage)
       : undefined;
-  const out = tail?.kind === "begin" ? tail.lease : due?.lease;
+  const out =
+    tail?.kind === "begin" || due !== undefined ? tail?.lease : undefined;
   let released = false;
   if (out !== undefined && now() < out.until) {
-    released = (await deps.vault.get(releasedKey)) === out.owner;
+    released =
+      ((await deps.vault.get(releasedKey)) as string[] | undefined)?.includes(
+        out.owner,
+      ) ?? false;
     if (!released) return { status: "busy", until: out.until };
   }
 
-  const owner = globalThis.crypto.randomUUID();
-  const lease = (): Lease => ({ owner, until: now() + LEASE_MS });
   const factName = (index: number): string =>
     compiled.factNames[index] as string;
   const operatorAt = (index: number): CompiledOperator =>
@@ -415,7 +452,8 @@ export async function advance<F extends Facts, O extends Operators>(
   const write = async (
     entry:
       | { kind: "begin"; work: JournalWork; lease?: Lease }
-      | { kind: "end"; result: JournalResult },
+      | { kind: "end"; result: JournalResult; stage?: string; lease?: Lease }
+      | { kind: "claim"; lease: Lease },
   ): Promise<void> => {
     const full = { seq: entries.length, ...entry } as JournalEntry;
     await deps.journal.append(full);
@@ -440,6 +478,28 @@ export async function advance<F extends Facts, O extends Operators>(
       });
     }
 
+    /**
+     * Drop what was staged for an ending that is not the one journaled. Such a
+     * stage is never applied, so no claim is needed.
+     */
+    const sweep = async (
+      work: string,
+      opened: number,
+      other: Found | undefined,
+      kept: string | undefined,
+    ): Promise<void> => {
+      if (other !== undefined && other.key !== kept) {
+        await deps.vault.delete(other.key);
+      }
+      const place = placeOf(work, opened);
+      if (
+        beganBy(opened) === undefined &&
+        (await deps.vault.get(place)) !== undefined
+      ) {
+        await deps.vault.delete(place);
+      }
+    };
+
     /** Facts whose values go when `result` is journaled. */
     const goneWith = (result: WorkResult): string[] => {
       const after = absorb(compiled, mind, toObservation(compiled, result));
@@ -455,8 +515,8 @@ export async function advance<F extends Facts, O extends Operators>(
       return bits(gone).map(factName);
     };
 
-    const apply = async (key: string, stage: Staged): Promise<void> => {
-      for (const name of stage.gone ?? []) await deps.vault.delete(name);
+    const apply = async ({ key, stage }: Found): Promise<void> => {
+      for (const name of stage.gone) await deps.vault.delete(name);
       for (const [name, value] of Object.entries(stage.values)) {
         await deps.vault.put(name, value);
       }
@@ -465,53 +525,59 @@ export async function advance<F extends Facts, O extends Operators>(
 
     /**
      * Journal how the work before position `opened + 1` ended, and bring the
-     * vault in line with it. When another caller ended it first, that ending
-     * stands. The stage is then dropped if nobody will come back for it: it is
-     * for another outcome, or the run has moved past it.
+     * vault in line with it. `found` is what another caller staged for this
+     * very ending; without it the changes are staged here. When another caller
+     * ended the work first, that ending stands and nothing of this one is kept.
      */
     const commit = async (
       opened: number,
       result: WorkResult,
       values: Readonly<Record<string, unknown>> = {},
+      found?: Found,
     ): Promise<void> => {
       const [work, outcome] = ending(result);
-      const key = stageKey(work, opened);
-      // A caller that was given up on may not touch what has been staged since.
+      // A caller that was given up on may not write to the vault.
       const length = (await deps.journal.read()).length;
       if (length !== entries.length) {
         throw new JournalConflict(entries.length, length);
       }
-      const stage: Staged = {
-        outcome,
-        values,
-        gone: goneWith(result),
-        lease: lease(),
-      };
-      const changes =
-        Object.keys(values).length + (stage.gone?.length ?? 0) > 0;
-      if (changes) await deps.vault.put(key, stage);
+      const place = placeOf(work, opened);
+      const other = found ?? (await stagedBefore(work, opened));
+      const named = beganBy(opened) !== undefined;
+      let mine: Found | undefined;
+      if (found === undefined) {
+        const gone = goneWith(result);
+        if (Object.keys(values).length + gone.length > 0) {
+          mine = { key: `${place}:${owner}`, stage: { outcome, values, gone } };
+          if (!named) await deps.vault.put(place, owner);
+          await deps.vault.put(mine.key, mine.stage);
+        }
+      }
+      const changes = found ?? mine;
       try {
-        await write({ kind: "end", result });
+        await write({
+          kind: "end",
+          result,
+          ...(changes ? { stage: changes.key, lease: lease() } : {}),
+        });
       } catch (error) {
-        if (changes && error instanceof JournalConflict) {
-          const seen = await deps.journal.read();
-          const first = seen[opened + 1];
-          if (
-            seen.length > opened + 2 ||
-            (first?.kind === "end" &&
-              first.result.kind !== "custody" &&
-              ending(first.result)[1] !== outcome)
-          ) {
-            await deps.vault.delete(key);
-          }
+        if (mine !== undefined && error instanceof JournalConflict) {
+          // The entry may have been written and its reply lost, and what it
+          // names is needed until the run moves past it.
+          const [first, ...after] = (await deps.journal.read()).slice(
+            opened + 1,
+          );
+          const needed =
+            first?.kind === "end" &&
+            first.stage === mine.key &&
+            after.every((entry) => entry.kind === "claim");
+          if (!needed) await deps.vault.delete(mine.key);
+          if (!named) await deps.vault.delete(place);
         }
         throw error;
       }
-      if (changes) await apply(key, stage);
-      // Left by a caller that died before it could journal this outcome.
-      else if ((await staged(work, opened)) !== undefined) {
-        await deps.vault.delete(key);
-      }
+      await sweep(work, opened, other, changes?.key);
+      if (changes !== undefined) await apply(changes);
     };
 
     /**
@@ -648,17 +714,17 @@ export async function advance<F extends Facts, O extends Operators>(
       return true;
     };
 
-    // A crash after the commit point: finish what the result changes.
-    if (ended !== undefined && unapplied !== undefined) {
-      const [work, outcome] = ending(ended);
-      const key = stageKey(work, entries.length - 2);
-      if (unapplied.outcome === outcome) {
-        const mine = { ...unapplied, lease: lease() };
-        await deps.vault.put(key, mine);
-        await apply(key, mine);
-      } else {
-        await deps.vault.delete(key);
-      }
+    // A crash after the commit point: finish what the result changes. The claim
+    // comes first, so a caller that resumed at the same moment is refused
+    // before it changes any value.
+    if (due !== undefined) {
+      await write({ kind: "claim", lease: lease() });
+      await apply(due);
+    }
+    if (last?.kind === "end" && last.result.kind !== "custody") {
+      const [work] = ending(last.result);
+      const other = await stagedBefore(work, last.seq - 1);
+      await sweep(work, last.seq - 1, other, last.stage);
     }
 
     if (mind.pending !== null) {
@@ -672,13 +738,14 @@ export async function advance<F extends Facts, O extends Operators>(
         });
       } else {
         const op = operatorAt(pending.op);
-        const stage = await staged(op.id, at);
-        if (stage !== undefined) {
+        const found = await stagedBefore(op.id, at);
+        if (found !== undefined) {
           // The work finished and the process died before saying so.
           await commit(
             at,
-            { kind: "act", operator: op.id, outcome: stage.outcome },
-            stage.values,
+            { kind: "act", operator: op.id, outcome: found.stage.outcome },
+            {},
+            found,
           );
         } else if (op.human) {
           const open = await request(op, pending.attempt, at);
@@ -794,7 +861,8 @@ export async function advance<F extends Facts, O extends Operators>(
     // This caller is alive and has nothing left out, so nobody has to wait
     // for its lease. If this cannot be written either, the lease runs out.
     if (!(error instanceof JournalConflict)) {
-      await deps.vault.put(releasedKey, owner).catch(() => undefined);
+      const over = released && out ? [out.owner, owner] : [owner];
+      await deps.vault.put(releasedKey, over).catch(() => undefined);
     }
     throw error;
   }

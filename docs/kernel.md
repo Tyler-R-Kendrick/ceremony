@@ -71,7 +71,9 @@ is another caller's work, not a crash: a second `advance` returns
 taken for a crash and the run goes on. A reply that comes in after that is
 refused with `JournalConflict`, and nothing of it reaches the vault. What a
 result changes in the vault is leased the same way, from its journal entry until
-the last change is made. A caller that fails without dying, because its journal
+the last change is made. A caller that finishes those changes for one that is
+gone journals a claim first, so of several that resume at once only one touches
+the vault. A caller that fails without dying, because its journal
 or vault rejected a call, gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
@@ -204,7 +206,7 @@ What it found that stays a limit:
   lease can undo what a later caller stored. Callers on different machines
   must agree on the time to within that margin. Two callers that go on at the
   same moment race for the journal: one wins, the other is rejected with
-  `JournalConflict` before its step runs.
+  `JournalConflict` before its step runs or a fact's value changes.
 - **A write that lands late.** In the model a lost reply's effect happens at
   once or never. A provider that applies a timed-out request after the retry
   can still leave two.
