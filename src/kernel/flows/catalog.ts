@@ -911,12 +911,15 @@ export const openidConnect = defineCeremony({
         readonly authorizationEndpoint: string;
         readonly tokenEndpoint: string;
         readonly jwksUri: string;
+        /** Absent when the issuer registers no clients. */
+        readonly registrationEndpoint?: string | undefined;
       }>(
         z.object({
           issuer: z.url(),
           authorizationEndpoint: z.url(),
           tokenEndpoint: z.url(),
           jwksUri: z.url(),
+          registrationEndpoint: z.url().optional(),
         }),
       ),
     }),
@@ -932,12 +935,16 @@ export const openidConnect = defineCeremony({
       volatile: true,
       secret: true,
     }),
+    // The validation compares the token's audience with the client id, which the
+    // issuer can assign during the run, so the id is kept with the token.
     idToken: fact({
       description:
-        "The token endpoint returned an ID token, kept with the nonce that was sent.",
-      value: of<{ readonly token: string; readonly nonce: string }>(
-        z.object({ token: text, nonce: text }),
-      ),
+        "The token endpoint returned an ID token, kept with the client id and the nonce that were sent.",
+      value: of<{
+        readonly token: string;
+        readonly nonce: string;
+        readonly clientId: string;
+      }>(z.object({ token: text, nonce: text, clientId: text })),
       volatile: true,
       secret: true,
     }),
@@ -1635,11 +1642,20 @@ export const mcpAuthorization = defineCeremony({
         readonly issuer: string;
         readonly authorizationEndpoint: string;
         readonly tokenEndpoint: string;
+        /** Absent when the server registers no clients. */
+        readonly registrationEndpoint?: string | undefined;
+        /** The server takes a metadata document's address as a client id. */
+        readonly clientIdMetadataDocumentSupported: boolean;
+        /** The server promises to name itself in its response (RFC 9207). */
+        readonly issuerInResponse: boolean;
       }>(
         z.object({
           issuer: z.url(),
           authorizationEndpoint: z.url(),
           tokenEndpoint: z.url(),
+          registrationEndpoint: z.url().optional(),
+          clientIdMetadataDocumentSupported: z.boolean(),
+          issuerInResponse: z.boolean(),
         }),
       ),
       requires: ["resourceMetadata"],
