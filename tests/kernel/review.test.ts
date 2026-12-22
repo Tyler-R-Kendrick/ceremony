@@ -787,6 +787,390 @@ for (const [then, moved] of [
   });
 }
 
+/**
+ * Callers of `keyed` whose every journal, vault and provider operation waits
+ * for its turn. The vault starts with a key whose account is gone.
+ */
+function turns() {
+  const journal: JournalEntry[] = [];
+  const values = new Map<string, unknown>([["key", "old"]]);
+  const store = memoryJournal(journal);
+  const vault = memoryVault(values);
+  const there = new Map<string, string>();
+  const made: string[] = [];
+  const queue: { caller: string; what: string; go: (how: Turn) => void }[] = [];
+  type Turn = "runs" | "dies" | "fails";
+  let clock = 0;
+  const turn = async <T>(
+    caller: string,
+    what: string,
+    act: () => T | Promise<T>,
+  ): Promise<T> => {
+    const how = await new Promise<Turn>((go) =>
+      queue.push({ caller, what, go }),
+    );
+    if (how === "dies") await new Promise(() => {});
+    if (how === "fails") throw new Error(`${what} failed`);
+    return act();
+  };
+  const call = (caller: string) => {
+    const at = <T>(what: string, act: () => T | Promise<T>) =>
+      turn(caller, what, act);
+    const look = (fact: string) => () =>
+      at(`look ${fact}`, () =>
+        there.has(fact)
+          ? { held: true, value: there.get(fact) }
+          : { held: false },
+      );
+    return advance(keyed, {
+      ...deps(
+        journal,
+        {
+          get: (name) => at(`get ${name}`, () => vault.get(name)),
+          put: (name, value) => at(`put ${name}`, () => vault.put(name, value)),
+          delete: (name) => at(`delete ${name}`, () => vault.delete(name)),
+        },
+        {
+          open: () =>
+            at("open", () => {
+              there.set("account", "a");
+              return { outcome: "opened", values: { account: "a" } };
+            }),
+          makeKey: () =>
+            at("makeKey", () => {
+              made.push(caller);
+              return {
+                outcome: "made",
+                values: { key: `k${made.length}` },
+              };
+            }),
+          upload: () =>
+            at("upload", () => {
+              there.set("file", "f");
+              return { outcome: "sent", values: { file: "f" } };
+            }),
+        },
+        { account: look("account"), file: look("file") },
+      ),
+      journal: {
+        read: () => at("read", () => store.read()),
+        append: (entry) => at("append", () => store.append(entry)),
+      },
+      now: () => clock,
+    });
+  };
+  /** Let everything that can happen without a turn happen. */
+  const quiet = () => new Promise<void>((resolve) => setImmediate(resolve));
+  /** Let the operations in `queue` go one at a time until none is left. */
+  const drain = async (
+    pick: (waiting: readonly { caller: string; what: string }[]) => number,
+    how: () => Turn = () => "runs",
+  ): Promise<void> => {
+    for (await quiet(); queue.length > 0; await quiet()) {
+      queue.splice(pick(queue), 1)[0]?.go(how());
+    }
+  };
+  return {
+    journal,
+    values,
+    made,
+    call,
+    drain,
+    later: () => (clock += 60_000),
+  };
+}
+
+for (const how of ["dies", "fails"] as const) {
+  test(`when a caller ${how} before its last change, two that resume at once do not undo each other`, async () => {
+    const t = turns();
+    let next = "";
+    t.call("first").catch(() => {});
+    await t.drain(
+      (waiting) => {
+        next = waiting[0]?.what ?? "";
+        return 0;
+      },
+      () => (next === "delete key" ? how : "runs"),
+    );
+    if (how === "dies") t.later();
+    const both = Promise.allSettled([t.call("second"), t.call("third")]);
+    // The third reads all it wants, and changes nothing while the second runs.
+    await t.drain((waiting) => {
+      const reads = waiting.findIndex(
+        ({ caller, what }) =>
+          caller === "third" && (what === "read" || what.startsWith("get")),
+      );
+      const second = waiting.findIndex(({ caller }) => caller === "second");
+      return Math.max(0, reads === -1 ? second : reads);
+    });
+    const [second, third] = await both;
+    assert.deepEqual(second, {
+      status: "fulfilled",
+      value: { status: "success", leftBehind: [] },
+    });
+    assert.ok(third.status === "rejected");
+    assert.ok(third.reason instanceof JournalConflict);
+    assert.deepEqual(t.made, ["second"]);
+    assert.equal(t.values.get("key"), "k1");
+  });
+}
+
+test("whenever a caller stops, those that resume at once make one key between them", async () => {
+  let resumed = 0;
+  let finished = 0;
+  await fc.assert(
+    fc.asyncProperty(
+      fc.nat({ max: 40 }),
+      fc.constantFrom("dies" as const, "fails" as const),
+      fc.integer({ min: 2, max: 3 }),
+      // Who goes on, and for how many turns before someone else does.
+      fc.infiniteStream(
+        fc.record({ who: fc.nat({ max: 2 }), turns: fc.nat({ max: 25 }) }),
+      ),
+      async (stop, how, callers, picks) => {
+        const t = turns();
+        let left = stop;
+        t.call("first").catch(() => {});
+        await t.drain(
+          () => 0,
+          () => (left-- === 0 ? how : "runs"),
+        );
+        // A key that was made before the caller stopped is kept if the caller
+        // got to stage it. Otherwise nobody can know it was made.
+        const kept =
+          t.values.get("key") === "k1" ||
+          [...t.values.values()].some((value) =>
+            JSON.stringify(value).includes("k1"),
+          );
+        const before = t.made.length;
+        t.later();
+        const ended = Promise.allSettled(
+          Array.from({ length: callers }, (_, n) => t.call(`next ${n}`)),
+        );
+        let going = picks.next().value;
+        let turnsLeft = going.turns;
+        await t.drain((waiting) => {
+          if (turnsLeft-- <= 0) {
+            going = picks.next().value;
+            turnsLeft = going.turns;
+          }
+          const index = waiting.findIndex(
+            ({ caller }) => caller === `next ${going.who}`,
+          );
+          return Math.max(0, index);
+        });
+        for (const one of await ended) {
+          if (one.status === "fulfilled") {
+            assert.notEqual(one.value.status, "failed");
+          } else assert.ok(one.reason instanceof JournalConflict);
+        }
+        const more = t.made.length - before;
+        assert.ok(more <= (kept ? 0 : 1), `${more} more keys were made`);
+        if (more > 0) resumed += 1;
+        if (kept) finished += 1;
+
+        t.later();
+        const last = t.call("last");
+        await t.drain(() => 0);
+        assert.equal((await last).status, "success");
+        assert.equal(t.values.get("key"), `k${t.made.length}`);
+        assert.equal(t.made.length, before + more);
+        assert.deepEqual(
+          [...t.values.keys()].filter((key) => key.startsWith("#staged")),
+          [],
+        );
+      },
+    ),
+    { ...options, numRuns: options.numRuns * 10 },
+  );
+  assert.ok(resumed > 0 && finished > 0);
+});
+
+for (const winner of ["chosen", "declined"] as const) {
+  test(`when two answers race and "${winner}" is journaled by a caller that then dies, that answer is kept whole`, async () => {
+    const journal: JournalEntry[] = [];
+    const values = new Map<string, unknown>();
+    const vault = memoryVault(values);
+    const probes = new Proxy({}, { get: () => async () => ({ held: false }) });
+    const base = deps(journal, vault, {}, probes);
+    const open = await advance(githubAppAccess, base);
+    assert.ok(open.status === "awaiting");
+    const { requestId } = open.request;
+    const target = (login: string) => ({ target: { login, kind: "User" } });
+    const answers = {
+      chosen: { requestId, outcome: "chosen", values: target("mine") },
+      declined: { requestId, outcome: "declined" },
+    };
+    const other = { requestId, outcome: "chosen", values: target("theirs") };
+
+    // Both have seen that nothing is staged before either stages its answer.
+    // The loser stages last, and the winner journals first and dies.
+    const signal = () => {
+      let fire = (): void => {};
+      const fired = new Promise<void>((resolve) => (fire = resolve));
+      return { fired, fire: () => fire() };
+    };
+    const looked = signal();
+    const winnerStaged = signal();
+    const loserStaged = signal();
+    const journaled = signal();
+    const lost = advance(
+      githubAppAccess,
+      {
+        ...base,
+        vault: {
+          ...vault,
+          put: async (name, value) => {
+            looked.fire();
+            await winnerStaged.fired;
+            await vault.put(name, value);
+          },
+        },
+        journal: {
+          read: base.journal.read,
+          append: async (entry) => {
+            loserStaged.fire();
+            await journaled.fired;
+            await base.journal.append(entry);
+          },
+        },
+      },
+      other,
+    );
+    void advance(
+      githubAppAccess,
+      {
+        ...base,
+        vault: {
+          ...vault,
+          put: async (name, value) => {
+            await looked.fired;
+            await vault.put(name, value);
+          },
+        },
+        journal: {
+          read: base.journal.read,
+          append: async (entry) => {
+            await looked.fired;
+            winnerStaged.fire();
+            await loserStaged.fired;
+            await base.journal.append(entry);
+            journaled.fire();
+            await new Promise(() => {});
+          },
+        },
+      },
+      answers[winner],
+    );
+    await assert.rejects(lost, JournalConflict);
+    const after = await advance(githubAppAccess, {
+      ...base,
+      now: () => Date.now() + 61_000,
+    });
+    if (winner === "chosen") {
+      assert.deepEqual(values.get("target"), { login: "mine", kind: "User" });
+    } else {
+      assert.equal(after.status, "failed");
+      assert.equal(values.get("target"), undefined);
+    }
+    assert.ok(!JSON.stringify([...values]).includes("theirs"));
+  });
+}
+
+test("a caller that fails to take over from one that failed leaves nobody waiting", async () => {
+  const t = turns();
+  let next = "";
+  const pick = (waiting: readonly { what: string }[]) => {
+    next = waiting[0]?.what ?? "";
+    return 0;
+  };
+  const first = t.call("first");
+  first.catch(() => {});
+  await t.drain(pick, () => (next === "delete key" ? "fails" : "runs"));
+  await assert.rejects(first, /delete key failed/);
+  const second = t.call("second");
+  second.catch(() => {});
+  await t.drain(pick, () => (next === "append" ? "fails" : "runs"));
+  await assert.rejects(second, /append failed/);
+  const third = t.call("third");
+  await t.drain(() => 0);
+  assert.equal((await third).status, "success");
+});
+
+test("an answer staged by a caller that could not journal it is taken up by the next, which is not told it again", async () => {
+  const values = new Map<string, unknown>();
+  const probes = new Proxy({}, { get: () => async () => ({ held: false }) });
+  const base = deps([], memoryVault(values), {}, probes);
+  const open = await advance(githubAppAccess, base);
+  assert.ok(open.status === "awaiting");
+  const failing = {
+    ...base,
+    journal: {
+      read: base.journal.read,
+      append: async () => {
+        throw new Error("disk full");
+      },
+    },
+  };
+  const target = { login: "octo", kind: "User" };
+  const answer = {
+    requestId: open.request.requestId,
+    outcome: "chosen",
+    values: { target },
+  };
+  await assert.rejects(advance(githubAppAccess, failing, answer), /disk full/);
+  assert.equal(values.get("target"), undefined);
+  const next = await advance(githubAppAccess, base);
+  assert.ok(next.status === "awaiting");
+  assert.notEqual(next.request.requestId, open.request.requestId);
+  assert.deepEqual(values.get("target"), target);
+  assert.deepEqual(
+    [...values.keys()].filter((key) => key.startsWith("#staged")),
+    [],
+  );
+});
+
+test("a caller whose entry was written and then refused keeps its stage for the one that claimed it", async () => {
+  const journal: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  const base = deps(
+    journal,
+    memoryVault(values),
+    { place: async () => ({ outcome: "placed", values: { order: "o" } }) },
+    { order: async () => ({ held: false }) },
+  );
+  const store = base.journal;
+  const lease = { owner: "claimant", until: 5 };
+  const racing = {
+    ...base,
+    now: () => 0,
+    journal: {
+      read: store.read,
+      append: async (entry: JournalEntry) => {
+        await store.append(entry);
+        if (entry.kind === "end" && entry.result.kind === "act") {
+          await store.append({ seq: entry.seq + 1, kind: "claim", lease });
+          throw new JournalConflict(entry.seq, entry.seq + 2);
+        }
+      },
+    },
+  };
+  await assert.rejects(advance(orders, racing), JournalConflict);
+  // The claimant dies before it stores anything.
+  const at = (time: number) => advance(orders, { ...base, now: () => time });
+  assert.deepEqual(await at(4), { status: "busy", until: 5 });
+  assert.equal((await at(5)).status, "success");
+  assert.deepEqual([...values], [["order", "o"]]);
+});
+
+test("a machine step is leased for one minute", async () => {
+  const two = twoCallers("act");
+  two.at(5);
+  void two.call();
+  await two.out;
+  assert.deepEqual(await two.call(), { status: "busy", until: 60_005 });
+});
+
 test("a journal written for another declaration is refused", () => {
   assert.throws(
     () =>
