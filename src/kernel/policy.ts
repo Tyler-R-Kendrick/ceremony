@@ -42,6 +42,7 @@ export const DEFECT = -1;
 export const DEFECT_TAG = "#defect";
 const NOT_BLOCKED = -3;
 const EXHAUSTED = -2;
+const UNSETTLED = -4;
 
 export type Observation =
   | {
@@ -74,6 +75,13 @@ export interface Mind {
   readonly staleReports: number;
   /** Operators whose effect may have left something nobody holds. */
   readonly residue: number;
+  /**
+   * Operators whose lost reply no probe has settled: the write may still land,
+   * so the next attempt carries the same idempotency key as the last one. A
+   * person's step has no key, so a non-idempotent one is not asked for again
+   * until a probe has settled it.
+   */
+  readonly unsettled: number;
   /** Work written ahead of its result. */
   readonly pending: Work | null;
   readonly terminal: Failure | null;
@@ -89,6 +97,7 @@ export function freshMind(compiled: Compiled): Mind {
     probeFailures: 0,
     staleReports: 0,
     residue: 0,
+    unsettled: 0,
     pending: null,
     terminal: null,
   };
@@ -114,7 +123,37 @@ function popcount(mask: number): number {
 
 function explainBlock(op: CompiledOperator, why: number): string {
   if (why === EXHAUSTED) return `gave up after ${op.attempts} attempts`;
+  if (why === UNSETTLED) return "its last attempt may still take effect";
   return op.outcomes[why]?.tag ?? "unknown";
+}
+
+/** Facts a probe can check and has yet to. */
+function unknownFacts(compiled: Compiled, mind: Mind): number {
+  return compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+}
+
+/**
+ * Take out of the plan every step that could repeat a lost effect. A person's
+ * step carries no idempotency key for the provider to recognise it by, so once
+ * its reply is lost only a probe can make it safe to ask for again. A step
+ * whose facts are all held or still open to a probe is left in: it is not
+ * needed until a probe finds one absent, and that answer settles it.
+ */
+function withoutRepeats(compiled: Compiled, mind: Mind): Mind {
+  if (mind.unsettled === 0) return mind;
+  const missing = compiled.all & ~mind.held & ~unknownFacts(compiled, mind);
+  let blocked = mind.blocked;
+  const why = mind.why.slice();
+  for (const op of compiled.operators) {
+    const bit = 1 << op.index;
+    if (!op.human || op.idempotent || (mind.unsettled & ~blocked & bit) === 0) {
+      continue;
+    }
+    if ((op.establishes & missing) === 0) continue;
+    blocked |= bit;
+    why[op.index] = UNSETTLED;
+  }
+  return blocked === mind.blocked ? mind : { ...mind, blocked, why };
 }
 
 /**
@@ -132,8 +171,7 @@ function explainBlock(op: CompiledOperator, why: number): string {
 export function decide(compiled: Compiled, mind: Mind): Command {
   if (mind.terminal !== null) return { kind: "fail", failure: mind.terminal };
   const usable = compiled.allOperators & ~mind.blocked;
-  const unknown =
-    compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+  const unknown = unknownFacts(compiled, mind);
   const optimistic = mind.held | closeBelow(compiled, unknown);
   const best = plan(compiled, optimistic, usable);
   if (best === null) {
@@ -249,7 +287,34 @@ function reportStale(
   };
 }
 
+/** A probe's true answer that a fact does not hold. */
+function foundAbsent(compiled: Compiled, before: Mind, fact: number): Mind {
+  const bit = 1 << fact;
+  // It answers for every lost write that would have established the fact.
+  let settled = 0;
+  for (const op of compiled.operators) {
+    if ((op.establishes & bit) !== 0) settled |= 1 << op.index;
+  }
+  const mind = { ...before, unsettled: before.unsettled & ~settled };
+  // Finding a believed fact gone is a stale belief like any other, and is
+  // counted, so a world or a vault that keeps losing it ends the run.
+  return (mind.held & bit) !== 0
+    ? reportStale(compiled, mind, bit, (counted) =>
+        withAbsent(compiled, counted, bit),
+      )
+    : withAbsent(compiled, mind, bit);
+}
+
 export function absorb(
+  compiled: Compiled,
+  before: Mind,
+  observation: Observation,
+): Mind {
+  const after = learn(compiled, before, observation);
+  return withoutRepeats(compiled, after);
+}
+
+function learn(
   compiled: Compiled,
   before: Mind,
   observation: Observation,
@@ -272,13 +337,7 @@ export function absorb(
     const bit = 1 << observation.fact;
     if (observation.result === "held") return withHeld(compiled, mind, bit);
     if (observation.result === "absent") {
-      // Finding a believed fact gone is a stale belief like any other, and is
-      // counted, so a world or a vault that keeps losing it ends the run.
-      return (mind.held & bit) !== 0
-        ? reportStale(compiled, mind, bit, (counted) =>
-            withAbsent(compiled, counted, bit),
-          )
-        : withAbsent(compiled, mind, bit);
+      return foundAbsent(compiled, mind, observation.fact);
     }
     const probeFailures = mind.probeFailures + 1;
     const exhausted = probeFailures >= compiled.probeAttempts;
@@ -304,7 +363,11 @@ export function absorb(
     case "established":
       return withHeld(
         compiled,
-        withAbsent(compiled, mind, op.consumes),
+        withAbsent(
+          compiled,
+          { ...mind, unsettled: mind.unsettled & ~(1 << op.index) },
+          op.consumes,
+        ),
         op.establishes,
       );
     case "retry":
@@ -317,6 +380,7 @@ export function absorb(
         ...charged,
         held: charged.held & ~(op.establishes & compiled.observable),
         absent: charged.absent & ~(op.establishes & compiled.observable),
+        unsettled: charged.unsettled | (1 << op.index),
       };
       return op.leavesResidue
         ? { ...doubted, residue: doubted.residue | (1 << op.index) }
@@ -367,8 +431,7 @@ export function rank(compiled: Compiled, mind: Mind): readonly number[] {
   }
   budget += compiled.probeAttempts - mind.probeFailures;
   budget += compiled.staleReports - mind.staleReports;
-  const unknown =
-    compiled.all & ~mind.held & ~mind.absent & compiled.observable;
+  const unknown = unknownFacts(compiled, mind);
   const optimistic = mind.held | closeBelow(compiled, unknown);
   const toGo = plan(
     compiled,
@@ -398,6 +461,7 @@ export function mindKey(mind: Mind): string {
     mind.absent,
     mind.blocked,
     mind.residue,
+    mind.unsettled,
     mind.attempts.join("."),
     mind.probeFailures,
     mind.staleReports,
