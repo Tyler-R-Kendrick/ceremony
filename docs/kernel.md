@@ -362,8 +362,13 @@ authorization, client credentials, token exchange, password with a second
 factor, magic link, passkey, federated sign-in, mutual TLS, OpenID Connect with
 ID-token validation, auth.md anonymous start, auth.md claim, account
 registration, authenticator (TOTP) enrolment, MCP authorization, HTTP request
-signing, Web Bot Auth, and public access. These are models of the protocols. A connector binds one to a provider by supplying adapters
-for its machine steps; none is bound to a live provider yet.
+signing, Web Bot Auth, and public access. These are models of the protocols. A
+connector binds one to a provider by supplying adapters for its machine steps;
+none is bound to a live provider yet.
+
+Three families in [the auth catalog](auth-catalog.md) have no declaration: account
+sign-in with a choice after approval, auth.md service_auth, and auth.md identity
+assertion.
 
 ## The existing code
 
