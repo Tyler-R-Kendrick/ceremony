@@ -286,8 +286,10 @@ advance. Its length is an input of the program, `length:<fact>`, and the rules
 are proved for every length from nothing to the `longest` its fact declares.
 The value has a box of its own below the body, breaks anywhere, and is given
 the lines it needs; without them the prover returns a length, a phone and a
-text size that cut it off. An interface that shows a fact with no declared
-bound is refused.
+text size that cut it off. A second rule, stated from the width, the font and
+the length alone, shows that the next line is given before the whole characters
+that fit on the last one run out. An interface that shows a fact with no
+declared bound is refused.
 
 Scope: the rules hold to within 1/64 px. Text is measured by a fixed character
 advance, which is the layout's one assumption about the font.

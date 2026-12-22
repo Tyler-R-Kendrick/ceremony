@@ -233,37 +233,54 @@ export function sheetLayout(
 
   /**
    * A shown value breaks anywhere, so `k` lines hold `k` times the whole
-   * characters that fit on one. That is more than the room over the advance,
-   * less one, so the value needs a line past `k` only where its length
-   * reaches `k` times that.
+   * characters that fit on one. The layout counts on less than that: the room
+   * over the advance, less one. The value is given a line past `k` where its
+   * length reaches `k` times what the layout counts on.
    */
-  const advance = t.affine(scale, CHARACTER * BODY_FONT);
+  const advance = CHARACTER * BODY_FONT;
   const surePerLine = t.sum(
     [
       [1, content],
-      [-1, advance],
+      [-advance, scale],
     ],
     -SPARE,
   );
   const fewestPerLine = Math.max(
     1,
-    (smallestContent - SPARE) / (CHARACTER * BODY_FONT * largest) - 1,
+    (smallestContent - SPARE) / (advance * largest) - 1,
   );
   for (const { fact, longest } of shown) {
     const name = `shows:${fact}`;
-    const taken = t.mul(t.input(`length:${fact}`), advance);
+    const length = t.input(`length:${fact}`);
+    const taken = t.affine(t.mul(length, scale), advance);
     const most = Math.floor(longest / fewestPerLine + 1e-6) + 1;
-    const wrapped = t.countUp(taken, surePerLine, most);
-    const count = wrapShown ? wrapped : t.constant(1);
-    // The rule counts one line past `most`, so it also proves that `most`
-    // lines are enough for the longest value.
-    const past = t.step(
+    /** For each `k` up to `most`: zero or more where `k` lines are too few. */
+    const beyond = Array.from({ length: most }, (_, index) =>
       t.sum([
         [1, taken],
-        [-most, surePerLine],
+        [-(index + 1), surePerLine],
       ]),
     );
-    const need = t.add(wrapped, past);
+    const steps = beyond.map((over) => [1, t.step(over)] as const);
+    const count = wrapShown ? t.sum(steps.slice(0, -1), 1) : t.constant(1);
+    // The rule counts one line past `most`, so it also proves that `most`
+    // lines are enough for the longest value.
+    const need = t.sum(steps, 1);
+    // The room `k` lines are sure to have for whole characters, less what the
+    // value takes: a line can leave almost one character's room empty at its
+    // end, and never more. Stated from the width, the font and the length, it
+    // must be zero or more wherever `beyond` is negative, which holds where
+    // the two add up to zero or more.
+    const spare = beyond
+      .map((over, index) =>
+        t.sum([
+          [index + 1, content],
+          [-(index + 1) * CHARACTER * BODY_FONT, scale],
+          [-CHARACTER * BODY_FONT, t.mul(length, scale)],
+          [1, over],
+        ]),
+      )
+      .reduce((least, room) => t.min(least, room));
     const box: BoxRefs = {
       x: pad,
       y: below(last, GAP),
@@ -276,6 +293,11 @@ export function sheetLayout(
       name: `${name} holds its value`,
       harm: `the value of "${fact}" is cut off`,
       quantity: t.sub(count, need),
+    });
+    rules.push({
+      name: `${name} is given its next line in time`,
+      harm: `the value of "${fact}" is cut off at the end of a full line`,
+      quantity: spare,
     });
     last = box;
   }
