@@ -20,6 +20,21 @@
  * there, and it is taken from the same allowance as the environment's removals.
  * A value that was never stored, because its fact was only inferred from one
  * that rests on it, looks the same and is covered by the same step.
+ *
+ * With `controllers: 2` a machine step is no longer one transition. Its begin
+ * entry, its call and its reply are apart, time passes between them, and a
+ * second caller may come at any of these moments. The rules it meets are the
+ * ones `advance` uses, `takesOver` and `starts` in run.ts, and the contract of
+ * `Journal.append`. Three things keep this small and lose nothing:
+ *
+ * - A caller that can write nothing and will make no call is dropped. Under the
+ *   rules above that is every caller whose step was taken over: a call it made
+ *   is a lost reply, and one it did not make is never made.
+ * - The environment moves between steps and not inside one. What it does while
+ *   a step is out could as well have come before the begin entry or after the
+ *   reply, as the controller learns nothing in between.
+ * - Time matters only around the end of a lease, so the clock stops at the last
+ *   moment before it, at the end itself and once after it.
  */
 import {
   bits,
@@ -45,6 +60,7 @@ import {
   type Failure,
   type Mind,
 } from "./policy.js";
+import { LEASE_MS, starts, takesOver, type Lease } from "./run.js";
 
 export type Property =
   /** Every controller step lowers the ranking measure, so every run ends. */
@@ -57,6 +73,8 @@ export type Property =
   | "success-sound"
   /** A non-idempotent effect never lands on top of itself. */
   | "no-duplicate-effect"
+  /** No call of a machine step starts while that step is out under another caller's lease. */
+  | "one-owner"
   /** Anything the run may have left behind is reported. */
   | "residue-accounted"
   /** While probes alone could still find a way, a cooperating world reaches success. */
@@ -106,15 +124,37 @@ export interface CheckOptions {
   readonly worlds?: readonly (readonly string[])[];
   /** The controller to check. Default: the kernel's own. */
   readonly controller?: Controller;
+  /**
+   * Callers of `advance` on one journal. With 2, both may have read the same
+   * journal, a caller may be given up on, and time passes between a machine
+   * step's begin entry, its call and its reply. Default 1.
+   */
+  readonly controllers?: 1 | 2;
+  /** The journal two controllers share. Default: the contract of `Journal.append`. */
+  readonly journal?: JournalRule;
 }
 
-/** The two functions a controller is. Tests swap in broken ones to see each property fail. */
+export interface JournalRule {
+  /** Whether a journal of `length` entries takes one written for position `seq`. */
+  readonly accepts: (seq: number, length: number) => boolean;
+}
+
+/** The functions a controller is. Tests swap in broken ones to see each property fail. */
 export interface Controller {
   readonly decide: typeof decide;
   readonly absorb: typeof absorb;
+  /** Work begun under this lease is taken for a crash. Default: `advance`'s rule. */
+  readonly takesOver?: (lease: Lease, now: number) => boolean;
+  /** A step begun under this lease may be called. Default: `advance`'s rule. */
+  readonly starts?: (lease: Lease, now: number) => boolean;
 }
 
-export const kernelController: Controller = { decide, absorb };
+export const kernelController: Controller = {
+  decide,
+  absorb,
+  takesOver,
+  starts,
+};
 
 export interface CheckResult {
   readonly ceremony: string;
@@ -129,6 +169,7 @@ export interface CheckResult {
     readonly attempts: number;
     /** Faults per run explored; null when every run was explored. */
     readonly faultDepth: number | null;
+    readonly controllers: 1 | 2;
   };
   readonly violations: readonly Violation[];
   readonly endings: readonly Ending[];
@@ -154,6 +195,28 @@ interface Config {
   readonly droppedAgain: number;
   readonly invalidations: number;
   readonly mind: Mind;
+  /** The machine step the journal ends with; null between steps, and always for one controller. */
+  readonly begun: Begun | null;
+  /** A caller the journal has moved on without that still has a call out or to make. */
+  readonly other: Other | null;
+}
+
+/** A machine step someone has begun. */
+interface Begun {
+  /** Its call has been made. */
+  readonly called: boolean;
+  /** Time until its lease ends; not positive once it has. */
+  readonly left: number;
+}
+
+interface Other extends Begun {
+  readonly op: number;
+  /**
+   * What its idempotency key means to the provider by now: still the one the
+   * next attempt carries, one no later attempt carries, or one under which
+   * the effect has already been had.
+   */
+  readonly key: "same" | "old" | "spent";
 }
 
 interface Successor {
@@ -164,12 +227,19 @@ interface Successor {
   /** Declared outcome tag this step exercised, as "operator.tag". */
   readonly exercised?: string;
   readonly duplicate?: string;
+  /** This starts a call of a step that is out under another caller's lease. */
+  readonly twoOwners?: string;
   /** A probe found a fact that was held all along and only its value was missing. */
   readonly foundAgain?: boolean;
 }
 
 function configKey(config: Config): string {
-  return `${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.missing},${config.droppedAgain},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
+  const { begun, other } = config;
+  const callers =
+    begun === null && other === null
+      ? ""
+      : `${begun ? `${begun.called},${begun.left}` : ""};${other ? `${other.op},${other.called},${other.left},${other.key}` : ""}/`;
+  return `${callers}${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.missing},${config.droppedAgain},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
 }
 
 function show(compiled: Compiled, mask: number): string {
@@ -354,6 +424,14 @@ function reportLost(
   };
 }
 
+/** The other caller's key once `op` is settled, by its success or by a probe. */
+function settleKey(config: Config, ops: number, key: Other["key"]): Config {
+  const { other } = config;
+  return other !== null && other.key === "same" && (ops & (1 << other.op)) !== 0
+    ? { ...config, other: { ...other, key } }
+    : config;
+}
+
 /** What a probe's true answer changes outside the controller's mind. */
 function probed(
   compiled: Compiled,
@@ -369,7 +447,7 @@ function probed(
   for (const op of compiled.operators) {
     if ((op.establishes & (1 << f)) !== 0) settled |= 1 << op.index;
   }
-  return { ...withoutLate(config, settled), stale };
+  return { ...settleKey(withoutLate(config, settled), settled, "old"), stale };
 }
 
 /**
@@ -468,8 +546,14 @@ function successors(
   reads: Reads,
   config: Config,
   decided: Command,
+  callers: Callers | null,
 ): Successor[] {
+  if (config.begun !== null && callers !== null && decided.kind === "act") {
+    const op = compiled.operators[decided.op] as CompiledOperator;
+    return inFlight(ctl, compiled, config, op, config.begun, callers);
+  }
   const out: Successor[] = landings(compiled, config);
+  if (callers !== null) out.push(...otherMoves(compiled, config, callers));
   const command = stepFor(compiled, reads, config, decided);
   if (command === decided) out.push(...drops(compiled, reads, config, decided));
   if (config.invalidations > 0) {
@@ -521,33 +605,265 @@ function successors(
   if (command.kind !== "act") return out;
 
   const op = compiled.operators[command.op] as CompiledOperator;
+  if (callers === null || op.human) {
+    out.push(...replies(ctl, compiled, config, op));
+  } else {
+    out.push({
+      label: `${op.id}: a caller begins it`,
+      fault: false,
+      config: { ...config, begun: { called: false, left: LEASE_MS } },
+    });
+  }
+  return out;
+}
+
+/** A call was made and its reply never reached the journal. */
+function lostReply(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+  tag: string,
+  outcome: number,
+): Successor[] {
+  const ready = (config.world & op.requires) === op.requires;
+  const observe = (base: Config): Config =>
+    learn(ctl, compiled, base, { kind: "act", op: op.index, outcome });
+  // A write still on its way need never land, so where one could take effect
+  // this is also the case in which nothing happens. One is tracked per
+  // operator: a second on its way adds no duplicate the first cannot show.
+  const nothing: Successor = {
+    label: `${op.id}: ${tag} (${ready ? "nothing happened yet" : "nothing happened"})`,
+    fault: true,
+    config: observe(
+      ready ? { ...config, late: config.late | (1 << op.index) } : config,
+    ),
+    exercised: `${op.id}.${tag}`,
+  };
+  if (!ready) return [nothing];
+  const applied = applyToWorld(compiled, overtake(config, op), op, true);
+  return [
+    nothing,
+    {
+      label: `${op.id}: ${tag} (the effect happened)`,
+      fault: true,
+      config: observe(applied.config),
+      exercised: `${op.id}.${tag}`,
+      ...(applied.duplicate ? { duplicate: op.id } : {}),
+    },
+  ];
+}
+
+/** The rules two callers on one journal meet. */
+interface Callers {
+  readonly takesOver: (left: number) => boolean;
+  readonly starts: (left: number) => boolean;
+  /**
+   * The journal takes an entry written for a place that is filled. Where it
+   * does not, a caller that read the journal before someone else wrote to it
+   * is refused, has done nothing, and need not be played.
+   */
+  readonly takesFilled: boolean;
+}
+
+function callersOf(ctl: Controller, options: CheckOptions): Callers | null {
+  if ((options.controllers ?? 1) === 1) return null;
+  const at =
+    (rule: (lease: Lease, now: number) => boolean) =>
+    (left: number): boolean =>
+      rule({ owner: "caller", until: LEASE_MS }, LEASE_MS - left);
+  const accepts = options.journal?.accepts ?? ((seq, length) => seq === length);
+  const few = [0, 1, 2, 3, 4, 5, 6, 7];
+  return {
+    takesOver: at(ctl.takesOver ?? takesOver),
+    starts: at(ctl.starts ?? starts),
+    takesFilled: few.some((seq) =>
+      few.some((behind) => accepts(seq, seq + behind + 1)),
+    ),
+  };
+}
+
+/** The moments still to come at which a rule about this lease may turn. */
+function momentsAfter(left: number): number[] {
+  return [1, 0, -1].filter((moment) => moment < left);
+}
+
+/** Time passes to the next moment that matters to a lease someone has. */
+function timePasses(config: Config, callers: Callers): Successor[] {
+  const { begun, other } = config;
+  const steps = [begun, other].flatMap((call) => {
+    const next = call === null ? undefined : momentsAfter(call.left)[0];
+    return call === null || next === undefined ? [] : [call.left - next];
+  });
+  if (steps.length === 0) return [];
+  const later = <C extends Begun>(call: C): C => ({
+    ...call,
+    left: Math.max(call.left - Math.min(...steps), -1),
+  });
+  return [
+    {
+      label: "time passes",
+      fault: false,
+      config: leave(
+        {
+          ...config,
+          begun: begun && later(begun),
+          other: other && later(other),
+        },
+        callers,
+      ),
+    },
+  ];
+}
+
+/** Forget the other caller once it can neither make a call nor own one. */
+function leave(config: Config, callers: Callers): Config {
+  const { other } = config;
+  if (other === null) return config;
+  const matters = other.called
+    ? other.left > 0
+    : [other.left, ...momentsAfter(other.left)].some(callers.starts);
+  return matters ? config : { ...config, other: null };
+}
+
+/** What may come of the caller the journal has moved on without. */
+function otherMoves(
+  compiled: Compiled,
+  config: Config,
+  callers: Callers,
+): Successor[] {
+  const { begun, other } = config;
+  if (other === null) return [];
+  const out = begun === null ? timePasses(config, callers) : [];
+  if (other.called || !callers.starts(other.left)) return out;
+  const op = compiled.operators[other.op] as CompiledOperator;
+  const bit = 1 << op.index;
+  const after = leave(
+    { ...config, other: { ...other, called: true } },
+    callers,
+  );
+  const start = (
+    what: string,
+    next: Config,
+    duplicate: boolean,
+  ): Successor => ({
+    label: `${op.id}: the other caller makes its call (${what})`,
+    fault: true,
+    config: next,
+    ...(duplicate ? { duplicate: op.id } : {}),
+  });
+  const ready = (config.world & op.requires) === op.requires;
+  const old = other.key === "old";
+  if (!ready || other.key === "spent") {
+    return [...out, start("nothing happened", after, false)];
+  }
+  out.push(
+    start(
+      "nothing happened yet",
+      {
+        ...after,
+        late: after.late | bit,
+        overtaken: old ? after.overtaken | bit : after.overtaken,
+      },
+      false,
+    ),
+  );
+  // Under the key of the attempt that had the effect, this one has no other.
+  if (old || (config.world & op.establishes) !== op.establishes) {
+    const applied = applyToWorld(compiled, after, op, true);
+    out.push(start("the effect happened", applied.config, applied.duplicate));
+  }
+  return out;
+}
+
+/** What may come of a machine step between its begin entry and its end. */
+function inFlight(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+  begun: Begun,
+  callers: Callers,
+): Successor[] {
+  const { other } = config;
+  const ended: Config = { ...config, begun: null };
+  const sameStep = other !== null && other.op === op.index;
+  const out = timePasses(config, callers);
+  for (const move of otherMoves(compiled, config, callers)) {
+    const both = sameStep && begun.called && begun.left > 0;
+    out.push(both ? { ...move, twoOwners: op.id } : move);
+  }
+  const lost = (base: Config): Config =>
+    learn(ctl, compiled, base, { kind: "act", op: op.index, outcome: DEFECT });
+  const asOther = {
+    ...begun,
+    op: op.index,
+    key: "same",
+  } as const satisfies Other;
+
+  if (begun.called) {
+    // The journal has not moved on, so it takes the reply however late it is.
+    out.push(...replies(ctl, compiled, ended, op));
+  } else if (callers.starts(begun.left)) {
+    const both = sameStep && other.called && other.left > 0;
+    out.push({
+      label: `${op.id}: its caller makes the call`,
+      fault: false,
+      config: { ...config, begun: { ...begun, called: true } },
+      ...(both ? { twoOwners: op.id } : {}),
+    });
+  } else {
+    out.push({
+      label: `${op.id}: ${DEFECT_TAG} (its caller is too late to make the call)`,
+      fault: true,
+      config: lost(ended),
+    });
+  }
+
+  // There are two callers, so nobody comes while the other is still at work.
+  if (other !== null) return out;
+  if (callers.takesFilled) {
+    out.push({
+      label: `${op.id}: a second caller that read the same journal begins it too`,
+      fault: true,
+      config: leave(
+        { ...config, other: { ...asOther, called: false, left: LEASE_MS } },
+        callers,
+      ),
+    });
+  }
+  if (callers.takesOver(begun.left)) {
+    const label = `${op.id}: a second caller takes it over`;
+    const left = leave({ ...ended, other: asOther }, callers);
+    if (begun.called) {
+      for (const next of lostReply(
+        ctl,
+        compiled,
+        left,
+        op,
+        DEFECT_TAG,
+        DEFECT,
+      )) {
+        out.push({ ...next, label: `${label}, ${next.label}` });
+      }
+    } else {
+      out.push({ label, fault: true, config: lost(left) });
+    }
+  }
+  return out;
+}
+
+/** Everything a call of this step can come to, for the caller that made it. */
+function replies(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+): Successor[] {
+  const out: Successor[] = [];
   const ready = (config.world & op.requires) === op.requires;
   const observe = (base: Config, outcome: number, stored = 0): Config =>
     learn(ctl, compiled, base, { kind: "act", op: op.index, outcome }, stored);
-  const lostReply = (tag: string, outcome: number): void => {
-    // A write still on its way need never land, so where one could take effect
-    // this is also the case in which nothing happens. One is tracked per
-    // operator: a second on its way adds no duplicate the first cannot show.
-    out.push({
-      label: `${op.id}: ${tag} (${ready ? "nothing happened yet" : "nothing happened"})`,
-      fault: true,
-      config: observe(
-        ready ? { ...config, late: config.late | (1 << op.index) } : config,
-        outcome,
-      ),
-      exercised: `${op.id}.${tag}`,
-    });
-    if (ready) {
-      const applied = applyToWorld(compiled, overtake(config, op), op, true);
-      out.push({
-        label: `${op.id}: ${tag} (the effect happened)`,
-        fault: true,
-        config: observe(applied.config, outcome),
-        exercised: `${op.id}.${tag}`,
-        ...(applied.duplicate ? { duplicate: op.id } : {}),
-      });
-    }
-  };
   op.outcomes.forEach((outcome, index) => {
     switch (outcome.kind) {
       case "established": {
@@ -556,7 +872,11 @@ function successors(
         out.push({
           label: `${op.id}: ${outcome.tag}`,
           fault: false,
-          config: observe(applied.config, index, op.establishes),
+          config: observe(
+            settleKey(applied.config, 1 << op.index, "spent"),
+            index,
+            op.establishes,
+          ),
           exercised: `${op.id}.${outcome.tag}`,
           ...(applied.duplicate ? { duplicate: op.id } : {}),
         });
@@ -573,7 +893,7 @@ function successors(
         });
         return;
       case "unsure":
-        lostReply(outcome.tag, index);
+        out.push(...lostReply(ctl, compiled, config, op, outcome.tag, index));
         return;
       default:
         out.push({
@@ -584,7 +904,7 @@ function successors(
         });
     }
   });
-  lostReply(DEFECT_TAG, DEFECT);
+  out.push(...lostReply(ctl, compiled, config, op, DEFECT_TAG, DEFECT));
   return out;
 }
 
@@ -702,6 +1022,8 @@ export function cooperate<F extends Facts, O extends Operators>(
     droppedAgain: -1,
     invalidations: 0,
     mind: startingMind(ctl, compiled, resolveWorld(compiled, world)),
+    begun: null,
+    other: null,
   };
   const acts: string[] = [];
   const probes: string[] = [];
@@ -804,6 +1126,7 @@ export function check<F extends Facts, O extends Operators>(
   const ctl = options.controller ?? kernelController;
   const compiled = capBudgets(ceremony.compiled, attempts);
   const reads = readsOf(ceremony);
+  const callers = callersOf(ctl, options);
   const invalidations = options.invalidations ?? 1;
   const faultBound = options.faults ?? 1;
   const faultDepth = options.faultDepth ?? null;
@@ -822,6 +1145,8 @@ export function check<F extends Facts, O extends Operators>(
     droppedAgain: -1,
     invalidations,
     mind: startingMind(ctl, compiled, world),
+    begun: null,
+    other: null,
   });
 
   const violations = new Map<Property, Violation>();
@@ -902,7 +1227,11 @@ export function check<F extends Facts, O extends Operators>(
     const command = ctl.decide(compiled, mind);
     const step = stepFor(compiled, reads, config, command);
     if (step.kind === "succeed" || step.kind === "fail") {
-      for (const next of landings(compiled, config)) {
+      // A run that has ended keeps nobody from a call it still means to make.
+      for (const next of [
+        ...landings(compiled, config),
+        ...(callers === null ? [] : otherMoves(compiled, config, callers)),
+      ]) {
         if (next.duplicate !== undefined) {
           reportDuplicate(next.duplicate, id, next.label);
         }
@@ -954,7 +1283,14 @@ export function check<F extends Facts, O extends Operators>(
     }
 
     const before = rank(compiled, mind);
-    for (const next of successors(ctl, compiled, reads, config, command)) {
+    for (const next of successors(
+      ctl,
+      compiled,
+      reads,
+      config,
+      command,
+      callers,
+    )) {
       transitions += 1;
       if (next.exercised !== undefined) seen.add(next.exercised);
       if (next.config.mind !== mind) {
@@ -977,6 +1313,15 @@ export function check<F extends Facts, O extends Operators>(
       if (next.duplicate !== undefined) {
         reportDuplicate(next.duplicate, id, next.label);
       }
+      if (next.twoOwners !== undefined) {
+        report(
+          all,
+          "one-owner",
+          `a call of ${next.twoOwners} starts while the step is in flight under another caller's lease`,
+          id,
+          next.label,
+        );
+      }
       enqueue(next, id, faultsSoFar);
     }
   }
@@ -987,7 +1332,8 @@ export function check<F extends Facts, O extends Operators>(
   const cooperation = new Map<string, boolean>();
   const cooperates = (start: Config): boolean => {
     const path: string[] = [];
-    let config = start;
+    // One caller finishes what was begun, and the other stays away.
+    let config: Config = { ...start, begun: null, other: null };
     let verdict: boolean;
     for (;;) {
       const key = configKey(config);
@@ -1037,7 +1383,7 @@ export function check<F extends Facts, O extends Operators>(
     }
     for (const next of ended
       ? drops(compiled, reads, config, command)
-      : successors(ctl, compiled, reads, config, command)) {
+      : successors(ctl, compiled, reads, config, command, callers)) {
       const after = faults + (next.fault ? 1 : 0);
       if (after > faultBound) continue;
       few.enqueue(next.config, id, next.label, after);
@@ -1058,7 +1404,13 @@ export function check<F extends Facts, O extends Operators>(
     states: all.ids.size + few.ids.size,
     transitions,
     initialWorlds: worlds.length,
-    bounds: { invalidations, faults: faultBound, attempts, faultDepth },
+    bounds: {
+      invalidations,
+      faults: faultBound,
+      attempts,
+      faultDepth,
+      controllers: options.controllers ?? 1,
+    },
     violations: [...violations.values()],
     endings: [...endings.entries()]
       .map(([key, ending]) => ({
