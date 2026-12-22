@@ -97,7 +97,13 @@ if (process.env[INSIDE] === "1") {
     delete env.NODE_TEST_CONTEXT;
     const { error, status, stdout } = spawnSync(
       process.execPath,
-      ["--import", "tsx", fileURLToPath(import.meta.url)],
+      // A search without end takes memory without end, so that is limited too.
+      [
+        "--max-old-space-size=512",
+        "--import",
+        "tsx",
+        fileURLToPath(import.meta.url),
+      ],
       {
         env,
         timeout: LIMIT_MS,
