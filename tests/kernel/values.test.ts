@@ -10,6 +10,7 @@ import test from "node:test";
 import { z } from "zod";
 import {
   advance,
+  compose,
   defineCeremony,
   DEFECT_TAG,
   established,
@@ -1103,4 +1104,199 @@ test("what was learned on a request for less takes nothing from an approval of m
   const again: JournalEntry[] = [];
   assert.equal((await run(writes, "again", again)()).status, "success");
   assert.deepEqual(actOutcomes(again), []);
+});
+
+test("a held token whose scopes were withdrawn is no longer the goal fact", async () => {
+  const held = { ...unstated("held"), scope: "read write" };
+  const now = async (scope: string) => {
+    const vault = memoryVault();
+    await asking(catalog.oauthAuthorizationCode, writes)
+      .view(vault)
+      .put("accessToken", held);
+    return probing(vault, async () => ({
+      held: true,
+      value: { ...held, scope },
+    }));
+  };
+  const narrowed = await now("read");
+  assert.ok(narrowed.status.status === "awaiting");
+  assert.equal(narrowed.status.request.operator, "authorize");
+  assert.equal(narrowed.token, undefined);
+  assert.equal((await now("write read")).status.status, "success");
+});
+
+test("a token put through a view has the scopes it states, not those of the view", async () => {
+  const stored = async (scope: string) => {
+    const vault = memoryVault();
+    await asking(catalog.oauthAuthorizationCode, writes)
+      .view(vault)
+      .put("accessToken", { ...unstated("held"), scope });
+    // The probe states no scopes, so only what was stored is known.
+    return probing(vault, async () => ({
+      held: true,
+      value: unstated("held"),
+    }));
+  };
+  const narrow = await stored("read");
+  assert.ok(narrow.status.status === "awaiting");
+  assert.equal(narrow.status.request.operator, "authorize");
+  assert.equal(narrow.token, undefined);
+  assert.equal((await stored("read write")).status.status, "success");
+});
+
+test("a signed assertion is exchanged only by a run that asks for exactly its access", async () => {
+  /** The token of a run for `then`, after one for `first` that got no answer. */
+  const token = async (
+    first: { scopes: string[] },
+    then: { scopes: string[] },
+  ) => {
+    const vault = memoryVault();
+    let signed = 0;
+    const run = async (access: { scopes: string[] }, answers: boolean) => {
+      const flow = asking(catalog.jwtAssertion, access);
+      const { status } = await flow.advance({
+        runId: `${access.scopes.join()} ${answers}`,
+        adapters: {
+          probes: {
+            signingKey: async () => ({
+              held: true,
+              value: { keyId: "key", algorithm: "ES256" },
+            }),
+            accessToken: async () => ({ held: false }),
+          },
+          operators: {
+            signAssertion: async () => {
+              signed += 1;
+              const assertion = `${signed} for ${access.scopes.join()}`;
+              return { outcome: "signed", values: { assertion } };
+            },
+            exchangeAssertion: async ({
+              values: { assertion },
+            }: {
+              values: { assertion: string };
+            }) =>
+              answers
+                ? {
+                    outcome: "issued",
+                    values: { accessToken: unstated(assertion) },
+                  }
+                : { outcome: "unavailable" },
+          },
+        } as never,
+        journal: memoryJournal(),
+        vault,
+      });
+      return { status, value: await flow.view(vault).get("accessToken") };
+    };
+    const unanswered = await run(first, false);
+    assert.notEqual(unanswered.status, "success");
+    assert.equal(signed, 1);
+    const done = await run(then, true);
+    assert.equal(done.status, "success");
+    return (done.value as { token: string }).token;
+  };
+  // The first assertion is still there for a run that asks for the same.
+  assert.equal(await token(reads, reads), "1 for read");
+  assert.equal(await token(reads, writes), "2 for read,write");
+  assert.equal(await token(writes, reads), "2 for read");
+});
+
+test("an approval for one audience or tenant is no answer to a request for another", async () => {
+  type Place = { audience?: string; tenant?: string };
+  /** A request opened for `opened` and approved in a run for `answered`. */
+  const answer = async (opened: Place, answered: Place) => {
+    const vault = memoryVault();
+    let exchanges = 0;
+    const deps = {
+      runId: "one-run",
+      adapters: codeAdapters({
+        exchangeCode: async () => {
+          exchanges += 1;
+          return {
+            outcome: "exchanged",
+            values: {
+              accessToken: unstated("issued"),
+              refreshToken: "refresh",
+            },
+          };
+        },
+      }),
+      journal: memoryJournal(),
+      vault,
+    };
+    const flow = (place: Place) =>
+      asking(catalog.oauthAuthorizationCode, { ...reads, ...place });
+    const open = await flow(opened).advance(deps);
+    assert.ok(open.status === "awaiting");
+    const { status } = await flow(answered).advance(deps, {
+      requestId: open.request.requestId,
+      outcome: "approved",
+      values: { authorizationCode: { code: "code", verifier: "verifier" } },
+    });
+    const token = await flow(answered).view(vault).get("accessToken");
+    return { status, exchanges, token };
+  };
+  const ignored = { status: "awaiting", exchanges: 0, token: undefined };
+  const taken = {
+    status: "success",
+    exchanges: 1,
+    token: unstated("issued"),
+  };
+  for (const key of ["audience", "tenant"] as const) {
+    const [one, two] = [{ [key]: "one" }, { [key]: "two" }];
+    assert.deepEqual(await answer(one, two), ignored, key);
+    assert.deepEqual(await answer(one, {}), ignored, key);
+    assert.deepEqual(await answer({}, two), ignored, key);
+    assert.deepEqual(await answer(one, one), taken, key);
+  }
+  assert.deepEqual(
+    await answer({ audience: "one" }, { tenant: "one" }),
+    ignored,
+  );
+});
+
+test("an audience and a tenant that read alike when joined keep their own values", async () => {
+  for (const join of ["&tenant=", ",", ":", "/", " ", '","']) {
+    const vault = memoryVault();
+    const views = [
+      { audience: `a${join}b`, tenant: "c" },
+      { audience: "a", tenant: `b${join}c` },
+    ].map((place) =>
+      asking(catalog.oauthAuthorizationCode, { ...reads, ...place }).view(
+        vault,
+      ),
+    );
+    for (const [index, view] of views.entries())
+      await view.put("accessToken", unstated(`token ${index}`));
+    for (const [index, view] of views.entries())
+      assert.deepEqual(
+        await view.get("accessToken"),
+        unstated(`token ${index}`),
+        join,
+      );
+  }
+});
+
+test("ceremonies that disagree on what a fact has to do with access do not compose", () => {
+  const part = (id: string, access?: "token" | "approval") =>
+    defineCeremony({
+      id,
+      title: id,
+      facts: {
+        name: fact({
+          ...machine.facts.name,
+          ...(access === undefined ? {} : { access }),
+        }),
+      },
+      operators: { [id]: machine.operators.make },
+      goal: ["name"],
+    });
+  const join = (one: ReturnType<typeof part>, two: ReturnType<typeof part>) =>
+    compose({ id: "both", title: "both", goal: ["name"] }, one, two);
+  assert.doesNotThrow(() => join(part("a", "token"), part("b", "token")));
+  assert.throws(
+    () => join(part("a", "token"), part("b", "approval")),
+    /compose-fact/,
+  );
+  assert.throws(() => join(part("a", "token"), part("b")), /compose-fact/);
 });
