@@ -12,7 +12,9 @@ import {
   memoryJournal,
   memoryVault,
   type Adapters,
+  type FactDecl,
   type HumanAnswer,
+  type InterfaceRequest,
   type JournalEntry,
   type OperatorDecl,
   type RunStatus,
@@ -20,6 +22,7 @@ import {
 import {
   githubAppAccess,
   type GitHubAppCredentials,
+  type GitHubTarget,
 } from "../../src/kernel/flows/github-app.js";
 
 /** Markers a secret would carry if one ever reached the page. */
@@ -135,6 +138,44 @@ const vaultValues = new Map<string, unknown>();
 let entries: JournalEntry[] = [];
 let run = 1;
 
+/** What the page draws for one shown fact: its words, and their bound. */
+export interface ShownValue {
+  readonly text: string;
+  readonly longest: number;
+}
+
+/** A request as the page gets it: the words of each value, never the value. */
+export type PageRequest = Omit<InterfaceRequest, "shows"> & {
+  readonly shown: Readonly<Record<string, ShownValue>>;
+};
+
+/** The words an interface shows for each fact it may show. */
+const words: Readonly<Record<string, (value: unknown) => string>> = {
+  target: (value) => (value as GitHubTarget).login,
+};
+
+/**
+ * The layout is proved for values up to their fact's bound, so a longer one
+ * is refused here: it is neither sent nor cut short.
+ */
+function forPage({ shows, ...request }: InterfaceRequest): PageRequest {
+  const shown = Object.entries(shows).map(([name, value]) => {
+    const text = words[name]?.(value);
+    const longest = (githubAppAccess.facts as Record<string, FactDecl>)[name]
+      ?.longest;
+    if (text === undefined || longest === undefined || text.length > longest) {
+      throw new Error(`"${name}" has no words that fit its bound`);
+    }
+    return [name, { text, longest }] as const;
+  });
+  return { ...request, shown: Object.fromEntries(shown) };
+}
+
+/** Whether `login` is written as GitHub writes one and fits where it is shown. */
+const isLogin = (login: string): boolean =>
+  /^[a-zA-Z0-9-]+$/.test(login) &&
+  login.length <= (githubAppAccess.facts.target.longest ?? 0);
+
 interface PageAnswer {
   readonly requestId?: string;
   readonly action?: string;
@@ -161,7 +202,9 @@ function answerFor(
   let values: Record<string, unknown> | undefined;
   if (operator === "chooseTarget" && outcome === "chosen") {
     const login = (page.fields?.login ?? "").trim() || "octo";
-    values = { target: { login: login.slice(0, 39), kind: "User" } };
+    // With no value the kernel takes nothing from the answer and asks again,
+    // under a new request. Each time spends one of the step's attempts.
+    if (isLogin(login)) values = { target: { login, kind: "User" } };
   } else if (operator === "registerApp" && outcome === "created") {
     // The person went to GitHub and came back: the double does their part.
     values = { manifestCode: github.createApp(target?.login ?? "octo") };
@@ -207,7 +250,9 @@ async function step(page: PageAnswer): Promise<unknown> {
       leftBehind: status.leftBehind,
     };
   }
-  return status;
+  return status.status === "awaiting"
+    ? { status: "awaiting", request: forPage(status.request) }
+    : status;
 }
 
 function disturb(event: string): void {
@@ -240,6 +285,8 @@ const page = `<!doctype html>
       #stage { position: relative; width: 100%; background: #fff; --scale: 1; font-size: calc(16px * var(--scale)); line-height: 1.5; overflow: hidden; }
       #stage h1 { font-size: calc(20px * var(--scale)); line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
       #stage p { overflow-wrap: anywhere; }
+      /* A shown value fills each line, as the layout counts it. */
+      #stage [data-box^="shows:"] { line-break: anywhere; }
       #stage label { display: block; height: 100%; }
       #stage input { display: block; width: 100%; height: max(44px, calc(44px * var(--scale))); margin-top: 4px; font: inherit; padding: 0 12px; border: 1px solid #77756c; border-radius: 6px; }
       #stage button { width: 100%; height: 100%; font: inherit; line-height: 1.5; padding: 0 16px; border: 1px solid #1b1b18; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; cursor: pointer; }

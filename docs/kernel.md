@@ -203,8 +203,11 @@ What it found that stays a limit:
   "starts below" hold because the layout is built that way; the proof's real
   content is the breakpoint arithmetic. The rules are still worth proving: they
   are what a change to the layout would break.
-- **What an interface shows is not laid out.** `shows` values, the only content
-  whose length is not known in advance, are neither measured nor rendered yet.
+- **A shown value is measured in characters.** A fact an interface shows
+  declares `longest`, the most characters shown of it. The kernel does not
+  know which words a host draws for a value, so the host has to refuse one
+  longer than that, as the harness does. A character wider than the font's
+  fixed advance (CJK, emoji) takes more room than the layout counts.
 
 ## Lint rules
 
@@ -214,7 +217,9 @@ one it cannot), `discoverable-observable`, `goal-observable`,
 (a single-use fact is an input to exactly one step), `ambiguous-invalidation`,
 `invalidates-required`, `operator-success`, `interface-required`,
 `interface-outcome`, `secret-exposure`, `interface-shows`, `goal`, `bounds`,
-`value-unchecked` (a fact a person establishes declares a validator).
+`value-unchecked` (a fact a person establishes declares a validator),
+`shows-unbounded` (a fact an interface shows declares the longest value it can
+hold).
 Warning: `given-fact`.
 
 ## Interfaces: the calculus
@@ -248,6 +253,14 @@ to 2, for all 17 interfaces the flows derive, in under two seconds each.
 Without label wrapping the prover returns the phone and text size that cut a
 label off.
 
+A value an interface shows is the one content whose length is not known in
+advance. Its length is an input of the program, `length:<fact>`, and the rules
+are proved for every length from nothing to the `longest` its fact declares.
+The value has a box of its own below the body, breaks anywhere, and is given
+the lines it needs; without them the prover returns a length, a phone and a
+text size that cut it off. An interface that shows a fact with no declared
+bound is refused.
+
 Scope: the rules hold to within 1/64 px. Text is measured by a fixed character
 advance, which is the layout's one assumption about the font.
 
@@ -257,12 +270,15 @@ advance, which is the layout's one assumption about the font.
 (`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`). The primitive
 holds the behaviour of one step: it takes one answer and then its controls are
 off. The page places every box where the layout program puts it. The page
-holds no secret and names no value; it says which action was chosen.
+holds no secret and names no value; it says which action was chosen. For each
+fact an interface shows, the server sends the words to draw and their bound.
+An account name that does not fit its bound is asked for again, not cut short.
 
 `examples/kernel/properties.ts` is a Bombadil specification. Bombadil answers
 the interfaces, plays the environment, enlarges the text and resizes the
 window, and checks in every state that boxes are where the proved layout put
-them, text is never cut off, every target can be hit, nothing spills sideways,
+them, text is never cut off, every value an interface shows is there and
+whole, every target can be hit, nothing spills sideways,
 no secret reaches the page, only derived interfaces and declared endings
 appear, an answer is final, and work settles.
 
