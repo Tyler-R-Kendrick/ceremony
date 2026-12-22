@@ -2307,6 +2307,7 @@ export const mcpAuthorization = defineCeremony({
         readonly resource: string;
         readonly authorizationServer: string;
       }>(z.object({ resource: z.url(), authorizationServer: z.url() })),
+      access: "place",
     }),
     serverMetadata: fact({
       description:
@@ -2332,8 +2333,11 @@ export const mcpAuthorization = defineCeremony({
         }),
       ),
       requires: ["resourceMetadata"],
+      access: "place",
     }),
-    client: oauthFacts.client,
+    // A client belongs to one authorization server, and another MCP server may
+    // use another.
+    client: { ...oauthFacts.client, access: "place" },
     grant: fact({
       description:
         "The person approved the scopes this connection needs at this server.",
