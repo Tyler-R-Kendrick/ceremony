@@ -769,3 +769,199 @@ test("a value its validator refuses is refused for a run that asks for access to
   assert.equal(status.status, "failed");
   assert.ok(!puts.some((put) => put.includes(BAD)));
 });
+
+/** A token endpoint's answer that says nothing about scopes. */
+const unstated = (token: string) => ({ token, expiresAt: EXPIRES });
+
+/** The code flow asked to read and write, with `accessToken` as its probe. */
+async function probing(
+  vault: Vault,
+  accessToken: () => Promise<{ held: boolean; value?: unknown }>,
+) {
+  const more = asking(catalog.oauthAuthorizationCode, writes);
+  const status = await more.advance({
+    runId: "probing",
+    adapters: {
+      probes: {
+        client: async () => ({ held: true, value: { clientId: "client" } }),
+        accessToken,
+      },
+      operators: {},
+    } as never,
+    journal: memoryJournal(),
+    vault,
+  });
+  return { status, token: await more.view(vault).get("accessToken") };
+}
+
+test("a token only a probe knows of covers no scope unless it states one", async () => {
+  const elsewhere = unstated("elsewhere");
+  const silent = await probing(memoryVault(), async () => ({
+    held: true,
+    value: elsewhere,
+  }));
+  assert.ok(silent.status.status === "awaiting");
+  assert.equal(silent.status.request.operator, "authorize");
+  assert.equal(silent.token, undefined);
+
+  const stating = { ...elsewhere, scope: "write read" };
+  const told = await probing(memoryVault(), async () => ({
+    held: true,
+    value: stating,
+  }));
+  assert.equal(told.status.status, "success");
+  assert.deepEqual(told.token, stating);
+});
+
+test("a probe that finds another token does not give it the scopes of the one held", async () => {
+  const holding = async () => {
+    const vault = memoryVault();
+    await asking(catalog.oauthAuthorizationCode, writes)
+      .view(vault)
+      .put("accessToken", unstated("held"));
+    return vault;
+  };
+  const other = await probing(await holding(), async () => ({
+    held: true,
+    value: unstated("other"),
+  }));
+  assert.ok(other.status.status === "awaiting");
+  assert.equal(other.status.request.operator, "authorize");
+  assert.notDeepEqual(other.token, unstated("other"));
+
+  // The held token itself, read again: only its expiry differs.
+  const again = { token: "held", expiresAt: "2031-01-01T00:00:00Z" };
+  const same = await probing(await holding(), async () => ({
+    held: true,
+    value: again,
+  }));
+  assert.equal(same.status.status, "success");
+  assert.deepEqual(same.token, again);
+});
+
+/** An MCP server that takes any token, for a run asked to read and write. */
+const mcpAdapters = (
+  resourceAccess: (context: {
+    read(name: string): Promise<unknown>;
+  }) => Promise<unknown>,
+) =>
+  ({
+    probes: {
+      client: async () => ({ held: true, value: { clientId: "client" } }),
+      resourceAccess,
+    },
+    operators: {
+      discoverResource: async () => ({
+        outcome: "discovered",
+        values: {
+          resourceMetadata: {
+            resource: "https://mcp.example/",
+            authorizationServer: ISSUER,
+          },
+        },
+      }),
+      discoverServer: async () => ({
+        outcome: "discovered",
+        values: {
+          serverMetadata: {
+            issuer: ISSUER,
+            authorizationEndpoint: `${ISSUER}/authorize`,
+            tokenEndpoint: `${ISSUER}/token`,
+            clientIdMetadataDocumentSupported: true,
+            issuerInResponse: true,
+          },
+        },
+      }),
+      exchangeCode: async () => ({
+        outcome: "exchanged",
+        values: { accessToken: unstated("issued"), refreshToken: "refresh" },
+      }),
+      callServer: async () => ({
+        outcome: "answered",
+        values: { resourceAccess: true },
+      }),
+    },
+  }) as never;
+
+test("a call that works proves only the access of the token it was made with", async () => {
+  const more = asking(catalog.mcpAuthorization, writes);
+  const proved = async (reading: boolean) => {
+    const vault = memoryVault();
+    await more.view(vault).put("accessToken", unstated("held"));
+    return more.advance({
+      runId: "proof",
+      adapters: mcpAdapters(async ({ read }) => {
+        if (reading) await read("accessToken");
+        return { held: true, value: true };
+      }),
+      journal: memoryJournal(),
+      vault,
+    });
+  };
+  assert.equal((await proved(true)).status, "success");
+  // Made with a token the vault does not know, so with unknown scopes.
+  const unknown = await proved(false);
+  assert.ok(unknown.status === "awaiting");
+  assert.equal(unknown.request.operator, "authorize");
+});
+
+test("an approval of less than was asked is refused even when no token states its scopes", async () => {
+  const approved = async (scope: string) => {
+    const journal: JournalEntry[] = [];
+    const vault = memoryVault();
+    const more = asking(catalog.mcpAuthorization, writes);
+    const deps = {
+      runId: "approval",
+      adapters: mcpAdapters(async () => ({ held: false })),
+      journal: memoryJournal(journal),
+      vault,
+    };
+    const open = await more.advance(deps);
+    assert.ok(open.status === "awaiting");
+    const { status } = await more.advance(deps, {
+      requestId: open.request.requestId,
+      outcome: "approved",
+      values: {
+        grant: { resource: "https://mcp.example/", scope },
+        authorizationCode: { code: "code", verifier: "verifier" },
+      },
+    });
+    return {
+      status,
+      last: actOutcomes(journal).at(-1),
+      token: await more.view(vault).get("accessToken"),
+    };
+  };
+  assert.deepEqual(await approved("read"), {
+    status: "failed",
+    last: "requestRejected",
+    token: undefined,
+  });
+  assert.deepEqual(await approved("read write"), {
+    status: "success",
+    last: "answered",
+    token: unstated("issued"),
+  });
+});
+
+test("a code spent on a request for less still gives all that was approved", async () => {
+  const vault = memoryVault();
+  await asking(catalog.oauthAuthorizationCode, writes)
+    .view(vault)
+    .put("authorizationCode", { code: "code", verifier: "verifier" });
+  const run = (access: { scopes: string[] }, operators = {}) =>
+    asking(catalog.oauthAuthorizationCode, access).advance({
+      runId: access.scopes.join(),
+      adapters: codeAdapters(operators),
+      journal: memoryJournal(),
+      vault,
+    });
+  const less = await run(reads, {
+    exchangeCode: async () => ({
+      outcome: "exchanged",
+      values: { accessToken: unstated("issued"), refreshToken: "refresh" },
+    }),
+  });
+  assert.equal(less.status, "success");
+  assert.equal((await run(writes)).status, "success");
+});
