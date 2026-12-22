@@ -11,10 +11,9 @@ import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
 import { FONT_STACKS, type FontStack } from "../../examples/kernel/fonts.js";
 import { SHEET_DOMAIN } from "../../src/kernel/interface/sheet.js";
-import { test as base, expect } from "../fixtures/browser-test.js";
+import { test as base, expect, type Page } from "../fixtures/browser-test.js";
 
 /** Each test has a harness of its own: runs and values live in its process. */
 const test = base.extend<{ harness: string }>({
@@ -80,19 +79,30 @@ for (const [font, account] of FONTS.flatMap((font) =>
     await page.goto(inFont(harness, font));
     await page.getByRole("textbox").fill(account);
     await page.locator('[data-box="action:continue"] button').click();
-    const shown = page.locator('[data-box="shows:target"]');
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-operator",
+      "registerApp",
+    );
     for (const scale of ["1", "1.5", "2"]) {
       await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-      await expect(shown).toHaveText(account);
       await settled(page);
-      const box = await shown.evaluate((el) => ({
-        spills:
-          el.scrollHeight > el.clientHeight + 1 ||
-          el.scrollWidth > el.clientWidth + 1,
-        lines: Math.round(
-          el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
-        ),
-      }));
+      // Found and measured in one go: a redraw replaces the box, and one that
+      // is off the page measures nothing.
+      const box = await page.evaluate(() => {
+        const el = document.querySelector('[data-box="shows:target"]');
+        if (el === null) throw new Error("the name is not on the page");
+        return {
+          text: el.textContent,
+          spills:
+            el.scrollHeight > el.clientHeight + 1 ||
+            el.scrollWidth > el.clientWidth + 1,
+          lines: Math.round(
+            el.clientHeight /
+              Number.parseFloat(getComputedStyle(el).lineHeight),
+          ),
+        };
+      });
+      expect(box.text).toBe(account);
       expect(box.spills, `at ${scale} the name spills from its box`).toBe(
         false,
       );
@@ -295,19 +305,25 @@ test("a page does not repeat an event in the world while the run is busy", async
   await expect(page.locator("body")).toHaveAttribute("data-phase", "awaiting");
 });
 
-/** Resize the page and wait until its boxes are drawn for the new width. */
+/**
+ * Resize the page and wait until its boxes are drawn for the new width. The
+ * title is found and read in one go: a redraw replaces it, and a poll does not
+ * try again after an element is lost between the two.
+ */
 async function resize(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });
   await expect
     .poll(() =>
-      page.locator('[data-box="title"]').evaluate((el) => {
-        const [x = 0, , drawn = 0] = (el.dataset.model ?? "")
+      page.evaluate(() => {
+        const title = document.querySelector<HTMLElement>('[data-box="title"]');
+        const [x = 0, , drawn = 0] = (title?.dataset.model ?? "")
           .split(",")
           .map(Number);
         return 2 * x + drawn;
       }),
     )
     .toBe(width);
+  await settled(page);
 }
 
 /** Make every interface the page is sent declare its primary action last. */
@@ -322,8 +338,9 @@ async function declarePrimaryLast(page: Page): Promise<void> {
 
 /** The lines the browser drew the text of `selector` in, top to bottom. */
 const linesOf = (page: Page, selector: string): Promise<string[]> =>
-  page.locator(selector).evaluate((el) => {
-    const text = el.firstChild as Text;
+  page.evaluate((selector) => {
+    const text = document.querySelector(selector)?.firstChild;
+    if (!(text instanceof Text)) throw new Error(`no text in ${selector}`);
     const lines: { top: number; words: string }[] = [];
     for (let index = 0; index < text.data.length; index += 1) {
       const range = document.createRange();
@@ -338,7 +355,7 @@ const linesOf = (page: Page, selector: string): Promise<string[]> =>
       if (line) line.words += text.data[index];
     }
     return lines.map(({ words }) => words.trimEnd());
-  });
+  }, selector);
 
 async function registerApp(
   page: Page,
