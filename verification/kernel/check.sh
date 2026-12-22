@@ -4,7 +4,10 @@
 #   verification/kernel/check.sh
 # It runs every config in this folder with the pinned TLC (../tlc.sh), JOBS at
 # a time (default 3), and compares each result with the expected one below.
-# Exit 0: every config did what is recorded.  Exit 1: something changed.
+# Then second-checker.ts asks TLC about every flow in src/kernel/flows, through
+# the module toTla makes of it, and compares the answer with check's.
+# Exit 0: every config did what is recorded and the two checkers agree.
+# Exit 1: something changed, or one of the two checkers is wrong.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
@@ -89,4 +92,9 @@ if [ "$status" -eq 0 ]; then
 else
   echo 'Something changed. Read verification/kernel/README.md before you go on.'
 fi
+
+cd "$here/../.."
+node="node --no-experimental-webstorage --import tsx"
+$node --test verification/kernel/tlc.test.ts || status=1
+$node verification/kernel/second-checker.ts || status=1
 exit "$status"
