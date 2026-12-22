@@ -69,7 +69,9 @@ the moment its lease runs out, one minute after it began. Until then the step
 is another caller's work, not a crash: a second `advance` returns
 `{ status: "busy", until }` and changes nothing. From `until` on the step is
 taken for a crash and the run goes on. A reply that comes in after that is
-refused with `JournalConflict`, and nothing of it reaches the vault. What a
+refused with `JournalConflict`, and nothing of it reaches the vault. A caller
+makes its call only while its own lease runs: one whose begin entry took longer
+than that to write makes none, and the attempt counts as a lost reply. What a
 result changes in the vault is leased the same way, from its journal entry until
 the last change is made. A caller that finishes those changes for one that is
 gone journals a claim first, so of several that resume at once only one touches
@@ -127,6 +129,7 @@ from every starting world, and checks on every state:
 | `precondition`        | An operator runs only when everything it requires is held                      |
 | `success-sound`       | Success is declared only with every goal fact held                             |
 | `no-duplicate-effect` | A non-idempotent effect never lands on top of itself                           |
+| `one-owner`           | No call of a machine step starts while it is out under another caller's lease  |
 | `residue-accounted`   | Anything a lost reply may have left behind is reported by the run              |
 | `recoverable`         | While probes alone could still find a way, a cooperating world reaches success |
 
@@ -142,6 +145,12 @@ Scope, stated plainly:
   any later step. It no longer lands once something it required is gone, a probe
   has found its fact absent, or an attempt under the same idempotency key has
   taken effect.
+- **Two callers.** With `controllers: 2` the checker also plays a second caller
+  on the same journal. Time passes between a machine step's begin entry, its
+  call and its reply, and the second caller may take the step over at any moment
+  the lease allows. `one-owner` can fail only there; the default is one caller.
+  The leases of probes and of vault changes are left to
+  `verification/kernel/Leases.tla`.
 - **Missing values.** Before a step, a page or success reads values, the vault
   may turn out to have dropped one. The checker then plays what the interpreter
   does: a probe that finds the fact, finds it gone or fails, a value dropped
