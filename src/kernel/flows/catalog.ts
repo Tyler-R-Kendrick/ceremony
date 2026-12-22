@@ -287,6 +287,9 @@ export const oauthDevice = defineCeremony({
       }>(z.object({ userCode: text, verificationUri: z.url() })),
       requires: ["client"],
       volatile: true,
+      // Shown as the address and the code. RFC 8628 asks for both to be short
+      // enough to type; it sets no limit, so a host refuses a longer pair.
+      longest: 160,
     }),
   },
   operators: {
@@ -583,6 +586,8 @@ export const magicLink = defineCeremony({
     address: fact({
       description: "The person said where to send the link.",
       value: of<string>(text),
+      // The longest address SMTP can deliver to (RFC 5321).
+      longest: 254,
     }),
     linkToken: fact({
       description: "The person opened the link and its one-time token arrived.",

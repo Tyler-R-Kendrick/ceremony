@@ -93,8 +93,17 @@ export interface FactDecl<V = unknown, Observable extends boolean = boolean> {
   readonly secret: boolean;
   /** Supplied by the host (configuration); no operator is expected to make it. */
   readonly given: boolean;
+  /**
+   * The most characters an interface shows of the value. An interface that
+   * shows the fact is laid out for every length up to it.
+   */
+  readonly longest?: number;
   readonly value: ValueType<V>;
 }
+
+/** Whether `longest` says how long a shown value can be: a positive whole number. */
+export const isBound = (longest: unknown): longest is number =>
+  Number.isSafeInteger(longest) && (longest as number) >= 1;
 
 export function fact<V = true, const Observable extends boolean = false>(spec: {
   readonly description: string;
@@ -105,6 +114,7 @@ export function fact<V = true, const Observable extends boolean = false>(spec: {
   readonly discoverable?: boolean;
   readonly secret?: boolean;
   readonly given?: boolean;
+  readonly longest?: number;
 }): FactDecl<V, Observable> {
   return {
     description: spec.description,
@@ -114,6 +124,7 @@ export function fact<V = true, const Observable extends boolean = false>(spec: {
     discoverable: spec.discoverable ?? false,
     secret: spec.secret ?? false,
     given: spec.given ?? false,
+    ...(spec.longest === undefined ? {} : { longest: spec.longest }),
     value: spec.value ?? {},
   };
 }
@@ -205,7 +216,7 @@ export interface InterfaceAction<Outcome extends string = string> {
 export interface InterfaceSpec<Outcome extends string = string> {
   readonly title: string;
   readonly body: string;
-  /** Facts whose values the interface displays. Never secret ones. */
+  /** Facts whose values the interface displays. Never secret ones; each declares `longest`. */
   readonly shows?: readonly string[];
   readonly fields?: readonly InterfaceField[];
   readonly actions: readonly InterfaceAction<Outcome>[];
@@ -809,6 +820,18 @@ export function validate(decl: CeremonyDecl): {
               `shows "${shown}", which is not guaranteed to hold when the step runs`,
             );
           }
+          if (
+            f !== undefined &&
+            (compiled.secret & (1 << f)) === 0 &&
+            !isBound((decl.facts[shown] as FactDecl).longest)
+          ) {
+            push(
+              "error",
+              "shows-unbounded",
+              subject,
+              `shows "${shown}", which declares no longest value (longest: a positive whole number), so no layout can be proved to hold it`,
+            );
+          }
         }
       }
     } else if (declared.interface !== undefined) {
@@ -975,6 +998,7 @@ export function compose<
       other.discoverable === declared.discoverable &&
       other.given === declared.given &&
       other.secret === declared.secret &&
+      other.longest === declared.longest &&
       other.requires.length === declared.requires.length &&
       other.requires.every((item) => declared.requires.includes(item));
     if (!same) {
