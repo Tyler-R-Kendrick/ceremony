@@ -22,6 +22,7 @@ import {
   type Ceremony,
   type CeremonyDecl,
   type FactDecl,
+  type HumanAnswer,
   type JournalEntry,
   type ValueType,
   type Vault,
@@ -1060,4 +1061,46 @@ test("what is learned about one MCP server is not used for another", async () =>
   // It has no scopes, so asking for more of them asks the server nothing.
   assert.deepEqual(await connect(one, ["read", "write"]), of(one, []));
   assert.deepEqual(await connect(two, []), of(two, []));
+});
+
+test("what was learned on a request for less takes nothing from an approval of more", async () => {
+  const vault = memoryVault();
+  const adapters = mcpAdapters(async ({ read }) => {
+    // The probe needs the server's address as well as the token.
+    const server = await read("resourceMetadata");
+    const token = await read("accessToken");
+    return server === undefined || token === undefined
+      ? { held: false }
+      : { held: true, value: true };
+  });
+  const run = (
+    access: { scopes: string[] },
+    runId: string,
+    entries: JournalEntry[] = [],
+  ) => {
+    const journal = memoryJournal(entries);
+    return (answer?: HumanAnswer) =>
+      asking(catalog.mcpAuthorization, access).advance(
+        { runId, adapters, journal, vault },
+        answer,
+      );
+  };
+  assert.equal((await run(reads, "less")()).status, "awaiting");
+
+  const more = run(writes, "more");
+  const open = await more();
+  assert.ok(open.status === "awaiting");
+  const done = await more({
+    requestId: open.request.requestId,
+    outcome: "approved",
+    values: {
+      grant: { resource: "https://mcp.example/" },
+      authorizationCode: { code: "code", verifier: "verifier" },
+    },
+  });
+  assert.equal(done.status, "success");
+  // The probe is enough to know that the connection still works.
+  const again: JournalEntry[] = [];
+  assert.equal((await run(writes, "again", again)()).status, "success");
+  assert.deepEqual(actOutcomes(again), []);
 });
