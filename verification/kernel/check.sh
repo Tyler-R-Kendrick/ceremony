@@ -13,16 +13,18 @@ trap 'rm -rf "$out"' EXIT
 # spec | config | expected | what it is
 #   expected is "holds", or the name of the rule that must break
 table='
-Leases|Leases|holds|the three rules, three callers
-Leases|LeasesLong|holds|the three rules, two callers on longer runs
+Leases|Leases|holds|the four rules, three callers
+Leases|LeasesLong|holds|the four rules, two callers on longer runs
 Leases|LimitLateVaultWrite|VaultFollowsJournal|stated limit: a vault change that lands after its lease
 Leases|BrokenNoLeaseCheck|OneStepOut|broken variant: a step that is out is taken for a crash
+Leases|BrokenNoStartCheck|OneOwner|broken variant: a caller makes its call after its lease ended
 Leases|BrokenNoClaim|VaultFollowsJournal|broken variant: vault changes are finished without a claim
 Leases|BrokenNoClaimTwoHands|OneHandInVault|the same, at the first moment two callers change the vault
 Leases|BrokenNoLookAgain|VaultFollowsJournal|broken variant: a claimer applies what it read before its claim
 Leases|BrokenRefusedDropsStage|VaultFollowsJournal|broken variant: a refused caller drops a stage the journal names
 Leases|ReachLeaseTakenOver|NeverTakenOver|reached: a dead caller is taken over from
 Leases|ReachLeaseReleased|NeverReleased|reached: a lease given up is taken over early
+Leases|ReachLeaseCalledLate|NeverCalledLate|reached: a begin entry is confirmed after its lease ended
 Leases|ReachLeaseAdopted|NeverAdopted|reached: a dead caller'"'"'s stage is journaled by the next
 Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after its caller was given up on
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
@@ -63,7 +65,8 @@ while IFS='|' read -r spec config expected what; do
     # Ends is the only temporal rule here.
     got=Ends
   else
-    got=$(sed -n 's/^Error: Invariant \(.*\) is violated\.$/\1/p' "$log" | head -n 1)
+    got=$(sed -n -e 's/^Error: Action property \(.*\) is violated\.$/\1/p' \
+      -e 's/^Error: Invariant \(.*\) is violated\.$/\1/p' "$log" | head -n 1)
     [ -n "$got" ] || got=error
   fi
   if [ "$got" = "$expected" ]; then
