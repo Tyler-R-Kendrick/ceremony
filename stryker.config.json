@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
-  "testRunner": "tap",
+  "plugins": ["@stryker-mutator/*", "./scripts/stryker-fast-first.mjs"],
+  "testRunner": "tap-fast-first",
   "tap": {
     "testFiles": [
       "tests/authoring-termination.test.ts",
@@ -48,7 +49,7 @@
   ],
   "concurrency": 1,
   "timeoutMS": 10000,
-  "dryRunTimeoutMinutes": 25,
+  "dryRunTimeoutMinutes": 12,
   "reporters": ["clear-text", "progress-append-only", "json", "html"],
   "jsonReporter": { "fileName": "artifacts/mutation/mutation.json" },
   "htmlReporter": { "fileName": "artifacts/mutation/index.html" },
