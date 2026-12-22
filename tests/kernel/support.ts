@@ -372,3 +372,203 @@ export function knowable(
   for (const name of world) visit(name);
   return [...out];
 }
+
+/** These facts and everything they cannot hold without. */
+export function supports(
+  facts: Readonly<Record<string, FactDecl>>,
+  seed: readonly string[],
+): Set<string> {
+  const out = new Set<string>();
+  const visit = (name: string): void => {
+    if (out.has(name)) return;
+    out.add(name);
+    for (const dep of (facts[name] as FactDecl).requires) visit(dep);
+  };
+  for (const name of seed) visit(name);
+  return out;
+}
+
+/** The names of an operator's declared facts, each one replaced. */
+function renameOperator(
+  op: OperatorDecl,
+  fact: (name: string) => string,
+  prefix: string,
+): OperatorDecl {
+  const outcomes: Record<string, OutcomeDecl> = {};
+  for (const [tag, outcome] of Object.entries(op.outcomes)) {
+    const { effect } = outcome;
+    if (effect.kind === "invalidates") {
+      outcomes[tag] = {
+        ...outcome,
+        effect: { kind: "invalidates", facts: effect.facts.map(fact) },
+      };
+    } else if (effect.kind === "terminal") {
+      outcomes[tag] = {
+        ...outcome,
+        effect: { kind: "terminal", reason: `${prefix}${effect.reason}` },
+      };
+    } else {
+      outcomes[tag] = outcome;
+    }
+  }
+  return {
+    ...op,
+    establishes: op.establishes.map(fact),
+    requires: op.requires.map(fact),
+    consumes: op.consumes.map(fact),
+    outcomes,
+  };
+}
+
+function renameDecl(
+  decl: CeremonyDecl,
+  prefix: string,
+  seam: Readonly<Record<string, string>> = {},
+): CeremonyDecl {
+  const fact = (name: string): string => seam[name] ?? `${prefix}${name}`;
+  return {
+    id: prefix,
+    title: prefix,
+    goal: decl.goal.map(fact),
+    facts: Object.fromEntries(
+      Object.entries(decl.facts).map(([name, declared]) => [
+        fact(name),
+        { ...declared, requires: declared.requires.map(fact) },
+      ]),
+    ),
+    operators: Object.fromEntries(
+      Object.entries(decl.operators).map(([id, op]) => [
+        `${prefix}${id}`,
+        renameOperator(op, fact, prefix),
+      ]),
+    ),
+  };
+}
+
+/**
+ * Two parts of one ceremony. The rest reads one fact the part establishes, its
+ * goal, and nothing inside the part. Operators of the part are named `a-`,
+ * those of the rest `b-`.
+ */
+export interface Pair {
+  /** A ceremony of its own, whose goal is the seam. */
+  readonly part: CeremonyDecl;
+  /** Everything else, with the seam and its supports among its facts. */
+  readonly rest: CeremonyDecl;
+  readonly seam: string;
+}
+
+/** The two parts as one ceremony. */
+export function wholeOf({ part, rest }: Pair): CeremonyDecl {
+  return {
+    id: "whole",
+    title: "whole",
+    facts: { ...part.facts, ...rest.facts },
+    operators: { ...part.operators, ...rest.operators },
+    goal: rest.goal,
+  };
+}
+
+/** The same ceremony with one operator, `part`, in place of the part. */
+export function wholeWith({ rest }: Pair, summary: OperatorDecl): CeremonyDecl {
+  return {
+    id: "whole",
+    title: "whole",
+    facts: rest.facts,
+    operators: { part: summary, ...rest.operators },
+    goal: rest.goal,
+  };
+}
+
+function join(
+  first: CeremonyDecl,
+  second: CeremonyDecl,
+  other: boolean,
+  dear: boolean,
+): Pair {
+  const renamed = renameDecl(first, "a-");
+  const seam = renamed.goal[0] as string;
+  const part: CeremonyDecl = {
+    ...renamed,
+    goal: [seam],
+    operators: Object.fromEntries(
+      Object.entries(renamed.operators).map(([id, op]) => [
+        id,
+        { ...op, cost: dear ? op.cost * 1024 : op.cost / 1024 },
+      ]),
+    ),
+  };
+  const above = renameDecl(second, "b-", { f0: seam });
+  const under = supports(part.facts, [seam]);
+  const facts: Record<string, FactDecl> = { ...above.facts };
+  for (const name of under) facts[name] = part.facts[name] as FactDecl;
+
+  const operators: Record<string, OperatorDecl> = {};
+  for (const [id, op] of Object.entries(above.operators)) {
+    let establishes = op.establishes;
+    if (establishes.includes(seam)) {
+      // Another way to the seam makes all of it, so the rest never builds on
+      // something the part had only half done.
+      if (!other || id !== "b-op0") continue;
+      establishes = [...new Set([...establishes, ...under])];
+    }
+    // The seam may be volatile where the fact it stands for was not.
+    const needed = new Set([
+      ...supports(facts, op.requires),
+      ...[...supports(facts, establishes)].filter(
+        (name) => !establishes.includes(name),
+      ),
+    ]);
+    const outcomes: Record<string, OutcomeDecl> = { ...op.outcomes };
+    for (const name of needed) {
+      if (under.has(name) && name !== seam) continue;
+      const lossy = [...supports(facts, [name])].some(
+        (support) => (facts[support] as FactDecl).volatile,
+      );
+      if (lossy) {
+        outcomes[`lost-${name}`] = {
+          effect: { kind: "invalidates", facts: [name] },
+          description: "stale",
+        };
+      }
+    }
+    operators[id] = { ...op, establishes, outcomes };
+  }
+  return {
+    part,
+    rest: { id: "rest", title: "rest", facts, operators, goal: above.goal },
+    seam,
+  };
+}
+
+const accepted = (decl: CeremonyDecl): boolean =>
+  !validate(decl).issues.some((issue) => issue.severity === "error");
+
+const smallDecl = wellFormedDecl.filter(
+  (decl) =>
+    Object.keys(decl.facts).length <= 3 &&
+    Object.keys(decl.operators).length <= 4,
+);
+
+/**
+ * Random pairs whose whole passes every lint rule and whose rest uses the
+ * seam, and whose part can make the seam from nothing. In half of them the
+ * rest may have another way to the seam. The part
+ * costs far less or far more than the rest, so no way through the rest is
+ * cheaper than one way through the part and dearer than another: the run would
+ * leave the part half way for it and come back, and a summary is one step.
+ */
+export const wellFormedPair: fc.Arbitrary<Pair> = fc
+  .tuple(smallDecl, smallDecl, fc.boolean(), fc.boolean())
+  .map(([first, second, other, dear]) => join(first, second, other, dear))
+  .filter(
+    (pair) =>
+      accepted(pair.part) &&
+      Number.isFinite(cheapestCost(pair.part, [])) &&
+      accepted(wholeOf(pair)) &&
+      Object.values(pair.rest.operators).some((op) =>
+        supports(pair.rest.facts, [...op.requires, ...op.establishes]).has(
+          pair.seam,
+        ),
+      ),
+  );
