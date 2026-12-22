@@ -238,13 +238,13 @@ function probed(
 /**
  * The attempt took effect while an earlier one may still land. Under the same
  * key the provider treats both as one write; under a new key they are two.
- * A person's step is given no key by the interpreter. Read as one write here,
- * a second effect of such a step is only what `residue-accounted` covers.
+ * A person's step is given no key by the interpreter, so each attempt is a new
+ * write.
  */
 function overtake(config: Config, op: CompiledOperator): Config {
   const bit = 1 << op.index;
   if ((config.late & bit) === 0) return config;
-  return (config.mind.unsettled & bit) !== 0
+  return !op.human && (config.mind.unsettled & bit) !== 0
     ? withoutLate(config, bit)
     : { ...config, overtaken: config.overtaken | bit };
 }
