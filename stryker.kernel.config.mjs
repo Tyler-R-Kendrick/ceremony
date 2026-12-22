@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 
 const base = JSON.parse(
   readFileSync(new URL("./stryker.config.json", import.meta.url), "utf8"),
@@ -22,9 +24,86 @@ const base = JSON.parse(
  *
  * The kernel tests are pure: no database, network, browser or shared files.
  * That is why this run uses more than one worker where the base runs one.
+ *
+ * A mutant's test files run one after another until one fails. The files that
+ * take a second or two go first, so that most mutants never wait for a long
+ * property test. Every file still runs for a mutant none of these kill.
+ * `plan-ends` is the very first: it gives a mutant that loops for ever ten
+ * seconds, where any other file would hold its worker until Stryker's timeout.
+ * `plan-cache` asks the planner about 16,384 sets of facts six times over and
+ * is the very last.
  */
+const quickFirst = [
+  "plan-ends",
+  "plan-again",
+  "policy",
+  "prove",
+  "run",
+  "review",
+  "interpreter",
+  "model-readers",
+  "model-custody",
+  "model-late-writes",
+  "values",
+  "validators",
+];
+
+/*
+ * One job has twenty minutes, and the whole profile needs more than an hour, so
+ * KERNEL_MUTANTS names a part of the mutants of a file: those made by the
+ * mutators below, or "rest" for all others. Stryker reports the mutants of
+ * the other parts as ignored and leaves them out of the score, so each part
+ * has to reach the threshold by itself.
+ *
+ * The parts are kinds of mutants and not ranges of lines because `advance` in
+ * run.ts and `prove` in prove.ts are each most of their file. Stryker says
+ * nothing of a mutant that crosses the edge of a range, and drops it.
+ */
+const parts = {
+  conditions: ["ConditionalExpression"],
+  blocks: ["BlockStatement", "EqualityOperator", "LogicalOperator"],
+};
+const named = Object.values(parts).flat();
+/** Every other mutator of Stryker's. One missing here runs in every part. */
+const others = [
+  "ArithmeticOperator",
+  "ArrayDeclaration",
+  "ArrowFunction",
+  "AssignmentOperator",
+  "BooleanLiteral",
+  "CallExpression",
+  "MethodExpression",
+  "ObjectLiteral",
+  "OptionalChaining",
+  "Regex",
+  "StringLiteral",
+  "UnaryOperator",
+  "UpdateOperator",
+];
+
+const part = process.env.KERNEL_MUTANTS;
+if (part !== undefined) {
+  // A part CI does not run is a part nobody runs.
+  const { jobs } = parse(
+    readFileSync(
+      new URL("./.github/workflows/verify.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const names = [...Object.keys(parts), "rest"];
+  assert.deepEqual(jobs["kernel-mutation"].strategy.matrix.part, names);
+  assert.ok(names.includes(part), `KERNEL_MUTANTS is one of ${names}`);
+}
+const excludedMutations =
+  part === undefined
+    ? []
+    : part === "rest"
+      ? named
+      : [...named, ...others].filter((name) => !parts[part].includes(name));
+
 export default {
   ...base,
+  mutator: { ...base.mutator, excludedMutations },
   concurrency: 4,
   mutate: [
     "src/kernel/policy.ts",
@@ -35,8 +114,18 @@ export default {
   ],
   tap: {
     ...base.tap,
-    testFiles: ["tests/kernel/*.test.ts"],
-    nodeArgs: ["--no-experimental-webstorage", ...base.tap.nodeArgs],
+    testFiles: [
+      ...quickFirst.map((name) => `tests/kernel/${name}.test.ts`),
+      "tests/kernel/!(plan-cache).test.ts",
+      "tests/kernel/*.test.ts",
+    ],
+    // Forced to exit, Node sometimes drops the end of what the tests said, and
+    // Stryker takes a file that passed for one that failed. Nothing here holds
+    // a process open.
+    nodeArgs: [
+      "--no-experimental-webstorage",
+      ...base.tap.nodeArgs.filter((arg) => arg !== "--test-force-exit"),
+    ],
   },
   thresholds: { high: 90, low: 80, break: 80 },
   jsonReporter: { fileName: "artifacts/kernel-mutation/mutation.json" },
