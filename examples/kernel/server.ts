@@ -4,11 +4,16 @@
  * and the vault are in memory. The page can also play the environment: expire
  * the token, remove the installation, delete the app, or start a new run on
  * what is left or on nothing.
+ *
+ * A step that sends the person to GitHub closes after a while. The kernel holds
+ * no timer, so this host wakes the run at that moment, whether or not a page is
+ * open.
  */
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import {
   advance,
+  compose,
   memoryJournal,
   memoryVault,
   type Adapters,
@@ -20,11 +25,47 @@ import {
   type RunStatus,
 } from "../../src/kernel/index.js";
 import {
+  githubApp,
   githubAppAccess,
+  githubInstallation,
   type GitHubAppCredentials,
   type GitHubTarget,
 } from "../../src/kernel/flows/github-app.js";
+import { SHEET_STYLE } from "../../src/kernel/interface/sheet.js";
 import { FONT_STACKS, isFontStack, type FontStack } from "./fonts.js";
+import { wakeAt } from "./wake.js";
+
+/**
+ * How long a person has for each step that sends them to GitHub: ten minutes,
+ * or `HAND_OFF_MS` milliseconds.
+ */
+const expires = {
+  after: Number(process.env.HAND_OFF_MS ?? 600_000),
+  outcome: "abandoned",
+} as const;
+
+/** GitHub App access with a deadline on both steps the person does at GitHub. */
+const ceremony = compose(
+  {
+    id: githubAppAccess.id,
+    title: githubAppAccess.title,
+    goal: githubAppAccess.goal,
+  },
+  {
+    ...githubApp,
+    operators: {
+      ...githubApp.operators,
+      registerApp: { ...githubApp.operators.registerApp, expires },
+    },
+  },
+  {
+    ...githubInstallation,
+    operators: {
+      ...githubInstallation.operators,
+      installApp: { ...githubInstallation.operators.installApp, expires },
+    },
+  },
+);
 
 /** Markers a secret would carry if one ever reached the page. */
 export const SECRET_MARKERS = ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"];
@@ -54,10 +95,7 @@ class GitHubDouble {
   }
 }
 
-type Flow = Adapters<
-  typeof githubAppAccess.facts,
-  typeof githubAppAccess.operators
->;
+type Flow = Adapters<typeof ceremony.facts, typeof ceremony.operators>;
 
 function adapters(github: GitHubDouble): Flow {
   const valid = (credentials: GitHubAppCredentials | undefined): boolean =>
@@ -138,6 +176,8 @@ const github = new GitHubDouble();
 const vaultValues = new Map<string, unknown>();
 let entries: JournalEntry[] = [];
 let run = 1;
+/** Wakes the run when its open request closes. */
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** What the page draws for one shown fact: its words, and their bound. */
 export interface ShownValue {
@@ -162,8 +202,7 @@ const words: Readonly<Record<string, (value: unknown) => string>> = {
 function forPage({ shows, ...request }: InterfaceRequest): PageRequest {
   const shown = Object.entries(shows).map(([name, value]) => {
     const text = words[name]?.(value);
-    const longest = (githubAppAccess.facts as Record<string, FactDecl>)[name]
-      ?.longest;
+    const longest = (ceremony.facts as Record<string, FactDecl>)[name]?.longest;
     if (text === undefined || longest === undefined || text.length > longest) {
       throw new Error(`"${name}" has no words that fit its bound`);
     }
@@ -206,9 +245,8 @@ function answerFor(
 ): HumanAnswer | undefined {
   if (page.requestId === undefined || page.action === undefined)
     return undefined;
-  const spec = (githubAppAccess.operators as Record<string, OperatorDecl>)[
-    operator
-  ]?.interface;
+  const spec = (ceremony.operators as Record<string, OperatorDecl>)[operator]
+    ?.interface;
   const action = spec?.actions.find(
     (candidate) => candidate.id === page.action,
   );
@@ -247,13 +285,21 @@ async function step(page: PageAnswer): Promise<unknown> {
     journal: memoryJournal(entries),
     vault: memoryVault(vaultValues),
   };
-  const open = await advance(githubAppAccess, deps);
+  const open = await advance(ceremony, deps);
   const answer =
     open.status === "awaiting"
       ? answerFor(open.request.operator, page)
       : undefined;
   const status: RunStatus =
-    answer === undefined ? open : await advance(githubAppAccess, deps, answer);
+    answer === undefined ? open : await advance(ceremony, deps, answer);
+  const next =
+    status.status === "awaiting"
+      ? status.wakeAt
+      : status.status === "busy"
+        ? status.until
+        : undefined;
+  clearTimeout(timer);
+  timer = next === undefined ? undefined : wakeAt(next, wake);
   if (status.status === "failed") {
     const failure = status.failure;
     return {
@@ -268,8 +314,26 @@ async function step(page: PageAnswer): Promise<unknown> {
     };
   }
   return status.status === "awaiting"
-    ? { status: "awaiting", request: forPage(status.request) }
+    ? { ...status, request: forPage(status.request) }
     : status;
+}
+
+let last: Promise<unknown> = Promise.resolve();
+/**
+ * Do `work` once everything asked for before it is done. Pages and the timer
+ * share one run, and two calls that go on with it at once race for its journal.
+ */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const done = last.then(work);
+  last = done.catch(() => undefined);
+  return done;
+}
+
+/** Go on with the run with nobody asking. This also sets the next timer. */
+function wake(): void {
+  inTurn(() => step({})).catch((error: unknown) => {
+    console.error("the run could not be woken:", error);
+  });
 }
 
 function disturb(event: string): void {
@@ -296,6 +360,12 @@ function disturb(event: string): void {
   }
 }
 
+/** A size in the step's text, which grows with the text scale. */
+const scaled = (pixels: number): string => `calc(${pixels}px * var(--scale))`;
+
+// The sizes the layout is proved for are written from its own numbers.
+const { titleFont, bodyFont, line, button, control } = SHEET_STYLE;
+
 const page = (font: FontStack): string => `<!doctype html>
 <html lang="en">
   <head>
@@ -305,14 +375,14 @@ const page = (font: FontStack): string => `<!doctype html>
     <style>
       * { box-sizing: border-box; margin: 0; }
       body { font-family: ${FONT_STACKS[font]}; background: #f6f5f1; color: #1b1b18; }
-      #stage { position: relative; width: 100%; background: #fff; --scale: 1; font-size: calc(16px * var(--scale)); line-height: 1.5; overflow: hidden; }
-      #stage h1 { font-size: calc(20px * var(--scale)); line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+      #stage { position: relative; width: 100%; background: #fff; --scale: 1; font-size: ${scaled(bodyFont)}; line-height: ${line}; overflow: hidden; }
+      #stage h1 { font-size: ${scaled(titleFont)}; line-height: ${line}; font-weight: 600; overflow-wrap: anywhere; }
       #stage p { overflow-wrap: anywhere; }
       /* A shown value fills each line, as the layout counts it. */
       #stage [data-box^="shows:"] { line-break: anywhere; }
       #stage label { display: block; height: 100%; }
-      #stage input { display: block; width: 100%; height: max(44px, calc(44px * var(--scale))); margin-top: 4px; font: inherit; padding: 0 12px; border: 1px solid #77756c; border-radius: 6px; }
-      #stage button { width: 100%; height: 100%; font: inherit; line-height: 1.5; padding: 0 16px; border: 1px solid #1b1b18; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; cursor: pointer; }
+      #stage input { display: block; width: 100%; height: max(${control.height}px, ${scaled(control.height)}); margin-top: ${control.gap}px; font: inherit; padding: 0 12px; border: 1px solid #77756c; border-radius: 6px; }
+      #stage button { width: 100%; height: 100%; font: inherit; line-height: ${line}; padding: ${button.paddingBlock}px ${button.paddingInline}px; border: ${button.border}px solid #1b1b18; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; cursor: pointer; }
       #stage button[data-emphasis="primary"] { background: #1b1b18; color: #fff; }
       #stage button:disabled { opacity: 0.55; cursor: default; }
       #stage button:focus-visible, #stage input:focus-visible, #world button:focus-visible { outline: 3px solid #2f6fed; outline-offset: 2px; }
@@ -378,17 +448,15 @@ export async function start(port: number): Promise<{ close(): void }> {
           const body = JSON.parse(raw === "" ? "{}" : raw) as PageAnswer & {
             event?: string;
           };
-          if (request.url === "/api/world") disturb(body.event ?? "");
-          else if (request.url !== "/api/advance") {
+          const inWorld = request.url === "/api/world";
+          if (!inWorld && request.url !== "/api/advance") {
             return send(404, "text/plain", "not found");
           }
-          send(
-            200,
-            "application/json",
-            JSON.stringify(
-              await step(request.url === "/api/world" ? {} : body),
-            ),
-          );
+          const status = await inTurn(() => {
+            if (inWorld) disturb(body.event ?? "");
+            return step(inWorld ? {} : body);
+          });
+          send(200, "application/json", JSON.stringify(status));
         } catch {
           send(
             400,
@@ -402,7 +470,12 @@ export async function start(port: number): Promise<{ close(): void }> {
   await new Promise<void>((resolve) =>
     server.listen(port, "127.0.0.1", resolve),
   );
-  return { close: () => server.close() };
+  return {
+    close: () => {
+      clearTimeout(timer);
+      server.close();
+    },
+  };
 }
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {

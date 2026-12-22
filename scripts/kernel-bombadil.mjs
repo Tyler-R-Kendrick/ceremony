@@ -25,6 +25,8 @@ if (!existsSync(binary)) {
 }
 rmSync(out, { recursive: true, force: true });
 
+// Short enough for requests to close while the page is explored.
+process.env.HAND_OFF_MS ??= "5000";
 const { start } = await import("../examples/kernel/server.ts");
 const server = await start(port);
 
