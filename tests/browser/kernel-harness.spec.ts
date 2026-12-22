@@ -51,18 +51,28 @@ test("the longest account name is drawn whole at every text size on the narrowes
   await page.goto(harness);
   await page.getByRole("textbox").fill(LONGEST);
   await page.locator('[data-box="action:continue"] button').click();
-  const shown = page.locator('[data-box="shows:target"]');
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-operator",
+    "registerApp",
+  );
   for (const scale of ["1", "1.5", "2"]) {
     await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    await expect(shown).toHaveText(LONGEST);
-    const box = await shown.evaluate((el) => ({
-      spills:
-        el.scrollHeight > el.clientHeight + 1 ||
-        el.scrollWidth > el.clientWidth + 1,
-      lines: Math.round(
-        el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
-      ),
-    }));
+    // Found and measured in one go: a redraw replaces the box, and one that
+    // is off the page measures nothing.
+    const box = await page.evaluate(() => {
+      const el = document.querySelector('[data-box="shows:target"]');
+      if (el === null) throw new Error("the name is not on the page");
+      return {
+        text: el.textContent,
+        spills:
+          el.scrollHeight > el.clientHeight + 1 ||
+          el.scrollWidth > el.clientWidth + 1,
+        lines: Math.round(
+          el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+        ),
+      };
+    });
+    expect(box.text).toBe(LONGEST);
     expect(box.spills).toBe(false);
     // Otherwise the name was short enough to prove nothing.
     expect(box.lines).toBeGreaterThan(1);
