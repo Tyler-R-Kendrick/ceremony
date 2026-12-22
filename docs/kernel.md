@@ -249,10 +249,15 @@ What it found that stays a limit:
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
   reaches the vault. What the schema leaves open, the kernel cannot see.
-- **Most layout rules are true by construction.** Gutters, clearance and
-  "starts below" hold because the layout is built that way; the proof's real
-  content is the breakpoint arithmetic. The rules are still worth proving: they
-  are what a change to the layout would break.
+- **Some layout rules are true by construction.** Gutters, clearance and
+  "starts below" hold because the layout is built that way; what their proof
+  adds is the breakpoint arithmetic. Four rules are not: tab order, the first
+  screen, the length of a body line and the baseline of a row. Each has a
+  layout with every box in bounds that the prover refutes.
+- **The first screen is a phone's, and only for short content.** The primary
+  action is proved to be on a 320 by 568 screen where the title, body, values
+  and fields end by 400 px. Longer content, and a wider or shorter screen, are
+  not covered.
 - **A shown value is measured in characters.** A fact an interface shows
   declares `longest`, the most characters shown of it. The kernel does not
   know which words a host draws for a value, so the host has to refuse one
@@ -306,6 +311,15 @@ to 2, for all 25 interfaces the flows derive, in under two seconds each.
 Without label wrapping the prover returns the phone and text size that cut a
 label off.
 
+Four more rules are about what a person meets when every box is in bounds:
+
+| Rule                                                                         | The layout keeps it by                                          | Refuted without it (`SheetOptions`) |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------- |
+| Tab order is reading order                                                   | listing its boxes in `order`, which the page's document follows | `tabAsPlaced: false`                |
+| The primary action is on a 320 by 568 screen when the content ends by 400 px | placing the primary action first, wherever it is declared       | `primaryFirst: false`               |
+| A line of body text is at most 75 characters                                 | a body no wider than 75 characters of the font                  | `limitBody: false`                  |
+| Buttons in a row share a baseline                                            | making each button in a row as wide as its label                | `fitActions: false`                 |
+
 A value an interface shows is the one content whose length is not known in
 advance. Its length is an input of the program, `length:<fact>`, and the rules
 are proved for every length from nothing to the `longest` its fact declares.
@@ -317,14 +331,17 @@ that fit on the last one run out. An interface that shows a fact with no
 declared bound is refused.
 
 Scope: the rules hold to within 1/64 px. Text is measured by a fixed character
-advance, which is the layout's one assumption about the font.
+advance, and that is what the layout assumes about the font: a character takes
+at most 0.62 of the font size, so text fits, and at least 0.6, so a body line
+is no longer than its rule says.
 
 ## In the browser
 
 `examples/kernel` runs the GitHub App ceremony behind a UI SDK primitive
 (`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`). The primitive
 holds the behaviour of one step: it takes one answer and then its controls are
-off. The page places every box where the layout program puts it. The page
+off. The page places every box where the layout program puts it, and puts them
+in the document in the layout's order, which Tab follows. The page
 holds no secret and names no value; it says which action was chosen. For each
 fact an interface shows, the server sends the words to draw and their bound.
 An account name that does not fit its bound is asked for again, not cut short.
@@ -333,7 +350,8 @@ An account name that does not fit its bound is asked for again, not cut short.
 the interfaces, plays the environment, enlarges the text and resizes the
 window, and checks in every state that boxes are where the proved layout put
 them, text is never cut off, every value an interface shows is there and
-whole, every target can be hit, nothing spills sideways,
+whole, body lines are short enough to follow, tab order is reading order,
+every target can be hit, nothing spills sideways,
 no secret reaches the page, only derived interfaces and declared endings
 appear, an answer is final, and work settles.
 
