@@ -75,6 +75,19 @@ export async function checkValue(
   }
 }
 
+/**
+ * What a fact has to do with the access a run is asked for. Such a value is
+ * the fact only for a run whose access it fits (see `asking` in
+ * `flows/access.ts`).
+ *
+ * - `token`: it carries access, and may state its scopes itself.
+ * - `approval`: it leads to a token with the access that was approved.
+ * - `request`: it asks for access that nobody has approved yet, so it is good
+ *   only for a run that asks for exactly that.
+ * - `proof`: it says that a token works.
+ */
+export type AccessRole = "token" | "approval" | "request" | "proof";
+
 export interface FactDecl<V = unknown, Observable extends boolean = boolean> {
   readonly description: string;
   /** Facts this one cannot hold without. Losing one loses this fact too. */
@@ -98,6 +111,8 @@ export interface FactDecl<V = unknown, Observable extends boolean = boolean> {
    * shows the fact is laid out for every length up to it.
    */
   readonly longest?: number;
+  /** Set when the value is good only for certain scopes, audience and tenant. */
+  readonly access?: AccessRole;
   readonly value: ValueType<V>;
 }
 
@@ -115,6 +130,7 @@ export function fact<V = true, const Observable extends boolean = false>(spec: {
   readonly secret?: boolean;
   readonly given?: boolean;
   readonly longest?: number;
+  readonly access?: AccessRole;
 }): FactDecl<V, Observable> {
   return {
     description: spec.description,
@@ -125,6 +141,7 @@ export function fact<V = true, const Observable extends boolean = false>(spec: {
     secret: spec.secret ?? false,
     given: spec.given ?? false,
     ...(spec.longest === undefined ? {} : { longest: spec.longest }),
+    ...(spec.access === undefined ? {} : { access: spec.access }),
     value: spec.value ?? {},
   };
 }
@@ -1045,6 +1062,7 @@ export function compose<
       other.given === declared.given &&
       other.secret === declared.secret &&
       other.longest === declared.longest &&
+      other.access === declared.access &&
       other.requires.length === declared.requires.length &&
       other.requires.every((item) => declared.requires.includes(item));
     if (!same) {
