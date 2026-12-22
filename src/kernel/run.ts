@@ -648,18 +648,22 @@ export async function advance<F extends Facts, O extends Operators>(
     /**
      * A request is identified by where it was opened in the journal, so an
      * answer to an earlier asking of the same question can never be taken for
-     * an answer to this one.
+     * an answer to this one. `found` holds the values the interface shows when
+     * they have just been read; a request shown again reads them itself.
      */
     const request = async (
       op: CompiledOperator,
       attempt: number,
       opened: number,
+      found?: Readonly<Record<string, unknown>>,
     ): Promise<InterfaceRequest> => {
       const spec = (ceremony.operators[op.id] as OperatorDecl)
         .interface as InterfaceSpec;
-      const shows: Record<string, unknown> = {};
-      for (const name of spec.shows ?? []) {
-        shows[name] = await deps.vault.get(name);
+      const shows: Record<string, unknown> = { ...found };
+      if (found === undefined) {
+        for (const name of spec.shows ?? []) {
+          shows[name] = await deps.vault.get(name);
+        }
       }
       return {
         requestId: `${deps.runId}:${op.id}:${opened}`,
@@ -688,11 +692,12 @@ export async function advance<F extends Facts, O extends Operators>(
       op: CompiledOperator,
       attempt: number,
       opened: number,
+      found?: Readonly<Record<string, unknown>>,
     ): Promise<Extract<RunStatus, { status: "awaiting" }>> => {
       const deadline = deadlineOf(op, opened);
       return {
         status: "awaiting",
-        request: await request(op, attempt, opened),
+        request: await request(op, attempt, opened, found),
         ...(deadline ? { wakeAt: deadline.at } : {}),
       };
     };
@@ -738,17 +743,23 @@ export async function advance<F extends Facts, O extends Operators>(
     /**
      * Believing a fact is not holding its value. Before anything reads values,
      * each one must be in the vault; a missing one is fetched by its probe or,
-     * failing that, recorded as lost. False means the controller must decide
-     * again. Every path that returns false spends a budget, so a vault that
-     * keeps dropping a value ends the run instead of looping it.
+     * failing that, recorded as lost. The values read here are the ones to
+     * hand on: read again, the vault may have dropped one. Undefined means the
+     * controller must decide again. Every path that returns it spends a budget,
+     * so a vault that keeps dropping a value ends the run instead of looping it.
      */
-    const inCustody = async (needed: readonly string[]): Promise<boolean> => {
+    const inCustody = async (
+      needed: readonly string[],
+    ): Promise<Readonly<Record<string, unknown>> | undefined> => {
+      const values: Record<string, unknown> = {};
       for (const name of needed) {
-        if ((await deps.vault.get(name)) !== undefined) continue;
+        values[name] = await deps.vault.get(name);
+        if (values[name] !== undefined) continue;
         const fact = compiled.factIndex.get(name) as number;
         if ((compiled.observable & (1 << fact)) !== 0) {
           await probe(fact);
-          if ((await deps.vault.get(name)) !== undefined) continue;
+          values[name] = await deps.vault.get(name);
+          if (values[name] !== undefined) continue;
           const last = entries.at(-1);
           const found =
             last?.kind === "end" &&
@@ -756,20 +767,23 @@ export async function advance<F extends Facts, O extends Operators>(
             last.result.result === "held";
           // Found absent, or not answered. A probe that failed says nothing
           // about the fact, so it is asked again and nothing is made again.
-          if (!found) return false;
+          if (!found) return undefined;
         }
         await commit(entries.length - 1, { kind: "lost", fact: name });
-        return false;
+        return undefined;
       }
-      return true;
+      return values;
     };
 
     // A crash after the commit point: finish what the result changes. The claim
     // comes first, so a caller that resumed at the same moment is refused
-    // before it changes any value.
+    // before it changes any value. The stage is read again under the claim: if
+    // it is gone, the caller before made its last change after this one looked,
+    // and making the changes again could undo what a later caller stored.
     if (due !== undefined) {
       await write({ kind: "claim", lease: lease() });
-      await apply(due);
+      const still = await stagedAt(due.key);
+      if (still !== undefined) await apply(still);
     }
     if (last?.kind === "end" && last.result.kind !== "custody") {
       const [work] = ending(last.result);
@@ -829,7 +843,8 @@ export async function advance<F extends Facts, O extends Operators>(
       if (pass > 10_000) throw new Error("the run did not settle");
       const command = decide(compiled, mind);
       if (command.kind === "succeed") {
-        if (!(await inCustody(bits(compiled.goal).map(factName)))) continue;
+        const goal = await inCustody(bits(compiled.goal).map(factName));
+        if (goal === undefined) continue;
         return { status: "success", leftBehind: leftBehind(compiled, mind) };
       }
       if (command.kind === "fail") {
@@ -849,7 +864,8 @@ export async function advance<F extends Facts, O extends Operators>(
       const reads = op.human
         ? (declared.interface?.shows ?? [])
         : declared.requires;
-      if (!(await inCustody(reads))) continue;
+      const found = await inCustody(reads);
+      if (found === undefined) continue;
       const at = entries.length;
       await write({
         kind: "begin",
@@ -859,7 +875,7 @@ export async function advance<F extends Facts, O extends Operators>(
           ? { closesAt: now() + declared.expires.after }
           : {}),
       });
-      if (op.human) return awaiting(op, command.attempt, at);
+      if (op.human) return awaiting(op, command.attempt, at, found);
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
       try {
@@ -873,10 +889,6 @@ export async function advance<F extends Facts, O extends Operators>(
           >
         )[op.id];
         if (adapter === undefined) throw new Error(`no adapter for "${op.id}"`);
-        const held: Record<string, unknown> = {};
-        for (const required of declared.requires) {
-          held[required] = await deps.vault.get(required);
-        }
         // One key per establishment: it stays the same while a lost reply is
         // retried, and changes once the attempt is settled either way, by the
         // operator succeeding or by a probe finding its fact absent.
@@ -894,7 +906,7 @@ export async function advance<F extends Facts, O extends Operators>(
                   0)),
         ).length;
         const returned = await adapter({
-          values: held,
+          values: found,
           attempt: command.attempt,
           idempotencyKey: `${deps.runId}:${op.id}:${settled}`,
         });
