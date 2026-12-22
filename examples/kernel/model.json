@@ -1,6 +1,10 @@
 {
   "ceremony": "github-app-access",
   "interfaces": ["chooseTarget", "registerApp", "installApp"],
+  "shows": {
+    "registerApp": { "target": 39 },
+    "installApp": { "target": 39 }
+  },
   "endings": [
     "success",
     "awaiting-approval",

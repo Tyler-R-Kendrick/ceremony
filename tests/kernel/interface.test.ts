@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import type { InterfaceSpec, OperatorDecl } from "../../src/kernel/index.js";
+import {
+  CeremonyDefinitionError,
+  compose,
+  established,
+  fact,
+  fragment,
+  of,
+  operator,
+  validate,
+  type CeremonyDecl,
+  type FactDecl,
+  type InterfaceSpec,
+  type OperatorDecl,
+} from "../../src/kernel/index.js";
 import {
   dual,
   exact,
@@ -13,6 +26,7 @@ import {
 } from "../../src/kernel/interface/algebras.js";
 import { prove } from "../../src/kernel/interface/prove.js";
 import {
+  CHARACTER,
   measure,
   proveSheet,
   SHEET_DOMAIN,
@@ -274,6 +288,27 @@ test("rounding outward moves by exactly one representable number", () => {
   assert.equal(Math.abs(nextUp(-Number.MIN_VALUE)), 0);
 });
 
+/** The bound each fact an interface shows declares, as the layout takes it. */
+function boundsOf(
+  facts: Readonly<Record<string, FactDecl>>,
+  spec: InterfaceSpec,
+): Record<string, number> {
+  const bounds: Record<string, number> = {};
+  for (const name of spec.shows ?? []) {
+    const longest = facts[name]?.longest;
+    if (longest !== undefined) bounds[name] = longest;
+  }
+  return bounds;
+}
+
+/** The layout inputs for the lengths of the values shown, by fact. */
+const lengthInputs = (
+  lengths: Readonly<Record<string, number>>,
+): Record<string, number> =>
+  Object.fromEntries(
+    Object.entries(lengths).map(([name, length]) => [`length:${name}`, length]),
+  );
+
 /** Every interface any modelled flow can show. */
 const interfaces = Object.entries({
   githubAppAccess,
@@ -284,14 +319,36 @@ const interfaces = Object.entries({
     ([id, operator]) =>
       operator.interface === undefined
         ? []
-        : [[`${flow}.${id}`, operator.interface] as const],
+        : [
+            [
+              `${flow}.${id}`,
+              operator.interface,
+              boundsOf(ceremony.facts, operator.interface),
+            ] as const,
+          ],
   ),
 );
 
-for (const [id, spec] of interfaces) {
-  test(`${id}: every layout rule holds for every width from 320 to 1280 and every scale from 1 to 2`, () => {
-    const layout = sheetLayout(spec);
-    assert.deepEqual(layout.domain, SHEET_DOMAIN);
+for (const [id, spec, longest] of interfaces) {
+  test(`${id}: every layout rule holds for every width from 320 to 1280, every scale from 1 to 2 and every length a shown value can have`, () => {
+    assert.deepEqual(
+      Object.keys(longest),
+      spec.shows ?? [],
+      "every fact the interface shows declares the longest value it can hold",
+    );
+    const layout = sheetLayout(spec, { longest });
+    assert.deepEqual(layout.domain, {
+      ...SHEET_DOMAIN,
+      ...Object.fromEntries(
+        Object.entries(longest).map(([name, most]) => [
+          `length:${name}`,
+          [0, most],
+        ]),
+      ),
+    });
+    for (const name of spec.shows ?? []) {
+      assert.ok(layout.boxes[`shows:${name}`], `no box for "${name}"`);
+    }
     const proof = proveSheet(layout);
     assert.equal(
       proof.status,
@@ -304,7 +361,10 @@ for (const [id, spec] of interfaces) {
 test("without wrapping, the prover finds the phone and text size that cut a label off", () => {
   const spec = (githubAppAccess.operators as Record<string, OperatorDecl>)
     .registerApp?.interface as InterfaceSpec;
-  const layout = sheetLayout(spec, { wrapActions: false });
+  const layout = sheetLayout(spec, {
+    wrapActions: false,
+    longest: { target: 39 },
+  });
   const proof = proveSheet(layout);
   assert.equal(proof.status, "refuted");
   assert.ok(proof.status === "refuted");
@@ -315,6 +375,7 @@ test("without wrapping, the prover finds the phone and text size that cut a labe
   const drawn = measure(layout, {
     width: proof.at.width as number,
     scale: proof.at.scale as number,
+    "length:target": proof.at["length:target"] as number,
   });
   const id = proof.rule.name.split(" ")[1] as string;
   const label = spec.actions.find((action) => action.id === id)?.label ?? "";
@@ -331,9 +392,20 @@ test("measured boxes obey the rules at sampled widths and scales", () => {
       fc.constantFrom(...interfaces),
       fc.double({ min: 320, max: 1280, noNaN: true }),
       fc.double({ min: 1, max: 2, noNaN: true }),
-      ([, spec], width, scale) => {
-        const layout = sheetLayout(spec);
-        const drawn = measure(layout, { width, scale });
+      share,
+      ([, spec, longest], width, scale, part) => {
+        const layout = sheetLayout(spec, { longest });
+        const lengths = Object.fromEntries(
+          Object.entries(longest).map(([name, most]) => [
+            name,
+            Math.round(most * part),
+          ]),
+        );
+        const drawn = measure(layout, {
+          width,
+          scale,
+          ...lengthInputs(lengths),
+        });
         const boxes = Object.entries(drawn.boxes);
         for (const [name, at] of boxes) {
           assert.ok(at.x >= 12 - TOLERANCE, name);
@@ -361,5 +433,276 @@ test("measured boxes obey the rules at sampled widths and scales", () => {
       },
     ),
     options,
+  );
+});
+
+/** An interface that shows two facts between its body and a field. */
+const showing: InterfaceSpec = {
+  title: "Check your email",
+  body: "Open the link we sent. This page continues on its own.",
+  shows: ["address", "code"],
+  fields: [{ name: "note", label: "Note", kind: "text" }],
+  actions: [
+    { id: "opened", label: "I opened it", outcome: "ok", emphasis: "primary" },
+    { id: "resend", label: "Send again", outcome: "no", emphasis: "secondary" },
+  ],
+};
+
+const LINE_HEIGHT = 1.5 * 16;
+
+/** Lines `length` characters need when they may break anywhere. */
+const linesFor = (length: number, capacity: number): number =>
+  Math.max(1, Math.ceil(length / capacity));
+
+/** Bounds for the two facts, a value within each, and a place to draw them. */
+const drawing = fc
+  .record({
+    address: fc.integer({ min: 1, max: 254 }),
+    code: fc.integer({ min: 1, max: 60 }),
+    addressShare: share,
+    codeShare: share,
+    width: fc.double({ min: 320, max: 1280, noNaN: true }),
+    scale: fc.double({ min: 1, max: 2, noNaN: true }),
+  })
+  .map((at) => {
+    const lengths = {
+      address: Math.round(at.address * at.addressShare),
+      code: Math.round(at.code * at.codeShare),
+    };
+    return {
+      longest: { address: at.address, code: at.code },
+      lengths,
+      inputs: {
+        width: at.width,
+        scale: at.scale,
+        ...lengthInputs(lengths),
+      },
+    };
+  });
+
+test("a shown value's box has the lines its length needs, and no more than one character's slack on each", () => {
+  fc.assert(
+    fc.property(drawing, ({ longest, lengths, inputs }) => {
+      const drawn = measure(sheetLayout(showing, { longest }), inputs);
+      const advance = CHARACTER * 16 * inputs.scale;
+      for (const [name, length] of Object.entries(lengths)) {
+        const at = drawn.boxes[`shows:${name}`];
+        assert.ok(at, `no box for the shown fact "${name}"`);
+        const lines = at.height / (LINE_HEIGHT * inputs.scale);
+        assert.ok(
+          lines >= linesFor(length, Math.floor(at.width / advance)) - 1e-6,
+          `${length} characters are cut off in ${lines} lines of ${at.width}px`,
+        );
+        assert.ok(
+          lines <=
+            linesFor(length, Math.floor((at.width - 1) / advance) - 1) + 1e-6,
+          `${length} characters are given ${lines} lines of ${at.width}px`,
+        );
+      }
+    }),
+    options,
+  );
+});
+
+test("shown values sit between the body and the fields, in the order they are named", () => {
+  fc.assert(
+    fc.property(drawing, ({ longest, inputs }) => {
+      const { boxes } = measure(sheetLayout(showing, { longest }), inputs);
+      const column = [
+        "title",
+        "body",
+        "shows:address",
+        "shows:code",
+        "field:note",
+        "action:opened",
+      ].map((name) => {
+        const at = boxes[name];
+        assert.ok(at, `no box "${name}"`);
+        return at;
+      });
+      column.slice(1).forEach((lower, index) => {
+        const upper = column[index] as { y: number; height: number };
+        assert.ok(upper.y + upper.height + 4 <= lower.y + TOLERANCE);
+      });
+    }),
+    options,
+  );
+});
+
+test("the rules for shown values are proved for every length up to the bound, the shortest and the longest included", () => {
+  for (const longest of [
+    { address: 1, code: 1 },
+    { address: 39, code: 9 },
+    { address: 254, code: 120 },
+  ]) {
+    const layout = sheetLayout(showing, { longest });
+    assert.deepEqual(layout.domain, {
+      ...SHEET_DOMAIN,
+      "length:address": [0, longest.address],
+      "length:code": [0, longest.code],
+    });
+    const rules = layout.rules.map((rule) => rule.name);
+    for (const name of ["address", "code"]) {
+      for (const rule of [
+        `shows:${name} holds its value`,
+        `shows:${name} keeps the left gutter`,
+        `shows:${name} keeps the right gutter`,
+      ]) {
+        assert.ok(rules.includes(rule), `no rule "${rule}"`);
+      }
+    }
+    const proof = proveSheet(layout);
+    assert.equal(
+      proof.status,
+      "proved",
+      proof.status === "proved" ? "" : `${proof.rule.name}: ${proof.rule.harm}`,
+    );
+  }
+});
+
+test("without wrapping, the prover finds the length, phone and text size that cut a shown value off", () => {
+  const layout = sheetLayout(showing, {
+    longest: { address: 254, code: 1 },
+    wrapShown: false,
+  });
+  const proof = proveSheet(layout);
+  assert.equal(proof.status, "refuted");
+  assert.ok(proof.status === "refuted");
+  assert.equal(proof.rule.name, "shows:address holds its value");
+  assert.ok(proof.value < 0);
+  const length = proof.at["length:address"] as number;
+  assert.ok(length >= 0 && length <= 254);
+  // The witness is a real layout: one line is too short for the value there.
+  const drawn = measure(layout, {
+    ...proof.at,
+    width: proof.at.width as number,
+    scale: proof.at.scale as number,
+  }).boxes["shows:address"];
+  assert.ok(drawn);
+  const scale = proof.at.scale as number;
+  assert.ok(drawn.height < 2 * LINE_HEIGHT * scale);
+  assert.ok((Math.ceil(length) + 1) * CHARACTER * 16 * scale > drawn.width);
+});
+
+test("the rule for a shown value is negative exactly where one line cuts it off, and never once it wraps", () => {
+  fc.assert(
+    fc.property(drawing, ({ longest, lengths, inputs }) => {
+      const quantity = (wrapShown: boolean, name: string): number => {
+        const layout = sheetLayout(showing, { longest, wrapShown });
+        const rule = layout.rules.find(
+          (candidate) => candidate.name === `shows:${name} holds its value`,
+        );
+        assert.ok(rule, `no rule that "${name}" is held`);
+        return run(layout.tape, exact, inputs)[rule.quantity] as number;
+      };
+      const room = measure(sheetLayout(showing, { longest }), inputs).boxes[
+        "title"
+      ]?.width as number;
+      const advance = CHARACTER * 16 * inputs.scale;
+      for (const [name, length] of Object.entries(lengths)) {
+        assert.ok(quantity(true, name) >= 0);
+        if (length * advance > room) assert.ok(quantity(false, name) < 0);
+        if ((length + 1) * advance < room - 1) {
+          assert.ok(quantity(false, name) >= 0);
+        }
+      }
+    }),
+    options,
+  );
+});
+
+/** Bounds that say nothing about how long a shown value can be. */
+const unusable = [0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY];
+
+test("a layout is refused, naming the fact, when a value it shows has no usable bound", () => {
+  assert.throws(() => sheetLayout(showing), /address/);
+  assert.throws(
+    () => sheetLayout(showing, { longest: { address: 254 } }),
+    /code/,
+  );
+  for (const longest of unusable) {
+    assert.throws(
+      () => sheetLayout(showing, { longest: { address: 254, code: longest } }),
+      /code/,
+      `a bound of ${longest} was accepted`,
+    );
+  }
+});
+
+/** The GitHub flow, whose two hand-offs show `target`, with another bound. */
+function boundedTarget(longest: number | undefined): CeremonyDecl {
+  const { longest: _, ...target } = githubAppAccess.facts.target;
+  return {
+    id: githubAppAccess.id,
+    title: githubAppAccess.title,
+    facts: {
+      ...githubAppAccess.facts,
+      target: longest === undefined ? target : { ...target, longest },
+    },
+    operators: githubAppAccess.operators,
+    goal: githubAppAccess.goal,
+  };
+}
+
+test("an interface that shows a fact with no declared bound is refused", () => {
+  for (const longest of [undefined, ...unusable]) {
+    const issues = validate(boundedTarget(longest)).issues.filter(
+      (issue) => issue.rule === "shows-unbounded",
+    );
+    assert.deepEqual(
+      issues.map(({ severity, subject }) => ({ severity, subject })),
+      [
+        { severity: "error", subject: "operator registerApp" },
+        { severity: "error", subject: "operator installApp" },
+      ],
+      `with a bound of ${longest}`,
+    );
+    for (const issue of issues) assert.match(issue.message, /"target"/);
+  }
+});
+
+test("a declared bound is kept, and only a fact an interface shows needs one", () => {
+  assert.equal(fact({ description: "", longest: 39 }).longest, 39);
+  assert.equal(fact({ description: "" }).longest, undefined);
+  for (const longest of [1, 39]) {
+    const { issues } = validate(boundedTarget(longest));
+    assert.deepEqual(
+      issues.filter((issue) => issue.severity === "error"),
+      [],
+    );
+  }
+});
+
+test("two parts that bound the same shown fact differently do not compose", () => {
+  const part = (longest: number) =>
+    fragment({
+      id: `part-${longest}`,
+      facts: {
+        account: fact({
+          description: "",
+          value: of<string>(),
+          observable: true,
+          longest,
+        }),
+      },
+      operators: {
+        [`make-${longest}`]: operator({
+          description: "",
+          establishes: ["account"],
+          actor: "machine",
+          idempotent: true,
+          outcomes: { made: established("") },
+        }),
+      },
+    });
+  const whole = { id: "whole", title: "whole", goal: ["account"] } as const;
+  assert.throws(
+    () => compose(whole, part(39), part(254)),
+    (error: unknown) =>
+      error instanceof CeremonyDefinitionError &&
+      error.issues.some(
+        (issue) =>
+          issue.rule === "compose-fact" && issue.subject === "fact account",
+      ),
   );
 });
