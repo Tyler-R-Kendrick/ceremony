@@ -1,0 +1,89 @@
+#!/bin/sh
+# Check the models of the kernel's interpreter (src/kernel/run.ts) against
+# what README.md in this folder records.  Run from anywhere:
+#   verification/kernel/check.sh
+# It runs every config in this folder with the pinned TLC (../tlc.sh), JOBS at
+# a time (default 3), and compares each result with the expected one below.
+# Exit 0: every config did what is recorded.  Exit 1: something changed.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+# spec | config | expected | what it is
+#   expected is "holds", or the name of the rule that must break
+table='
+Leases|Leases|holds|the three rules, three callers
+Leases|LeasesLong|holds|the three rules, two callers on longer runs
+Leases|LimitLateVaultWrite|VaultFollowsJournal|stated limit: a vault change that lands after its lease
+Leases|BrokenNoLeaseCheck|OneStepOut|broken variant: a step that is out is taken for a crash
+Leases|BrokenNoClaim|VaultFollowsJournal|broken variant: vault changes are finished without a claim
+Leases|BrokenNoClaimTwoHands|OneHandInVault|the same, at the first moment two callers change the vault
+Leases|BrokenNoLookAgain|VaultFollowsJournal|broken variant: a claimer applies what it read before its claim
+Leases|BrokenRefusedDropsStage|VaultFollowsJournal|broken variant: a refused caller drops a stage the journal names
+Leases|ReachLeaseTakenOver|NeverTakenOver|reached: a dead caller is taken over from
+Leases|ReachLeaseReleased|NeverReleased|reached: a lease given up is taken over early
+Leases|ReachLeaseAdopted|NeverAdopted|reached: a dead caller'"'"'s stage is journaled by the next
+Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after its caller was given up on
+Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
+Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
+Custody|Custody|holds|the three rules, a fact a probe can find
+Custody|CustodyUnfindable|holds|the three rules, a value only its reply carried
+Custody|BrokenFailedProbeIsAbsent|OneEffect|broken variant: a failed probe is read as absent
+Custody|BrokenDroppedIsAbsent|OneEffect|broken variant: a value dropped after its probe is read as absent
+Custody|BrokenDroppedNotCounted|Ends|broken variant: a dropped value spends no budget
+Custody|BrokenReadsAgain|NeverBlank|broken variant: a found value is read from the vault again
+Custody|ReachCustodyDroppedAfterProbe|NeverDroppedAfterProbe|reached: a probe finds the fact and the vault drops its value
+Custody|ReachCustodyFailedOnHeld|NeverFailedOnHeld|reached: a probe for a missing value fails
+Custody|ReachCustodyMadeAgain|NeverMadeAgain|reached: a fact really gone is made again
+Custody|ReachCustodyUnfindableMadeAgain|NeverMadeAgain|reached: a value nobody can find is made again
+'
+
+status=0
+
+# A config nobody expects anything of is a check nobody makes.
+for file in "$here"/*.cfg; do
+  config=$(basename "$file" .cfg)
+  if ! printf '%s\n' "$table" | cut -d'|' -f2 | grep -qx "$config"; then
+    printf 'FAIL  %s.cfg has no row in check.sh\n' "$config"
+    status=1
+  fi
+done
+
+printf '%s\n' "$table" | sed '/^$/d' | cut -d'|' -f1,2 | tr '|' ' ' |
+  xargs -P "${JOBS:-3}" -L 1 sh -c \
+    '"$1/../tlc.sh" kernel "$3" "$4" >"$2/$4.out" 2>&1; exit 0' tlc "$here" "$out"
+
+printf '%s\n' "$table" | sed '/^$/d' >"$out/table"
+while IFS='|' read -r spec config expected what; do
+  log="$out/$config.out"
+  if grep -q '^Model checking completed. No error has been found.' "$log"; then
+    got=holds
+  elif grep -q '^Error: Temporal properties were violated.' "$log"; then
+    # Ends is the only temporal rule here.
+    got=Ends
+  else
+    got=$(sed -n 's/^Error: Invariant \(.*\) is violated\.$/\1/p' "$log" | head -n 1)
+    [ -n "$got" ] || got=error
+  fi
+  if [ "$got" = "$expected" ]; then
+    case $expected in
+      holds) printf 'ok    %-32s holds: %s\n' "$config" "$what" ;;
+      *) printf 'ok    %-32s breaks %s, as recorded: %s\n' "$config" "$expected" "$what" ;;
+    esac
+  else
+    status=1
+    printf 'FAIL  %-32s expected %s, got %s: %s\n' "$config" "$expected" "$got" "$what"
+    printf '      see it with: verification/tlc.sh kernel %s %s\n' "$spec" "$config"
+    if [ "$got" = error ]; then
+      grep -v '^Picked up' "$log" | tail -n 15 | sed 's/^/      | /'
+    fi
+  fi
+done <"$out/table"
+
+if [ "$status" -eq 0 ]; then
+  echo 'All configs did what README.md records.'
+else
+  echo 'Something changed. Read verification/kernel/README.md before you go on.'
+fi
+exit "$status"
