@@ -69,6 +69,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run verify
       - uses: actions/upload-artifact@v4
@@ -97,6 +98,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npm run test:flows
       # Built even when a flow fails: a reviewer wants the page most when
@@ -183,6 +185,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: node --import tsx --test --test-concurrency=1 tests/browser-login-conformance.test.ts tests/browser-targets.e2e.test.ts tests/browser-session-lifetime.test.ts tests/browser-login-service.test.ts
   connector-mutation:
@@ -228,6 +231,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       # What machine this actually ran on.
       #
@@ -270,6 +274,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --project=chromium tests/browser/connection-plan.spec.ts tests/browser/ceremony.spec.ts
   kernel:
@@ -323,6 +328,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npm run test:bombadil -- 90s
       - uses: actions/upload-artifact@v4
@@ -344,8 +350,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: connector-authoring
+          - target: connector-authoring-1
             file: src/core/connector-authoring.ts
+            shard: 1/2
+          - target: connector-authoring-2
+            file: src/core/connector-authoring.ts
+            shard: 2/2
           - target: connector-contracts
             file: src/core/connector-contracts.ts
           - target: resolution
@@ -376,12 +386,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      # The mutation runner establishes an unmutated baseline over every
-      # discovered test file first, and the browser-login conformance and
-      # stale-target suites drive all three engines. Installing only Chromium
-      # made that baseline fail on a missing executable, which is not a
-      # mutation result and is not a reason to narrow what those suites cover.
-      - run: npx playwright install --with-deps chromium firefox webkit
+      # Two files of the baseline launch Chromium (`live-view` and
+      # `recorded-ceremony-host`); the suites that drive Firefox and WebKit are
+      # not in this profile. The runner image ships Chrome, so Chromium's system
+      # libraries are there already and nothing is asked of apt.
+      - run: npx playwright install chromium
       - run: npm run test:mutation -- --mutate "${{ matrix.file }}" --shard "${{ matrix.shard || '1/1' }}"
       - uses: actions/upload-artifact@v4
         if: always()

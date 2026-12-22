@@ -54,8 +54,16 @@ export class KillOrder {
   }
 }
 
-/** Make a tap runner choose its order from what it has seen so far. */
+/**
+ * Make a tap runner choose its order from what it has seen so far.
+ *
+ * The profile's first entry keeps its place. It is the file that ends a mutant
+ * which loops for ever by a deadline of its own, within a second. Any other
+ * file hangs on such a mutant until Stryker's timeout, which also restarts the
+ * runner and so forgets everything it had learned.
+ */
 export function fastFirst(runner, order = new KillOrder()) {
+  const pinned = runner.options?.tap?.testFiles?.[0];
   const runFile = runner.runFile.bind(runner);
   const mutantRun = runner.mutantRun.bind(runner);
   runner.runFile = async (file, options) => {
@@ -66,11 +74,16 @@ export function fastFirst(runner, order = new KillOrder()) {
     if (!options.dryRun) order.tried(file, killed);
     return ran;
   };
-  runner.mutantRun = (options) =>
-    mutantRun({
+  runner.mutantRun = (options) => {
+    const files = order.order(options.testFilter ?? runner.testFiles);
+    return mutantRun({
       ...options,
-      testFilter: order.order(options.testFilter ?? runner.testFiles),
+      testFilter: [
+        ...files.filter((file) => file === pinned),
+        ...files.filter((file) => file !== pinned),
+      ],
     });
+  };
   return runner;
 }
 
