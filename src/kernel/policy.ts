@@ -74,6 +74,11 @@ export interface Mind {
   readonly staleReports: number;
   /** Operators whose effect may have left something nobody holds. */
   readonly residue: number;
+  /**
+   * Operators whose lost reply no probe has settled: the write may still land,
+   * so the next attempt carries the same idempotency key as the last one.
+   */
+  readonly unsettled: number;
   /** Work written ahead of its result. */
   readonly pending: Work | null;
   readonly terminal: Failure | null;
@@ -89,6 +94,7 @@ export function freshMind(compiled: Compiled): Mind {
     probeFailures: 0,
     staleReports: 0,
     residue: 0,
+    unsettled: 0,
     pending: null,
     terminal: null,
   };
