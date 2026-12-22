@@ -9,7 +9,7 @@ several callers on one run, and values the vault no longer has.
     verification/kernel/check.sh
 
 runs every config and compares it with the row it has in that script, then asks
-two checkers about every flow (see "The second checker"). It takes about ten
+two checkers about every flow (see "The second checker"). It takes about six
 minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>` runs one
 config.
 
