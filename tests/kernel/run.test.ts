@@ -287,6 +287,86 @@ test("without a clock of its own a run is leased by the time of day", async () =
   assert.equal(s.calls, 1);
 });
 
+/** One step makes both an account and the badge that rests on it. */
+const badges = defineCeremony({
+  id: "badges",
+  title: "badges",
+  facts: {
+    account: fact({
+      description: "The account is there.",
+      value: of<string>(),
+      observable: true,
+      discoverable: true,
+    }),
+    badge: fact({
+      description: "The badge is there.",
+      value: of<string>(),
+      requires: ["account"],
+      observable: true,
+      discoverable: true,
+    }),
+  },
+  operators: {
+    enrol: operator({
+      description: "Make both.",
+      establishes: ["account", "badge"],
+      actor: "machine",
+      idempotent: false,
+      attempts: 3,
+      outcomes: { enrolled: established("") },
+    }),
+  },
+  goal: ["badge", "account"],
+}) as unknown as Ceremony;
+
+/** Enrolment whose first reply is lost, and an account whose probe answers `fails` times with an error. */
+async function enrol(fails: number) {
+  let enrolled = 0;
+  let asked = 0;
+  const entries: JournalEntry[] = [];
+  const status = await advance(badges, {
+    runId: "run",
+    journal: memoryJournal(entries),
+    vault: memoryVault(),
+    adapters: {
+      probes: {
+        account: async () => {
+          if (enrolled === 0) return { held: false };
+          asked += 1;
+          if (asked <= fails) throw new Error("upstream is down");
+          return { held: true, value: "account" };
+        },
+        badge: async () =>
+          enrolled > 0 ? { held: true, value: "badge" } : { held: false },
+      },
+      operators: {
+        enrol: async () => {
+          enrolled += 1;
+          throw new Error("reply lost");
+        },
+      },
+    } as never,
+  });
+  return { status, enrolled, asked };
+}
+
+test("a probe that fails says nothing about the fact, so its step is not run again", async () => {
+  const run = await enrol(1);
+  assert.equal(run.enrolled, 1, "the effect landed once");
+  assert.equal(run.status.status, "success");
+  assert.equal(run.asked, 2);
+});
+
+test("a fact whose probe keeps failing ends the run as unobservable, its step run once", async () => {
+  const run = await enrol(Infinity);
+  assert.equal(run.enrolled, 1, "the effect landed once");
+  assert.ok(run.status.status === "failed");
+  assert.deepEqual(run.status.failure, {
+    kind: "unobservable",
+    fact: "account",
+  });
+});
+
 test("an answer to a request that is not open changes nothing", async () => {
   const ceremony = githubAppAccess as unknown as Ceremony;
   const entries: JournalEntry[] = [];
