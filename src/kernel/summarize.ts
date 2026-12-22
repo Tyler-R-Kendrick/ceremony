@@ -3,11 +3,23 @@
  * checked without exploring the inside of each of its parts.
  *
  * `summarize(part)` first checks the part, from every starting world and with no
- * limit on faults: once on its own and, where it requires facts it cannot make,
- * once more with an operator that makes each of them from nothing. On its own
- * the part has to stop when such a fact is gone; in a larger ceremony the rest
- * may make the fact again and the part goes on. There is a summary only when
- * both checks are complete and find nothing. The operator it returns then says:
+ * limit on faults:
+ *
+ * - on its own;
+ * - where it requires facts it cannot make, with an operator that makes each of
+ *   them from nothing. On its own the part has to stop when such a fact is gone;
+ *   in a larger ceremony the rest may make the fact again and the part goes on;
+ * - where its goal, or what the goal rests on, can be lost or spent, followed by
+ *   a step that uses the goal, finds it gone and, where lint would let the rest
+ *   spend it, spends it. On its own the part is over once the goal holds; in a
+ *   larger ceremony it may have to make the goal again. There is one such check
+ *   for each fact the step may name first, and one for a step that cannot tell
+ *   which of them is gone.
+ *
+ * There is a summary only when all of them are complete and find nothing. In the
+ * last kind, a property that breaks around the summary as well is left for the
+ * check with the summary to report: the fault is in the step, not in the part.
+ * The operator it returns then says:
  *
  * - `establishes`: the goal and what the goal rests on, less what it requires.
  * - `requires`: the facts no operator of the part makes and no plan of the part
@@ -26,10 +38,9 @@
  * the part can, and success leaves the same shared facts. The model lets any
  * operator lose its reply, so the summary can also end in ways the part cannot.
  * A property the rest breaks around the part is meant to be broken around the
- * summary too, and a part that breaks a property, on its own or with its inputs
- * made again, has no summary.
- * `tests/kernel/model-summaries.test.ts` tests this on random pairs under
- * faulty controllers; it is not proved.
+ * summary too, and a part that breaks a property in any of its checks has no
+ * summary. The `model-summar*` tests in `tests/kernel/` test this on random pairs
+ * under faulty controllers; it is not proved.
  *
  * What is not preserved:
  *
@@ -48,9 +59,17 @@
  *   fact it requires where the whole would have made that fact again.
  * - Inputs the summary does not name. A fact the part can use but also do
  *   without is not in `requires`, so a rest that makes one is out of scope.
- * - Endings that need an input to come back. The outcomes are those of the part
- *   on its own, so a stop it reaches only after the rest has made an input again
- *   is not among them. Violations on such runs are looked for, as said above.
+ * - Endings that need an input to come back, or the goal to go. The outcomes are those of the part
+ *   on its own, so a stop it reaches only after the rest has made an input again,
+ *   or has lost its goal, is not among them. Violations on such runs are looked for, as said above.
+ * - A fault that shows only for some particular step of the rest. The part is
+ *   checked with one step that uses its goal and one that makes each input. A
+ *   controller that goes wrong in the part only after something else the rest
+ *   does, such as a report that names a fact of the rest beside the goal, can
+ *   pass every check.
+ * - Refusals. The step that stands for the rest may lose or spend a goal that a
+ *   given rest never does, so under a faulty controller a part may have no
+ *   summary although the larger ceremony breaks nothing.
  * - Bounds. The checks each have their own `invalidations`, `attempts` and
  *   `faults`. Use the same options for all.
  *
@@ -82,12 +101,23 @@ import {
 } from "./model.js";
 import { plan } from "./plan.js";
 
-/** How the part is explored. A summary of only some of its runs is not one. */
+/**
+ * How many more states than the other checks the one with the goal used and lost
+ * may visit. It goes on where they stop, so it needs several times as many.
+ */
+const LONGER = 10;
+
+/**
+ * How the part is explored. A summary of only some of its runs is not one.
+ * `maxStates` is for the part on its own and with its inputs made again; each
+ * check with its goal used and lost may visit ten times as many. Without it
+ * every check has the default limit.
+ */
 export type SummarizeOptions = Omit<CheckOptions, "faultDepth" | "worlds">;
 
 /**
  * The part has no summary. `result` is the check that shows why: of the part on
- * its own, or, where only that one fails, of the part with its inputs made again.
+ * its own, with its inputs made again, or with its goal used and lost.
  */
 export class SummaryError extends Error {
   constructor(
@@ -121,13 +151,16 @@ function inputs(compiled: Compiled): number {
  * fact and what it rests on from nothing. It stands for a rest that can always
  * make them, so a run goes on where the part alone would have to stop.
  */
-function supplied(ceremony: Ceremony, requires: number): Ceremony | null {
+function supplied(
+  ceremony: Ceremony,
+  requires: number,
+  attempts: number,
+): Ceremony | null {
   const { compiled } = ceremony;
   const operators: Record<string, OperatorDecl> = { ...ceremony.operators };
   for (const f of bits(requires)) {
     const name = compiled.factNames[f] as string;
-    let id = `given:${name}`;
-    while (id in operators) id = `${id}'`;
+    const id = unused(`given:${name}`, Object.keys(operators));
     operators[id] = {
       description: `The rest makes "${name}".`,
       establishes: names(compiled, compiled.below[f] as number),
@@ -136,7 +169,7 @@ function supplied(ceremony: Ceremony, requires: number): Ceremony | null {
       actor: "machine",
       idempotent: true,
       cost: MACHINE_COST,
-      attempts: DEFAULT_ATTEMPTS,
+      attempts,
       outcomes: { given: established("It holds.") },
     };
   }
@@ -144,6 +177,109 @@ function supplied(ceremony: Ceremony, requires: number): Ceremony | null {
   // Lint is for people's declarations; only the size of this one can matter.
   const { compiled: larger } = validate(decl);
   return larger === null ? null : { ...decl, compiled: larger };
+}
+
+/** One way the rest of a ceremony may use the part's goal. */
+interface Use {
+  /** Sets of facts the step can report gone; a helpful world tries them in order. */
+  readonly reports: readonly number[];
+  /** The single-use fact the step spends, or 0. */
+  readonly spends: number;
+}
+
+/**
+ * Every way to use the goal that lint would let the rest declare: for each fact
+ * under the goal that can go, a step that names that one first and, where the
+ * rest may spend it, spends it; and a step that can only say one of them went.
+ */
+function uses(part: Compiled): Use[] {
+  const under = union(part.below, part.goal);
+  const read = part.operators.reduce((out, op) => out | op.requires, 0);
+  const spendable = bits(part.goal & ~read)
+    .filter((f) => part.above[f] === 1 << f)
+    .reduce((out, f) => out | (1 << f), 0);
+  const canGo = bits(under).filter(
+    (f) => ((part.below[f] as number) & part.volatile) !== 0,
+  );
+  const reported = bits(
+    canGo.reduce((out, f) => out | (1 << f), 0) | spendable,
+  );
+  const out: Use[] = reported.map((f) => ({
+    reports: [f, ...canGo.filter((g) => g !== f)].map((g) => 1 << g),
+    spends: spendable & (1 << f),
+  }));
+  const any = canGo.reduce((mask, f) => mask | (1 << f), 0);
+  if (canGo.length > 1 && (union(part.above, any) & ~part.observable) === 0) {
+    out.push({ reports: [any], spends: 0 });
+  }
+  return out;
+}
+
+function unused(name: string, taken: readonly string[]): string {
+  let out = name;
+  while (taken.includes(out)) out = `${out}'`;
+  return out;
+}
+
+/**
+ * The ceremony followed by one step that uses its goal, with that step's fact as
+ * the goal instead. The step stands for the rest: it finds the goal gone, or
+ * spends it, after the ceremony has made it, and the ceremony has to make it
+ * again. No probe can see the step's fact, so the run always takes the step, and
+ * takes it again after a lost reply. Built on the compiled form: lint asks for a
+ * goal a probe can check, and for no more facts and operators than the limits
+ * allow, and neither matters here.
+ */
+function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
+  const { compiled } = ceremony;
+  const index = compiled.operators.length;
+  const at = compiled.factNames.length;
+  const bit = 1 << at;
+  const id = unused("use:goal", [...compiled.operatorIndex.keys()]);
+  const name = unused("used:goal", compiled.factNames);
+  const outcomes = [
+    { tag: "used", kind: "established" as const, facts: 0, reason: "" },
+    ...reports.map((facts) => ({
+      tag: `gone:${names(compiled, facts).join("+")}`,
+      kind: "invalidates" as const,
+      facts,
+      reason: "",
+    })),
+  ];
+  return {
+    ...ceremony,
+    compiled: {
+      ...compiled,
+      factNames: [...compiled.factNames, name],
+      factIndex: new Map([...compiled.factIndex, [name, at]]),
+      below: [...compiled.below, bit],
+      above: [...compiled.above, bit],
+      all: compiled.all | bit,
+      goal: bit,
+      operators: [
+        ...compiled.operators,
+        {
+          id,
+          index,
+          establishes: bit,
+          requires: union(compiled.below, compiled.goal),
+          consumes: spends,
+          human: false,
+          idempotent: true,
+          leavesResidue: false,
+          cost: MACHINE_COST,
+          // Once more only where a lost reply can have spent the goal.
+          attempts: spends === 0 ? 1 : 2,
+          outcomes,
+          outcomeIndex: new Map(outcomes.map(({ tag }, i) => [tag, i])),
+        },
+      ],
+      operatorIndex: new Map([...compiled.operatorIndex, [id, index]]),
+      allOperators: compiled.allOperators | (1 << index),
+      // Lint asks for more reports than there are facts.
+      staleReports: Math.max(compiled.staleReports, at + 2),
+    },
+  };
 }
 
 function outcomeFor({ key, failure }: Ending): OutcomeDecl {
@@ -195,10 +331,11 @@ export function summarize<F extends Facts, O extends Operators>(
   if (cheapest.steps.length === 0) {
     refuse(result, "it makes none of its goal itself");
   }
+  const part = ceremony as unknown as Ceremony;
   if (requires !== 0) {
     // On its own the part cannot go on once an input is gone, so a fault in
     // how it takes the loss shows only where the input can come back.
-    const open = supplied(ceremony as unknown as Ceremony, requires);
+    const open = supplied(part, requires, DEFAULT_ATTEMPTS);
     if (open === null) {
       return refuse(
         result,
@@ -225,7 +362,7 @@ export function summarize<F extends Facts, O extends Operators>(
       `The part found "${name}" gone.`,
     );
   }
-  return {
+  const summary: OperatorDecl = {
     description: ceremony.title,
     establishes: names(compiled, establishes),
     requires: names(compiled, requires),
@@ -236,4 +373,29 @@ export function summarize<F extends Facts, O extends Operators>(
     attempts: DEFAULT_ATTEMPTS,
     outcomes,
   };
+
+  // The part's own run ends at its goal, so a fault in how the part is run
+  // again shows only where something after it finds the goal gone. The step that
+  // makes an input has one attempt here, for a check of fewer states: how the
+  // part takes a second one is in the check above.
+  const longer: CheckOptions =
+    options.maxStates === undefined
+      ? everyRun
+      : { ...everyRun, maxStates: options.maxStates * LONGER };
+  const usedBy = (around: Ceremony, use: Use): CheckResult =>
+    check(followed(supplied(around, requires, 1) as Ceremony, use), longer);
+  for (const use of uses(compiled)) {
+    const found = usedBy(part, use);
+    // What breaks around the summary too is a fault in the step that stands for
+    // the rest, and a check with the summary reports it.
+    const reported =
+      found.violations.length === 0
+        ? []
+        : usedBy({ ...part, operators: { part: summary } }, use).violations;
+    const violations = found.violations.filter(
+      ({ property }) => !reported.some((other) => other.property === property),
+    );
+    mustHold({ ...found, violations }, "with its goal used and lost");
+  }
+  return summary;
 }

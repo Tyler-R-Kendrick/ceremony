@@ -129,10 +129,11 @@ Scope, stated plainly:
   three faults, and the result reports that bound (`faultDepth`). With one of
   its two parts replaced by a summary it is explored without a bound, once for
   each part. The other twelve flows are explored whole without one.
-- **Summaries.** `summarize(part)` checks a part on its own, and again with
-  every fact it needs and cannot make made for it, as the rest of the ceremony
+- **Summaries.** `summarize(part)` checks a part on its own, again with
+  every fact it needs and cannot make made for it, and again followed by a step
+  that uses its goal, finds it gone or spends it, as the rest of the ceremony
   may do. It returns one operator whose outcomes are the endings of the part on
-  its own. A part that breaks a property in either check,
+  its own. A part that breaks a property in any of these checks,
   was not explored to the end, or cannot reach its goal from what it asks for
   has none. The rest of the ceremony may share with the part only the facts the
   summary names. The part becomes one step, so an order in which the run leaves
@@ -154,8 +155,9 @@ Property tests carry the claims past the flows that happen to be declared:
 - random well-formed ceremonies pass every property (`metatheory.test.ts`);
 - a random ceremony with one part summarized breaks every property the whole
   one breaks, or the part has no summary, under controllers with one deliberate
-  fault (`model-summaries.test.ts`, and `model-summary-supplied.test.ts` for
-  parts that need a fact the rest makes). The pairs are limited in two ways: the
+  fault (`model-summaries.test.ts`, `model-summary-supplied.test.ts` for
+  parts that need a fact the rest makes, and `model-summary-goal.test.ts` for
+  parts whose goal the rest finds gone). The pairs are limited in two ways: the
   rest shares with the part only what the summary names, and the part costs far
   more or far less than the rest, so no run leaves the part half way for
   something cheaper and comes back;
