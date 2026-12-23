@@ -31,6 +31,13 @@
  *   that can be lost says that it is gone.
  * - `cost`: the cheapest way through the part from what it requires alone.
  * - `idempotent`: only when every operator of the part is.
+ * - `inside`: for each step of the part that is not idempotent, which of the
+ *   facts above it makes. The rest may have made some of them and not others,
+ *   and a step whose own facts all hold then takes effect twice. The checker
+ *   reports it where the controller, wanting only those facts, would run the
+ *   step at once: where it believes them it skips the step, and where it does
+ *   not know it asks a probe first. The same is asked for the moment after a
+ *   lost reply inside the part, where the part can make those facts twice.
  *
  * What is preserved. Take a ceremony made of the part and a rest, where the
  * rest shares with the part no fact but the ones the summary names, and reads
@@ -67,6 +74,11 @@
  *   controller that goes wrong in the part only after something else the rest
  *   does, such as a report that names a fact of the rest beside the goal, can
  *   pass every check.
+ * - Too much is reported in one case. A step inside may make a fact the summary
+ *   does not name beside one it does. Whether the first holds cannot be seen, so
+ *   under a faulty controller the summary may report an effect landing twice
+ *   that the larger ceremony never has. So may a step inside whose facts
+ *   another one can make first: whether both are run is not looked at.
  * - Refusals. The step that stands for the rest may lose or spend a goal that a
  *   given rest never does, so under a faulty controller a part may have no
  *   summary although the larger ceremony breaks nothing.
@@ -88,7 +100,9 @@ import {
   validate,
   type Ceremony,
   type Compiled,
+  type CompiledOperator,
   type Facts,
+  type InnerEffect,
   type OperatorDecl,
   type Operators,
   type OutcomeDecl,
@@ -134,14 +148,17 @@ function union(masks: readonly number[], of: number): number {
   return bits(of).reduce((out, f) => out | (masks[f] as number), 0);
 }
 
-/** Facts the part cannot make and cannot do without, and what they rest on. */
+/**
+ * Facts the part cannot make and cannot do without, and what they rest on. The
+ * others it cannot make are taken as given, but not what they rest on: a fact
+ * that rests on something the part makes would hand it that for nothing.
+ */
 function inputs(compiled: Compiled): number {
   const made = compiled.operators.reduce((out, op) => out | op.establishes, 0);
   const foreign = compiled.all & ~made;
   const needed = bits(foreign).filter((f) => {
     const others = foreign & ~(compiled.above[f] as number);
-    const held = union(compiled.below, others);
-    return plan(compiled, held, compiled.allOperators) === null;
+    return plan(compiled, others, compiled.allOperators) === null;
   });
   return needed.reduce((out, f) => out | (compiled.below[f] as number), 0);
 }
@@ -213,6 +230,39 @@ function uses(part: Compiled): Use[] {
     out.push({ reports: [any], spends: 0 });
   }
   return out;
+}
+
+/**
+ * The steps of the part that must not take effect twice, by those of the
+ * facts in `named` that each one makes. A step that makes none of them can only
+ * land on top of the part's own work, which the checks of the part show.
+ */
+function insideOf(compiled: Compiled, named: number): InnerEffect[] {
+  // What an operator makes and a lost reply does not take away again.
+  const stands = (op: CompiledOperator): number =>
+    op.establishes &
+    ~union(compiled.above, op.establishes & ~compiled.discoverable);
+  return compiled.operators
+    .filter((op) => !op.idempotent)
+    .flatMap((op) => {
+      const steps =
+        op.inside.length === 0 ? [{ ...op, madeBefore: false }] : op.inside;
+      return steps.map((step) => ({ op, step }));
+    })
+    .filter(({ step }) => (step.establishes & named) !== 0)
+    .map(({ op, step }) => ({
+      establishes: names(compiled, step.establishes & named),
+      actor: step.human ? "human" : "machine",
+      madeBefore:
+        step.madeBefore ||
+        // A person's lost answer may also land after the next one.
+        (step.human && op.attempts > 1) ||
+        compiled.operators.some(
+          (other) =>
+            (other.index !== op.index || op.attempts > 1) &&
+            (stands(other) & step.establishes) !== 0,
+        ),
+    }));
 }
 
 function unused(name: string, taken: readonly string[]): string {
@@ -294,6 +344,7 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
           attempts,
           outcomes,
           outcomeIndex: new Map(outcomes.map(({ tag }, i) => [tag, i])),
+          inside: [],
         },
       ],
       operatorIndex: new Map([...compiled.operatorIndex, [id, index]]),
@@ -384,6 +435,7 @@ export function summarize<F extends Facts, O extends Operators>(
       `The part found "${name}" gone.`,
     );
   }
+  const inside = insideOf(compiled, establishes);
   const summary: OperatorDecl = {
     description: ceremony.title,
     establishes: names(compiled, establishes),
@@ -394,6 +446,7 @@ export function summarize<F extends Facts, O extends Operators>(
     cost: cheapest.cost,
     attempts: DEFAULT_ATTEMPTS,
     outcomes,
+    ...(inside.length === 0 ? {} : { inside }),
   };
 
   // The part's own run ends at its goal, so a fault in how the part is run

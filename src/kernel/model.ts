@@ -21,6 +21,10 @@
  * A value that was never stored, because its fact was only inferred from one
  * that rests on it, looks the same and is covered by the same step.
  *
+ * An operator that stands for a part (`OperatorDecl.inside`) takes effect twice
+ * as soon as one step inside it does. Whether the part would run that step is
+ * asked of the controller itself, with that step's facts as the goal.
+ *
  * With `controllers: 2` a machine step is no longer one transition. Its begin
  * entry, its call and its reply are apart, time passes between them, and a
  * second caller may come at any of these moments. The rules it meets are the
@@ -450,16 +454,121 @@ function probed(
   return { ...settleKey(withoutLate(config, settled), settled, "old"), stale };
 }
 
+/** A ceremony that wants only what one step inside a part makes, for each such step. */
+const innerGoals = new WeakMap<Compiled, Map<number, readonly Compiled[]>>();
+
+function innerGoalsOf(
+  compiled: Compiled,
+  op: CompiledOperator,
+): readonly Compiled[] {
+  let ofEach = innerGoals.get(compiled);
+  if (ofEach === undefined) {
+    ofEach = new Map();
+    innerGoals.set(compiled, ofEach);
+  }
+  let goals = ofEach.get(op.index);
+  if (goals === undefined) {
+    goals = op.inside.map(({ establishes, human }) => ({
+      ...compiled,
+      goal: establishes,
+      allOperators: 1 << op.index,
+      operators: compiled.operators.map((other) =>
+        other.index === op.index
+          ? {
+              ...op,
+              establishes,
+              human,
+              inside: [],
+              // One reply may be lost before the step in question.
+              attempts: op.attempts + 1,
+            }
+          : other,
+      ),
+    }));
+    ofEach.set(op.index, goals);
+  }
+  return goals;
+}
+
+/**
+ * Whether the part `op` stands for would run its inner step `at` now. The
+ * controller skips a step whose facts it believes, and asks a probe before one
+ * whose facts it does not know.
+ */
+function runsInside(
+  ctl: Controller,
+  compiled: Compiled,
+  mind: Mind,
+  op: CompiledOperator,
+  at: number,
+): boolean {
+  const only = innerGoalsOf(compiled, op)[at] as Compiled;
+  // Learning nothing still settles which steps of a person may not be asked for
+  // again, which depends on whose step this is.
+  const same = ctl.absorb(only, mind, { kind: "custody", facts: 0 });
+  const command = ctl.decide(only, same);
+  return command.kind === "act" && command.op === op.index;
+}
+
+/**
+ * Whether the part would run its inner step `at` right after a lost reply that
+ * may have made what the step makes. All that rests under it was made before.
+ */
+function runsAfterLostReply(
+  ctl: Controller,
+  compiled: Compiled,
+  mind: Mind,
+  op: CompiledOperator,
+  at: number,
+): boolean {
+  const only = innerGoalsOf(compiled, op)[at] as Compiled;
+  const under =
+    bits(only.goal).reduce((out, f) => out | (compiled.below[f] as number), 0) &
+    ~only.goal;
+  const after = ctl.absorb(
+    only,
+    { ...mind, held: mind.held | under, absent: mind.absent & ~under },
+    { kind: "act", op: op.index, outcome: DEFECT },
+  );
+  return runsInside(ctl, compiled, after, op, at);
+}
+
+/** The part is about to run a step whose effect stands, or will come to. */
+function repeatsInside(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+): boolean {
+  return op.inside.some(
+    ({ establishes, madeBefore }, at) =>
+      ((config.world & establishes) === establishes &&
+        runsInside(ctl, compiled, config.mind, op, at)) ||
+      (madeBefore && runsAfterLostReply(ctl, compiled, config.mind, op, at)),
+  );
+}
+
 /**
  * The attempt took effect while an earlier one may still land. Under the same
  * key the provider treats both as one write; under a new key they are two.
  * A person's step is given no key by the interpreter, so each attempt is a new
- * write.
+ * write, and so is a person's step inside a part.
  */
-function overtake(config: Config, op: CompiledOperator): Config {
+function overtake(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+): Config {
   const bit = 1 << op.index;
   if ((config.late & bit) === 0) return config;
-  return !op.human && (config.mind.unsettled & bit) !== 0
+  const keyed =
+    !op.human &&
+    !op.inside.some(
+      ({ human }, at) =>
+        human && runsInside(ctl, compiled, config.mind, op, at),
+    );
+  return keyed && (config.mind.unsettled & bit) !== 0
     ? withoutLate(config, bit)
     : { ...config, overtaken: config.overtaken | bit };
 }
@@ -508,12 +617,18 @@ function landings(compiled: Compiled, config: Config): Successor[] {
     const op = compiled.operators[index] as CompiledOperator;
     const applied = applyToWorld(compiled, config, op, true);
     const overtaken = (config.overtaken & (1 << index)) !== 0;
+    const twice =
+      applied.duplicate ||
+      op.inside.some(
+        ({ establishes, human }) =>
+          human && (config.world & establishes) === establishes,
+      );
     return {
       label: `${op.id}: the effect of a lost reply lands late`,
       // The lost reply was the fault; this is the rest of it.
       fault: false,
       config: withoutLate(applied.config, 1 << index),
-      ...(overtaken && applied.duplicate ? { duplicate: op.id } : {}),
+      ...(overtaken && twice ? { duplicate: op.id } : {}),
     };
   });
 }
@@ -641,7 +756,12 @@ function lostReply(
     exercised: `${op.id}.${tag}`,
   };
   if (!ready) return [nothing];
-  const applied = applyToWorld(compiled, overtake(config, op), op, true);
+  const applied = applyToWorld(
+    compiled,
+    overtake(ctl, compiled, config, op),
+    op,
+    true,
+  );
   return [
     nothing,
     {
@@ -868,7 +988,12 @@ function replies(
     switch (outcome.kind) {
       case "established": {
         if (!ready) return;
-        const applied = applyToWorld(compiled, overtake(config, op), op, false);
+        const applied = applyToWorld(
+          compiled,
+          overtake(ctl, compiled, config, op),
+          op,
+          false,
+        );
         out.push({
           label: `${op.id}: ${outcome.tag}`,
           fault: false,
@@ -932,7 +1057,8 @@ function cooperativeSuccessor(
           (outcome.facts & ~config.world) !== 0,
       );
   const applied = ready
-    ? applyToWorld(compiled, overtake(config, op), op, false).config
+    ? applyToWorld(compiled, overtake(ctl, compiled, config, op), op, false)
+        .config
     : config;
   return {
     label: `${op.id}: ${index < 0 ? DEFECT_TAG : (op.outcomes[index] as CompiledOutcome).tag}`,
@@ -1289,6 +1415,15 @@ export function check<F extends Facts, O extends Operators>(
           all,
           "precondition",
           `${op.id} runs without ${show(compiled, op.requires & ~mind.held)}`,
+          id,
+          `${op.id} is about to run`,
+        );
+      }
+      if (repeatsInside(ctl, compiled, config, op)) {
+        report(
+          all,
+          "no-duplicate-effect",
+          `${op.id} runs a step inside it that is not idempotent while the effect of that step stands or may stand`,
           id,
           `${op.id} is about to run`,
         );
