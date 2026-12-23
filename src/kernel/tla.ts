@@ -353,14 +353,19 @@ AfterValueLost(m, f) ==
 \* A lost reply is an outcome of this kind too.
 LostReply == [tag |-> "", kind |-> "unsure", facts |-> {}, reason |-> ""]
 
+\* A person's step has no key, so its success says nothing of an earlier
+\* attempt.  That matters only where a step spends what it makes.
+StaysOpen(o) ==
+  /\ Operator[o].human
+  /\ Gives[o] \cap Observable \cap UNION {Spends[x] : x \in Operators} # {}
+
 AfterOutcome(m, o, outcome) ==
   LET seen == Gives[o] \cap Observable
       charged == Charged(m, o)
       suspected == outcome.facts
       doubted == AboveAll(suspected)
-  IN \* A person's step has no key: its success says nothing of an earlier attempt.
-     CASE outcome.kind = "established" ->
-            FoundHeld(Spent(IF Operator[o].human THEN m ELSE [m EXCEPT !.unsettled = @ \ {o}],
+  IN CASE outcome.kind = "established" ->
+            FoundHeld(Spent(IF StaysOpen(o) THEN m ELSE [m EXCEPT !.unsettled = @ \ {o}],
                             Operator[o].consumes),
                       Gives[o])
        [] outcome.kind = "retry" -> charged

@@ -95,28 +95,41 @@ const whole = (
     goal: ["b-out"],
   });
 
-const broken = (ceremony: Ceremony, faulty = true): string[] => {
-  const result = check(ceremony, faulty ? { controller } : {});
+const broken = (
+  ceremony: Ceremony,
+  by: Controller | null = controller,
+): string[] => {
+  const result = check(ceremony, by ? { controller: by } : {});
   assert.equal(result.complete, true);
   return result.violations.map(({ property }) => property).sort();
+};
+
+/** The same, and it takes what a step has spent for gone though it may come back. */
+const forgets: Controller = {
+  decide: controller.decide,
+  absorb: (compiled, mind, observation) => {
+    const next = absorb(compiled, mind, observation);
+    return { ...next, absent: next.absent | next.mayReturn, mayReturn: 0 };
+  },
 };
 
 /** What the whole breaks and what it breaks with the part summarized. */
 function compare(
   part: Ceremony,
   makes: readonly string[],
+  by: Controller = controller,
 ): { whole: string[]; summarized: string[] } {
   // The part is sound, and so are both with the kernel's own controller.
-  assert.deepEqual(broken(part), []);
-  assert.deepEqual(broken(whole(part, part.operators, makes), false), []);
+  assert.deepEqual(broken(part, by), []);
+  assert.deepEqual(broken(whole(part, part.operators, makes), null), []);
   assert.deepEqual(
-    broken(whole(part, { part: summarize(part) }, makes), false),
+    broken(whole(part, { part: summarize(part) }, makes), null),
     [],
   );
-  const summary = summarize(part, { controller });
+  const summary = summarize(part, { controller: by });
   return {
-    whole: broken(whole(part, part.operators, makes)),
-    summarized: broken(whole(part, { part: summary }, makes)),
+    whole: broken(whole(part, part.operators, makes), by),
+    summarized: broken(whole(part, { part: summary }, makes), by),
   };
 }
 
@@ -163,7 +176,7 @@ test("a lost write inside a part that brings back what the part spent is reporte
       }),
     },
   );
-  const { whole: all, summarized } = compare(part, ["a-seam"]);
+  const { whole: all, summarized } = compare(part, ["a-seam"], forgets);
   assert.ok(all.includes("belief-sound"));
   for (const property of all) assert.ok(summarized.includes(property));
 });
@@ -307,9 +320,9 @@ for (const [how, first, second] of [
   test(`the steps left of a part go on once the rest has made what the first one could not: it ${how}`, () => {
     const part = registers(first, second);
     assert.deepEqual(broken(part), []);
-    assert.deepEqual(broken(spentAndWanted(part, part.operators), false), []);
+    assert.deepEqual(broken(spentAndWanted(part, part.operators), null), []);
     assert.deepEqual(
-      broken(spentAndWanted(part, { part: summarize(part) }), false),
+      broken(spentAndWanted(part, { part: summarize(part) }), null),
       [],
     );
     assert.deepEqual(twice(spentAndWanted(part, part.operators)), [
@@ -332,7 +345,7 @@ test("a part whose step is a summary keeps the order of the steps inside it", ()
   const part = partOf({ "a-first": seen(), "a-seam": found }, twoSteps);
   const around = (by: { controller?: Controller }): Ceremony =>
     whole(part, { part: summarize(nested(part, by), by) }, ["a-seam"]);
-  assert.deepEqual(broken(around({}), false), []);
+  assert.deepEqual(broken(around({}), null), []);
   assert.deepEqual(broken(whole(part, part.operators, ["a-seam"])), [
     "terminates",
   ]);
@@ -369,7 +382,7 @@ for (const [how, first] of [
     const part = registers(first);
     const around = (by: { controller?: Controller }): Ceremony =>
       spentAndWanted(part, { part: summarize(nested(part, by), by) });
-    assert.deepEqual(broken(around({}), false), []);
+    assert.deepEqual(broken(around({}), null), []);
     const whole = broken(spentAndWanted(part, part.operators));
     assert.ok(whole.includes("no-duplicate-effect"));
     const reported = broken(around({ controller }));
@@ -407,7 +420,7 @@ for (const [what, makes, requires] of [
         },
         all,
       );
-    assert.deepEqual(broken(helped(part.operators), false), []);
+    assert.deepEqual(broken(helped(part.operators), null), []);
     if (makes === "a-reg") {
       assert.deepEqual(twice(helped(part.operators)), ["no-duplicate-effect"]);
     }
@@ -421,8 +434,8 @@ test("a summary of one step may share what it makes, and does not go on once it 
     { "a-reg": found, "a-seam": { ...found, requires: ["a-reg"] } },
     { "a-both": make("a-seam", both) },
   );
-  for (const faulty of [false, true]) {
-    const by = faulty ? { controller } : {};
+  for (const faulty of [null, controller]) {
+    const by = faulty ? { controller: faulty } : {};
     const around = (operators: Record<string, OperatorDecl>): Ceremony =>
       whole(
         part,
