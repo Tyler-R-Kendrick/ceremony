@@ -43,7 +43,11 @@ const define = (decl: CeremonyDecl): Ceremony =>
 /** Whether a faulty controller mishandles the operator with this name. */
 type Mine = (id: string) => boolean;
 
-/** Gives up on the steps that make a fact once that fact is found gone. */
+/**
+ * Gives up on the steps that make a fact once another step finds it gone. A
+ * probe that does is no reason to: the vault may drop a part's goal just before
+ * success reads it, so what a probe finds then shows in the part alone.
+ */
 const givesUp = (mine: Mine): Controller => ({
   decide,
   absorb: (compiled, mind, observation) => {
@@ -59,17 +63,12 @@ const givesUp = (mine: Mine): Controller => ({
   },
 });
 
-/** What was believed to hold and has just been found gone. */
+/** What was believed to hold and a step has just reported gone. */
 function goneBy(
   compiled: Compiled,
   mind: Mind,
   observation: Parameters<typeof absorb>[2],
 ): number {
-  if (observation.kind === "probe") {
-    return observation.result === "absent"
-      ? mind.held & (1 << observation.fact)
-      : 0;
-  }
   if (observation.kind !== "act") return 0;
   const outcome =
     compiled.operators[observation.op]?.outcomes[observation.outcome];
