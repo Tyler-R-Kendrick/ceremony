@@ -310,7 +310,7 @@ jobs:
           - src/kernel/run.ts
           - src/kernel/interface/prove.ts
           - src/kernel/interface/algebras.ts
-        part: [conditions, blocks, literals, rest]
+        part: [conditions, blocks, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

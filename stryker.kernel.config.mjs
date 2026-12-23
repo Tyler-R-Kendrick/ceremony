@@ -70,12 +70,12 @@ const quickFirst = [
 const parts = {
   conditions: ["ConditionalExpression"],
   blocks: ["BlockStatement", "EqualityOperator", "LogicalOperator"],
-  literals: ["ArrayDeclaration", "StringLiteral"],
 };
 const named = Object.values(parts).flat();
 /** Every other mutator of Stryker's. One missing here runs in every part. */
 const others = [
   "ArithmeticOperator",
+  "ArrayDeclaration",
   "ArrowFunction",
   "AssignmentOperator",
   "BooleanLiteral",
@@ -84,6 +84,7 @@ const others = [
   "ObjectLiteral",
   "OptionalChaining",
   "Regex",
+  "StringLiteral",
   "UnaryOperator",
   "UpdateOperator",
 ];
