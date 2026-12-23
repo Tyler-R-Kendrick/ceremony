@@ -114,6 +114,11 @@ function declaration<F extends Facts, O extends Operators>(
     );
   const operator = (id: string): string => {
     const op = operators[id] as Operators[string];
+    if (op.inside !== undefined || op.order !== undefined) {
+      throw new Error(
+        `${id} stands for a part, and the module has no steps inside a step`,
+      );
+    }
     const human = op.actor === "human";
     const outcomes = Object.entries(op.outcomes).map(([tag, { effect }]) => {
       const suspected = effect.kind === "invalidates" ? effect.facts : [];
@@ -307,11 +312,12 @@ Charged(m, o) ==
   [m EXCEPT !.spent[o] = @ + 1,
             !.blocked = IF m.spent[o] + 1 < Operator[o].attempts THEN @ ELSE @ \cup {o}]
 
-\* One belief reported stale.  Past the budget the run stops.
+\* One belief reported stale.  Past the budget the run stops, and believes the
+\* last report as it did the others.
 Stale(m, suspected, after) ==
   IF m.staleReports + 1 < StaleReports
   THEN [after EXCEPT !.staleReports = m.staleReports + 1]
-  ELSE [m EXCEPT !.staleReports = @ + 1, !.ended = "unstable:" \o Join(suspected)]
+  ELSE [after EXCEPT !.staleReports = m.staleReports + 1, !.ended = "unstable:" \o Join(suspected)]
 
 AfterProbeHeld(m, f) == FoundHeld(m, {f})
 

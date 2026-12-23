@@ -8,7 +8,7 @@
  * call these functions; only the world differs between them.
  */
 import { bits, type Compiled, type CompiledOperator } from "./ceremony.js";
-import { plan } from "./plan.js";
+import { plan, type Plan } from "./plan.js";
 
 export type Failure =
   | {
@@ -170,10 +170,9 @@ function withoutRepeats(compiled: Compiled, mind: Mind): Mind {
  */
 export function decide(compiled: Compiled, mind: Mind): Command {
   if (mind.terminal !== null) return { kind: "fail", failure: mind.terminal };
-  const usable = compiled.allOperators & ~mind.blocked;
   const unknown = unknownFacts(compiled, mind);
   const optimistic = mind.held | closeBelow(compiled, unknown);
-  const best = plan(compiled, optimistic, usable);
+  const best = planToGo(compiled, mind);
   if (best === null) {
     return {
       kind: "fail",
@@ -274,12 +273,11 @@ function reportStale(
   apply: (counted: Mind) => Mind,
 ): Mind {
   const staleReports = mind.staleReports + 1;
-  if (staleReports < compiled.staleReports) {
-    return apply({ ...mind, staleReports });
-  }
+  // The report that ends the run is believed too.
+  const told = apply({ ...mind, staleReports });
+  if (staleReports < compiled.staleReports) return told;
   return {
-    ...mind,
-    staleReports,
+    ...told,
     terminal: {
       kind: "unstable",
       facts: bits(suspected).map((f) => compiled.factNames[f] as string),
@@ -421,6 +419,16 @@ function learn(
   }
 }
 
+/** The cheapest plan that is left where every fact still open to a probe holds. */
+export function planToGo(compiled: Compiled, mind: Mind): Plan | null {
+  const unknown = unknownFacts(compiled, mind);
+  return plan(
+    compiled,
+    mind.held | closeBelow(compiled, unknown),
+    compiled.allOperators & ~mind.blocked,
+  );
+}
+
 /**
  * A measure that strictly decreases on every controller step, in dictionary
  * order, except where a probe finds again a fact that was held and only its
@@ -441,12 +449,7 @@ export function rank(compiled: Compiled, mind: Mind): readonly number[] {
   budget += compiled.probeAttempts - mind.probeFailures;
   budget += compiled.staleReports - mind.staleReports;
   const unknown = unknownFacts(compiled, mind);
-  const optimistic = mind.held | closeBelow(compiled, unknown);
-  const toGo = plan(
-    compiled,
-    optimistic,
-    compiled.allOperators & ~mind.blocked,
-  );
+  const toGo = planToGo(compiled, mind);
   return [
     mind.terminal === null ? 1 : 0,
     budget,
