@@ -182,7 +182,11 @@ Scope, stated plainly:
   is run though the plan the ranking measure is taken from does without it. That
   is "terminates", and "belief-sound" too where the part spends what it made. It
   is reported in every such case, so also in some where the whole does not break
-  it; the kernel's own controller never runs a part so. That a check with the
+  it; the kernel's own controller never runs a part so. A part gives up when one
+  of its steps has. Where the rest can make what the part does, the checker also
+  lets such a part go on, as its other steps would. Lint refuses a summary beside
+  an operator that makes only some of what the part does (`summary-shared`),
+  since that operator could take turns with the steps inside. That a check with the
   summary reports what a check of the whole does is tested on random pairs and
   named examples under faulty controllers, not proved. Under a controller that
   decides from other beliefs than the ones it recorded, the check with the
@@ -215,7 +219,8 @@ Property tests carry the claims past the flows that happen to be declared:
   fault (`model-summaries.test.ts`, `model-summary-supplied.test.ts` for
   parts that need a fact the rest makes, `model-summary-faults.test.ts` for one
   step inside a part taking effect twice, `model-summary-order.test.ts` for one
-  that takes what a lost reply of the rest may have made for absent, and
+  that takes what a lost reply of the rest may have made for absent and for the
+  steps left of a part that gave up, and
   `model-summary-goal.test.ts` for parts whose goal the rest finds gone). The
   pairs are limited in two ways: the rest shares with the part only what the
   summary names, and the part costs far more or far less than the rest, so no run
@@ -344,7 +349,8 @@ milliseconds, with a declared outcome that is unsure, retry, blocked or
 terminal, and only unsure where the step is not idempotent),
 `value-unchecked` (a fact a person establishes declares a validator),
 `shows-unbounded` (a fact an interface shows declares the longest value it can
-hold).
+hold), `summary-shared` (where a step stands for a summarized part, any other
+operator makes all of the facts it makes, or none).
 Warning: `given-fact`.
 
 ## Interfaces: the calculus

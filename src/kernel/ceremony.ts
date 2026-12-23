@@ -293,6 +293,11 @@ export interface OperatorDecl<
    * another. The checker reads it, and no controller does.
    */
   readonly order?: InnerOrder;
+  /**
+   * Only on what `summarize` makes, and only where it is more than one: how many
+   * steps this one stands for. Lint and the checker read it.
+   */
+  readonly steps?: number;
 }
 
 export const DEFAULT_ATTEMPTS = 3;
@@ -403,6 +408,8 @@ export interface CompiledOperator {
   readonly inside: readonly CompiledInnerEffect[];
   /** Set for a summarized part in which one step builds on another; null for any other. */
   readonly order: InnerOrder | null;
+  /** How many steps this one stands for: more than one only for a summarized part. */
+  readonly steps: number;
 }
 
 export interface Compiled {
@@ -594,6 +601,7 @@ function compile(decl: CeremonyDecl, issues: Issue[]): Compiled | null {
         madeBefore: inner.madeBefore,
       })),
       order: declared.order ?? null,
+      steps: declared.steps ?? 1,
     };
   });
 
@@ -824,6 +832,27 @@ export function validate(decl: CeremonyDecl): {
           "invalidates-required",
           subject,
           `outcome "${outcome.tag}" invalidates "${name(f)}", which the operator does not depend on`,
+        );
+      }
+    }
+
+    // The steps of the part could take turns with an operator that makes some of
+    // the same facts, and one step in their place cannot.
+    if (op.steps > 1) {
+      for (const other of compiled.operators) {
+        const shared = other.establishes & op.establishes;
+        if (
+          other.index === op.index ||
+          shared === 0 ||
+          shared === op.establishes
+        ) {
+          continue;
+        }
+        push(
+          "error",
+          "summary-shared",
+          subject,
+          `stands for ${op.steps} steps, and operator ${other.id} makes only some of what they do; summarize a part whose facts are made whole or not at all elsewhere, or check it unsummarized`,
         );
       }
     }
