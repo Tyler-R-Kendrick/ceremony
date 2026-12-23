@@ -63,10 +63,11 @@ reply that comes in after its lease is refused by the journal.
 two callers, seven entries and three ticks. A lease lasts one tick.
 
 **Left out.** Other runs on the same vault, for which `Relook` is there:
-`tests/kernel/store-compare.test.ts` plays two runs in every order. A person's
-step, which has no lease and whose stage is found
-through the vault; probes, which are leased and committed like steps; a vault
-write that was reported as failed and lands later.
+`tests/kernel/store-compare.test.ts` plays two runs in every order. The model
+has one value, so nothing rests on it: `tests/kernel/store-rest.test.ts` plays
+two runs with a value made from another. A person's step, which has no lease and
+whose stage is found through the vault; probes, which are leased and committed
+like steps; a vault write that was reported as failed and lands later.
 
 ## Custody.tla: values the vault should hold
 
@@ -86,7 +87,7 @@ it likes; a probe may fail; the environment may take the fact away once.
 | `Decide`                                       | `decide` in `policy.ts`                                                     |
 | `Act`                                          | the adapter and `settle` in `run.ts`; `established` and `unsure` in `learn` |
 | `ProbeFinds`, `ProbeFindsNothing`, `ProbeFails` | `probe` in `run.ts`; the three answers in `learn`                          |
-| `Find`                                         | the two `deps.vault.get(name)` in `inCustody`                               |
+| `Find`                                         | `together` in `inCustody`, before and after a probe                         |
 | `Dropped`                                      | the `lost` result in `inCustody`, and in `learn`                            |
 | `AfterReport`                                  | `reportStale` in `policy.ts`                                                |
 | `Give`                                         | what a step's adapter is given, or success                                  |
