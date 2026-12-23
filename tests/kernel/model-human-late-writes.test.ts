@@ -35,44 +35,14 @@ import { options, wellFormedDecl } from "./support.js";
 const appAccess = githubAppAccess as unknown as Ceremony;
 const userAccess = githubUserAccess as unknown as Ceremony;
 
-/** Where a copy of a person's unsettled steps is kept out of the checker's sight. */
-const ASIDE = 15;
-
 /**
- * The same controller, seen by a checker that takes every attempt at a
- * person's step for a new request. The checker reads `unsettled` as "carries
- * the same key", which is not so for these steps, so their bits are kept where
- * only the controller looks.
+ * The checker takes every attempt at a person's step for a new request, so the
+ * kernel's own controller is all these tests need.
  */
-function keylessForPeople(controller: Controller): Controller {
-  const people = (compiled: Compiled): number =>
-    compiled.operators.reduce(
-      (mask, op) => (op.human ? mask | (1 << op.index) : mask),
-      0,
-    );
-  const bring = (mind: Mind): Mind => ({
-    ...mind,
-    unsettled:
-      (mind.unsettled & ((1 << ASIDE) - 1)) | (mind.unsettled >> ASIDE),
-  });
-  return {
-    decide: (compiled, mind) => controller.decide(compiled, bring(mind)),
-    absorb: (compiled, mind, observation) => {
-      assert.ok(compiled.operators.length <= ASIDE);
-      const next = controller.absorb(compiled, bring(mind), observation);
-      const aside = next.unsettled & people(compiled);
-      return {
-        ...next,
-        unsettled: (next.unsettled & ~aside) | (aside << ASIDE),
-      };
-    },
-  };
-}
-
-const kernel = keylessForPeople({ decide, absorb });
+const kernel: Controller = { decide, absorb };
 
 /** Leaves a step in the plan whatever became of its last attempt. */
-const asksAgain = keylessForPeople({
+const asksAgain: Controller = {
   decide,
   absorb: (compiled, mind, observation) => {
     const next = absorb(compiled, mind, observation);
@@ -83,7 +53,7 @@ const asksAgain = keylessForPeople({
       ? next
       : { ...next, blocked: next.blocked & ~(1 << observation.op) };
   },
-});
+};
 
 test("asking a person again after a lost hand-off can leave two GitHub Apps", () => {
   const result = check(appAccess, { controller: asksAgain, faultDepth: 2 });

@@ -44,8 +44,8 @@ export const vouchers = defineCeremony({
       idempotent: false,
       attempts: 1,
       outcomes: {
-        bought: established(),
-        lost: unsure({ description: "No reply." }),
+        bought: established("Done."),
+        lost: unsure("No reply."),
       },
     }),
     bookWithPermit: operator({
@@ -54,7 +54,7 @@ export const vouchers = defineCeremony({
       establishes: ["booked"],
       actor: "machine",
       idempotent: true,
-      outcomes: { booked: established() },
+      outcomes: { booked: established("Done.") },
     }),
     bookWithVoucher: operator({
       description: "Book by spending the voucher.",
@@ -65,8 +65,8 @@ export const vouchers = defineCeremony({
       idempotent: true,
       cost: 9,
       outcomes: {
-        booked: established(),
-        used: invalidates(["voucher"], { description: "It was used." }),
+        booked: established("Done."),
+        used: invalidates(["voucher"], "It was used."),
       },
     }),
     buyVoucher: operator({
@@ -75,7 +75,7 @@ export const vouchers = defineCeremony({
       actor: "machine",
       idempotent: false,
       cost: 20,
-      outcomes: { bought: established() },
+      outcomes: { bought: established("Done.") },
     }),
     deliver: operator({
       description: "Order the delivery for the booking.",
@@ -84,8 +84,8 @@ export const vouchers = defineCeremony({
       actor: "machine",
       idempotent: true,
       outcomes: {
-        ordered: established(),
-        cancelled: invalidates(["booked"], { description: "No booking." }),
+        ordered: established("Done."),
+        cancelled: invalidates(["booked"], "No booking."),
       },
     }),
   },
