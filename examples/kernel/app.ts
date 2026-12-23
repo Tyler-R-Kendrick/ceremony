@@ -7,12 +7,14 @@
 import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
 import {
   measure,
+  MEASURE,
   SHEET_DOMAIN,
   sheetLayout,
   type Box,
 } from "../../src/kernel/interface/sheet.js";
 import type { PageRequest } from "./server.js";
 import { ceremonyStep, type StepAnswer } from "./step.js";
+import { wakeAt } from "./wake.js";
 
 createParts(ceremonyStep, {
   root: { tag: "ceremony-step", api: ["answer", "setField", "isAnswered"] },
@@ -26,7 +28,12 @@ type Busy = { readonly status: "busy"; readonly until: number };
 type Status = Busy | Settled;
 
 type Settled =
-  | { readonly status: "awaiting"; readonly request: PageRequest }
+  | {
+      readonly status: "awaiting";
+      readonly request: PageRequest;
+      /** When the request closes, on the host's clock. */
+      readonly wakeAt?: number;
+    }
   | { readonly status: "success"; readonly leftBehind: readonly string[] }
   | {
       readonly status: "failed";
@@ -39,6 +46,9 @@ const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
 const SCALES = [1, 1.5, 2];
 let scale = 1;
 let current: Settled | null = null;
+/** How many times something was done on the page: an answer or an event. */
+let acts = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** How long to wait before asking again about a step another caller is on. */
 const ASK_AGAIN_MS = 500;
@@ -49,6 +59,7 @@ async function send(path: string, body: unknown): Promise<Status> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (!response.ok) throw new Error(`the host answered ${response.status}`);
   return (await response.json()) as Status;
 }
 
@@ -61,6 +72,8 @@ async function post(
   path: "/api/advance" | "/api/world",
   body: unknown,
 ): Promise<Settled> {
+  acts += 1;
+  clearTimeout(timer);
   document.body.dataset.phase = "working";
   const again = path === "/api/world" ? {} : body;
   let status = await send(path, body);
@@ -109,6 +122,49 @@ function widestCharacter(): number {
   return widest;
 }
 
+/**
+ * The least a character takes on average over any `MEASURE + 1` in a row of
+ * `words`, drawn as body text, as a share of the font size. Shorter words fill
+ * no such line and are measured whole.
+ */
+function narrowestLine(words: string): number {
+  const text = document.createElement("p");
+  text.textContent = words;
+  text.style.cssText = "position: absolute; white-space: nowrap";
+  stage.append(text);
+  const node = text.firstChild as Text;
+  const length = Math.min(MEASURE + 1, node.length);
+  let least = Number.POSITIVE_INFINITY;
+  for (const size of SCALES) {
+    stage.style.setProperty("--scale", String(size));
+    const em = Number.parseFloat(getComputedStyle(text).fontSize);
+    const widths = Array.from({ length: node.length }, (_, index) => {
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      return range.getBoundingClientRect().width;
+    });
+    for (let from = 0; from + length <= widths.length; from += 1) {
+      const line = widths.slice(from, from + length);
+      const sum = line.reduce((total, width) => total + width, 0);
+      least = Math.min(least, sum / length / em);
+    }
+  }
+  text.remove();
+  return least;
+}
+
+const narrowestLines = new Map<string, number>();
+/** `narrowestLine`, measured once for each body the page draws. */
+function narrowOf(words: string): number {
+  let narrow = narrowestLines.get(words);
+  if (narrow === undefined) {
+    narrow = narrowestLine(words);
+    narrowestLines.set(words, narrow);
+  }
+  return narrow;
+}
+
 const [narrowest, widest] = SHEET_DOMAIN.advance as readonly [number, number];
 /**
  * What the layout is told a character takes. The page's fonts are the
@@ -116,14 +172,10 @@ const [narrowest, widest] = SHEET_DOMAIN.advance as readonly [number, number];
  */
 const advance = Math.max(narrowest, widestCharacter());
 stage.dataset.advance = String(advance);
-/**
- * A font wider than the layout is proved for still gets the lines it needs;
- * only the other rules are then not known to hold.
- */
-const domain = {
-  ...SHEET_DOMAIN,
-  advance: [narrowest, Math.max(widest, advance)],
-} as const;
+const [leastNarrow, mostNarrow] = SHEET_DOMAIN.narrow as readonly [
+  number,
+  number,
+];
 
 function place(el: HTMLElement, name: string, box: Box): void {
   el.dataset.box = name;
@@ -141,6 +193,10 @@ function draw(): void {
   const status = current;
   if (status === null) return;
   stage.replaceChildren();
+  const narrow =
+    status.status === "awaiting" && status.request.interface.body.length > 0
+      ? Math.min(mostNarrow, narrowOf(status.request.interface.body))
+      : mostNarrow;
   stage.style.setProperty("--scale", String(scale));
   if (status.status !== "awaiting") {
     document.body.dataset.phase = "ended";
@@ -166,7 +222,13 @@ function draw(): void {
   const spec = request.interface;
   const shown = Object.entries(request.shown);
   const layout = sheetLayout(spec, {
-    domain,
+    // A font wider than the layout is proved for still gets the lines it
+    // needs, and a body of narrower letters still a short enough line; only
+    // the other rules are then not known to hold.
+    domain: {
+      advance: [narrowest, Math.max(widest, advance)],
+      narrow: [Math.min(leastNarrow, narrow), mostNarrow],
+    },
     longest: Object.fromEntries(
       shown.map(([name, { longest }]) => [name, longest]),
     ),
@@ -175,6 +237,7 @@ function draw(): void {
     width: stage.clientWidth,
     scale,
     advance,
+    narrow,
     ...Object.fromEntries(
       shown.map(([name, { text }]) => [`length:${name}`, text.length]),
     ),
@@ -244,6 +307,34 @@ function draw(): void {
 function show(status: Settled): void {
   current = status;
   draw();
+  wakeWith(status);
+}
+
+/**
+ * Ask where the run stands when its request closes, with nobody acting. Where
+ * it has not closed yet nothing is drawn again, so what a person has typed
+ * stays. What comes back after they have acted is out of date and is dropped.
+ */
+function wakeWith(status: Settled): void {
+  clearTimeout(timer);
+  if (status.status !== "awaiting" || status.wakeAt === undefined) return;
+  const before = acts;
+  const again = (at: number): void => {
+    timer = wakeAt(at, () => void ask(), ASK_AGAIN_MS);
+  };
+  const ask = async (): Promise<void> => {
+    const next = await send("/api/advance", {}).catch(() => undefined);
+    if (acts !== before) return;
+    // Busy, or no answer from the host: ask again soon.
+    if (next === undefined || next.status === "busy") again(0);
+    else if (
+      next.status === "awaiting" &&
+      next.request.requestId === status.request.requestId
+    )
+      again(next.wakeAt ?? 0);
+    else show(next);
+  };
+  timer = wakeAt(status.wakeAt, () => void ask());
 }
 
 new ResizeObserver(() => draw()).observe(stage);
