@@ -29,11 +29,12 @@ one step makes it, another uses it and may report it bad, which drops it.
 | ---------------------------------- | --------------------------------------------------------------------------- |
 | `Read`, `LookForDue`, `LeaseCheck` | the start of `advance`: `journal.read()`, `due`, `out` and `releasedKey`     |
 | `ClaimDue`, `Again`                | `if (due !== undefined)` in `drive`: the claim, then the stage read once more |
-| `Apply`, `Unstage`                 | `apply`                                                                      |
+| `Apply`, `Unstage`                 | `apply`: the change over the version the stage names; the stage dropped       |
+| `Relook`, `Confirm`, `Store`       | `apply`: `while (made && !done)`, for a value refused that was just made      |
 | `Tidy`, `Sweep`                    | `sweep`, on a restart and in `commit`                                        |
 | `Recover`                          | `if (mind.pending !== null)`, for a machine step                             |
 | `Free`                             | `if (released) await deps.vault.delete(releasedKey)`                         |
-| `BeginStep`, `Call`, `Reply`       | the main loop: `decide`, the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
+| `Decide`, `BeginStep`, `Call`, `Reply` | the main loop: `decide` and the version `inCustody` reads; the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
 | `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
 | `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
 
@@ -43,18 +44,27 @@ one step makes it, another uses it and may report it bad, which drops it.
 | `staged`, `released`, `key` | the vault's `#staged:` and `#released:` keys, and the value |
 | `due[c]`, `over[c]`        | `due`; `out.owner` when `released` is true                 |
 | `cur[c]`, `until[c]`       | the ending `commit` is given; the last lease written        |
+| `ver`                      | `vault.version` of the key                                 |
+| `seen[c]`                  | `read` in the main loop; `now` in `apply`                  |
 
-**The limit.** The rules hold for callers that make their vault changes within
-their lease. `LimitLateVaultWrite` takes that assumption away and
-`VaultFollowsJournal` breaks: a change that lands after its lease undoes what a
-later caller stored. `docs/kernel.md` states this limit. A reply that comes
-in after its lease is no such change: the journal refuses it, and the rules
-hold with it.
+**Late changes.** `OneHandInVault` holds for callers that make their vault changes
+within their lease. `LateVaultWrite` takes that assumption away, and
+`VaultFollowsJournal` holds all the same: each change names the version it
+replaces, so one that lands after a later caller's is refused. In
+`BrokenNoCompare` the vault makes every change, and the rule breaks.
+The claim and the second look at the stage guard the same rule in their own
+way: with the comparison in the model it holds without them, so `BrokenNoClaim`
+and `BrokenNoLookAgain` take the comparison out as well. The claim is still what
+keeps callers out of the vault at the same moment (`BrokenNoClaimTwoHands`).
+`ReachLeaseRefusedChange` shows that late changes do come and are refused. A
+reply that comes in after its lease is refused by the journal.
 
 **Bounds.** Three callers, five journal entries and two ticks of the clock, or
 two callers, seven entries and three ticks. A lease lasts one tick.
 
-**Left out.** A person's step, which has no lease and whose stage is found
+**Left out.** Other runs on the same vault, for which `Relook` is there:
+`tests/kernel/store-compare.test.ts` plays two runs in every order. A person's
+step, which has no lease and whose stage is found
 through the vault; probes, which are leased and committed like steps; a vault
 write that was reported as failed and lands later.
 
@@ -81,8 +91,8 @@ it likes; a probe may fail; the environment may take the fact away once.
 | `AfterReport`                                  | `reportStale` in `policy.ts`                                                |
 | `Give`                                         | what a step's adapter is given, or success                                  |
 
-**Left out.** A page that is shown again while its request is open reads its
-values from the vault each time, and may find one missing. A lost reply takes
+**Left out.** What a page shows, which the vault keeps apart from the facts while
+its request is open (`keep` and `forgetPage` in `run.ts`). A lost reply takes
 effect at once or never; `model.ts` plays the ones that land late, and plays
 missing values for whole ceremonies.
 
