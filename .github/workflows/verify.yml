@@ -7,8 +7,8 @@ permissions:
   contents: read
 concurrency:
   # A push supersedes its own predecessor instead of queueing behind it. The
-  # eight jobs below expand to sixteen check runs, `mutation (schema)` alone
-  # measured at 79 to 83 minutes across three runs, so pushing three times in
+  # jobs below expand to more than twenty check runs, and one mutation job
+  # alone used to take 79 to 83 minutes, so pushing three times in
   # eleven minutes meant three full fleets competing for the same runners while
   # two of them verified commits nobody would ever merge. That happened during
   # the connect-drawer cascade and cost most of an afternoon's capacity.
@@ -69,6 +69,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run verify
       - uses: actions/upload-artifact@v4
@@ -97,6 +98,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npm run test:flows
       # Built even when a flow fails: a reviewer wants the page most when
@@ -183,6 +185,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: node --import tsx --test --test-concurrency=1 tests/browser-login-conformance.test.ts tests/browser-targets.e2e.test.ts tests/browser-session-lifetime.test.ts tests/browser-login-service.test.ts
   connector-mutation:
@@ -228,6 +231,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium firefox webkit
       # What machine this actually ran on.
       #
@@ -270,6 +274,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --project=chromium tests/browser/connection-plan.spec.ts tests/browser/ceremony.spec.ts
   kernel:
@@ -323,6 +328,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: scripts/steady-apt.sh
       - run: npx playwright install --with-deps chromium
       - run: npm run test:bombadil -- 90s
       - uses: actions/upload-artifact@v4
@@ -334,30 +340,37 @@ jobs:
     name: mutation (${{ matrix.target }})
     runs-on: ubuntu-24.04
     # ponytail: one worker for fixed fixture ports; parallelize after listener isolation.
-    # Halving workers doubles only the whole-job budget, not test deadlines or thresholds.
-    # `schema` reruns every test that reaches src/core/schema.ts once per
-    # mutant, so its time grows with the suite: about 80 minutes, then 101,
-    # then 104 to 108 across the connector stack, and past 120 once the
-    # device-authorization and authenticator suites landed. 180 leaves that
-    # growth room instead of cancelling a run that was going to pass.
-    # `resolution` went the same way: 49 minutes, then past 60 once the
-    # persistence and command suites grew (83 of 283 mutants tested at the
-    # cutoff, none survived).
-    timeout-minutes: ${{ matrix.target == 'connector-authoring' && 360 || matrix.target == 'schema' && 180 || matrix.target == 'resolution' && 120 || 60 }}
+    # Twenty minutes is the requirement for every one of these jobs. About five
+    # are fixed: install, then one pass over the whole suite without a mutant.
+    # scripts/stryker-fast-first.mjs keeps the rest short by trying the test
+    # file most likely to kill a mutant first. A target that still outgrows the
+    # limit gets more shards (`shard: i/n`), not more minutes.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: connector-authoring
+          - target: connector-authoring-1
             file: src/core/connector-authoring.ts
+            shard: 1/2
+          - target: connector-authoring-2
+            file: src/core/connector-authoring.ts
+            shard: 2/2
           - target: connector-contracts
             file: src/core/connector-contracts.ts
           - target: resolution
             file: src/core/resolution.ts
           - target: execution
             file: src/core/execution.ts
-          - target: schema
+          - target: schema-1
             file: src/core/schema.ts
+            shard: 1/3
+          - target: schema-2
+            file: src/core/schema.ts
+            shard: 2/3
+          - target: schema-3
+            file: src/core/schema.ts
+            shard: 3/3
           - target: environment
             file: src/server/environment.ts
           - target: storage
@@ -373,13 +386,12 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      # The mutation runner establishes an unmutated baseline over every
-      # discovered test file first, and the browser-login conformance and
-      # stale-target suites drive all three engines. Installing only Chromium
-      # made that baseline fail on a missing executable, which is not a
-      # mutation result and is not a reason to narrow what those suites cover.
-      - run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run test:mutation -- --mutate "${{ matrix.file }}"
+      # Two files of the baseline launch Chromium (`live-view` and
+      # `recorded-ceremony-host`); the suites that drive Firefox and WebKit are
+      # not in this profile. The runner image ships Chrome, so Chromium's system
+      # libraries are there already and nothing is asked of apt.
+      - run: npx playwright install chromium
+      - run: npm run test:mutation -- --mutate "${{ matrix.file }}" --shard "${{ matrix.shard || '1/1' }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
