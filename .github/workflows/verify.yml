@@ -297,9 +297,8 @@ jobs:
     # The kernel's mutation test, whole and with its threshold of 80 per cent.
     # No job may take more than twenty minutes, so each takes one file and one
     # kind of mutant; stryker.kernel.config.mjs says which kinds a part is.
-    # On four cores shared with other work the longest of these took nine and a
-    # half minutes (run.ts) and the shortest three, of which one and a half to
-    # two and a half go to the tests without a mutant.
+    # Each job first runs every kernel test once without a mutant, so a slow
+    # kernel test lengthens all of them.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -311,7 +310,7 @@ jobs:
           - src/kernel/run.ts
           - src/kernel/interface/prove.ts
           - src/kernel/interface/algebras.ts
-        part: [conditions, blocks, rest]
+        part: [conditions, blocks, literals, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
