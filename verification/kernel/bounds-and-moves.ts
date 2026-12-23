@@ -13,7 +13,9 @@
  * - generated declarations under changing bounds, a third of them with a
  *   stale budget of one and a third with every input spent;
  * - for each move in `moves`, a declaration whose answer needs that move. The
- *   move is taken out of the module, and then the two have to differ.
+ *   move is taken out of the module, and then the two have to differ;
+ * - ceremonies in which a lost write brings back what another step spent, by a
+ *   step with an idempotency key and by a person's step, which has none.
  *
  * JOBS sets how many TLC runs go side by side (default 3), FUZZ_SEED what is
  * generated, ONLY a part of the name of the rows to run.
@@ -35,6 +37,7 @@ import {
 } from "../../src/kernel/index.js";
 import * as exported from "../../src/kernel/flows/index.js";
 import { unchecked, wellFormedDecl } from "../../tests/kernel/support.js";
+import { byHand, vouchers } from "../../tests/kernel/vouchers.js";
 import { mistakes } from "./mistakes.js";
 import { answerOf, answerOfCheck, breaks, differences } from "./tlc.js";
 
@@ -296,9 +299,21 @@ const moveRows: Row[] = Object.entries(moves).map(([name, move]) => ({
   },
 }));
 
+const spentRows: Row[] = (
+  [
+    ["with a key", vouchers],
+    ["asked of a person", byHand(true, 3)],
+    ["asked of a person once", byHand(false, 3)],
+  ] as const
+).map(([name, ceremony]) => ({
+  name: `spent, then made by a lost write: ${name}`,
+  run: () => compare(ceremony, { invalidations: 1 }),
+}));
+
 const only = process.env.ONLY ?? "";
 const waiting = [
   ...moveRows,
+  ...spentRows,
   ...mistakeRows,
   ...generated(),
   ...flowRows,
