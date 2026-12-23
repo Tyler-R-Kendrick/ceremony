@@ -307,11 +307,12 @@ Charged(m, o) ==
   [m EXCEPT !.spent[o] = @ + 1,
             !.blocked = IF m.spent[o] + 1 < Operator[o].attempts THEN @ ELSE @ \cup {o}]
 
-\* One belief reported stale.  Past the budget the run stops.
+\* One belief reported stale.  Past the budget the run stops, and believes the
+\* last report as it did the others.
 Stale(m, suspected, after) ==
   IF m.staleReports + 1 < StaleReports
   THEN [after EXCEPT !.staleReports = m.staleReports + 1]
-  ELSE [m EXCEPT !.staleReports = @ + 1, !.ended = "unstable:" \o Join(suspected)]
+  ELSE [after EXCEPT !.staleReports = m.staleReports + 1, !.ended = "unstable:" \o Join(suspected)]
 
 AfterProbeHeld(m, f) == FoundHeld(m, {f})
 
