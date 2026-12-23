@@ -169,7 +169,9 @@ Scope, stated plainly:
   from the declaration alone. `verification/kernel/check.sh` asks TLC about
   every flow and compares the endings reached, the outcomes reported and the
   properties violated with what `check` found. A flow of more than 100,000
-  states is compared for every combination of up to four faults. The two share
+  states is compared for every combination of up to four faults.
+  `verification/kernel/bounds-and-moves.ts` compares every flow for runs of no
+  fault and of one, and generated declarations under changing bounds. The two share
   the declaration and this description of the rules, so a mistake in the
   description itself would be in both.
 - **What `recoverable` does not promise.** No controller can undo having spent
