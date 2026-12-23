@@ -23,7 +23,10 @@
  *
  * An operator that stands for a part (`OperatorDecl.inside`) takes effect twice
  * as soon as one step inside it does. Whether the part would run that step is
- * asked of the controller itself, with that step's facts as the goal.
+ * asked of the controller itself, with that step's facts as the goal. A part in
+ * which one step builds on another (`OperatorDecl.order`) must not run while the
+ * plan that the ranking measure is taken from does without it: the steps inside
+ * before the last would not lower the measure.
  *
  * With `controllers: 2` a machine step is no longer one transition. Its begin
  * entry, its call and its reply are apart, time passes between them, and a
@@ -59,6 +62,7 @@ import {
   DEFECT_TAG,
   freshMind,
   mindKey,
+  planToGo,
   rank,
   type Command,
   type Failure,
@@ -1427,6 +1431,27 @@ export function check<F extends Facts, O extends Operators>(
           id,
           `${op.id} is about to run`,
         );
+      }
+      if (
+        op.order !== null &&
+        planToGo(compiled, mind)?.steps.includes(op.index) !== true
+      ) {
+        report(
+          all,
+          "terminates",
+          `${op.id} runs though the plan to go does without it, so a step inside it need not lower the ranking measure`,
+          id,
+          `${op.id} is about to run`,
+        );
+        if (op.order.spends) {
+          report(
+            all,
+            "belief-sound",
+            `${op.id} runs though the plan to go does without it, so a write lost inside it may bring back what a step inside it has spent`,
+            id,
+            `${op.id} is about to run`,
+          );
+        }
       }
     }
 

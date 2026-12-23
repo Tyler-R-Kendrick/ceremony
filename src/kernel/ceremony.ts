@@ -275,6 +275,12 @@ export interface InnerEffect<Est extends string = string> {
   readonly madeBefore: boolean;
 }
 
+/** How a part, for which one operator stands, gets from its first step to its last. */
+export interface InnerOrder {
+  /** One of its steps spends what another one makes. */
+  readonly spends: boolean;
+}
+
 export interface OperatorDecl<
   Est extends string = string,
   Req extends string = string,
@@ -301,6 +307,11 @@ export interface OperatorDecl<
    * happen twice. The checker reads it, and no controller does.
    */
   readonly inside?: readonly InnerEffect<Est>[];
+  /**
+   * Only on what `summarize` makes, and only where one step inside builds on
+   * another. The checker reads it, and no controller does.
+   */
+  readonly order?: InnerOrder;
 }
 
 export const DEFAULT_ATTEMPTS = 3;
@@ -409,6 +420,8 @@ export interface CompiledOperator {
   readonly outcomeIndex: ReadonlyMap<string, number>;
   /** Steps inside a summarized part that must not take effect twice; empty for any other. */
   readonly inside: readonly CompiledInnerEffect[];
+  /** Set for a summarized part in which one step builds on another; null for any other. */
+  readonly order: InnerOrder | null;
 }
 
 export interface Compiled {
@@ -599,6 +612,7 @@ function compile(decl: CeremonyDecl, issues: Issue[]): Compiled | null {
         human: inner.actor === "human",
         madeBefore: inner.madeBefore,
       })),
+      order: declared.order ?? null,
     };
   });
 
