@@ -10,8 +10,9 @@ const base = JSON.parse(
  *
  * The kernel's tests are mostly properties, and a property that passes
  * whether or not a line is there says nothing about that line. This run
- * mutates the policy, the planner, the runner and the interface prover and
- * requires that at least 80 per cent of the mutants make a kernel test fail.
+ * mutates the policy, the planner, the runner, summaries, the access a flow is
+ * asked for and the interface prover, and requires that at least 80 per cent
+ * of the mutants make a kernel test fail.
  *
  * Whole files, not guarded line ranges: every line in these files decides
  * what a ceremony may do or what an interface is proved to show.
@@ -94,7 +95,23 @@ const others = [
   "UpdateOperator",
 ];
 
-const part = process.env.KERNEL_MUTANTS;
+/*
+ * A mutant of summarize.ts that no quick test kills waits for minutes of model
+ * checking, so its jobs are smaller and take ranges of lines. A range has to end
+ * where a function does, or the mutants across its edge are dropped unseen.
+ */
+for (const arg of process.argv) {
+  const [, file, to] = arg.match(/^(src\/kernel\/.*):\d+-(\d+)$/) ?? [];
+  if (file === undefined) continue;
+  const text = readFileSync(new URL(file, import.meta.url), "utf8");
+  const lines = text.split("\n");
+  const ends = lines.length === Number(to) || lines[Number(to) - 1] === "}";
+  assert.ok(ends, `${arg} ends inside a function`);
+}
+
+/** "all" is every mutant of a file or range that is small enough for one job. */
+const given = process.env.KERNEL_MUTANTS;
+const part = given === "all" ? undefined : given;
 if (part !== undefined) {
   const names = [...Object.keys(parts), "rest"];
   assert.ok(names.includes(part), `KERNEL_MUTANTS is one of ${names}`);
@@ -119,6 +136,8 @@ export default {
     "src/kernel/policy.ts",
     "src/kernel/plan.ts",
     "src/kernel/run.ts",
+    "src/kernel/summarize.ts",
+    "src/kernel/flows/access.ts",
     "src/kernel/interface/prove.ts",
     "src/kernel/interface/algebras.ts",
   ],
