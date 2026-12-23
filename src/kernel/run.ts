@@ -19,6 +19,11 @@
  * callers that resume at once only one touches the vault. A caller that fails
  * without dying gives its lease up.
  *
+ * Other runs may use the same vault. A change that rests on what was read there
+ * names the version it was read at, and is made only if that is still the one. So
+ * neither a finding that comes late nor a caller whose lease has ended undoes
+ * what somebody else has stored since.
+ *
  * A person's request may have a deadline. It is fixed in the journal when the
  * request is opened. There is no timer here: `advance` says when to wake the run,
  * and any call from that moment on records the declared outcome in place of
@@ -173,6 +178,8 @@ export type JournalEntry =
        * `RunDeps.now`, from which its request takes no answer.
        */
       readonly closesAt?: number;
+      /** On a person's step: which page the vault keeps for it, if any. */
+      readonly page?: string;
     }
   | {
       readonly seq: number;
@@ -203,10 +210,35 @@ export interface Journal {
   append(entry: JournalEntry): Promise<void>;
 }
 
+/**
+ * Where values are kept, by name. Any number of runs may share one.
+ *
+ * Every change of what is kept under a name gives that name a version it never
+ * had before, a deletion included. Deleting nothing is no change. A change that
+ * is told a version is made only if the name still has it, and the comparison and
+ * the change are one indivisible step for every user of the vault.
+ */
 export interface Vault {
-  get(fact: string): Promise<unknown>;
-  put(fact: string, value: unknown): Promise<void>;
-  delete(fact: string): Promise<void>;
+  get(name: string): Promise<unknown>;
+  /** The version of what is kept under `name`, also when that is nothing. */
+  version(name: string): Promise<string>;
+  /** Answers whether the change was made. Told no version, it always is. */
+  put(name: string, value: unknown, over?: string): Promise<boolean>;
+  /** Like `put`. */
+  delete(name: string, over?: string): Promise<boolean>;
+}
+
+/** By name: the version of a value when a decision was made on it. */
+type Versions = Readonly<Record<string, string>>;
+
+/**
+ * A probe's answer that a fact does not hold as this run needs it, with what is
+ * left of the value the vault has: that replaces the value instead of going.
+ * Only `asking` answers this. An adapter has no word for it.
+ */
+export interface Reduced {
+  readonly held: false;
+  readonly left: unknown;
 }
 
 export function memoryJournal(entries: JournalEntry[] = []): Journal {
@@ -221,16 +253,68 @@ export function memoryJournal(entries: JournalEntry[] = []): Journal {
   };
 }
 
+/** The versions somebody has asked for of what each map holds. */
+const versionsOf = new WeakMap<
+  Map<string, unknown>,
+  Map<string, { readonly value: unknown; readonly version: string }>
+>();
+
+/**
+ * A vault on `values`. Vaults on the same map share their versions. A name is
+ * given a version when it is asked for one, so nothing is remembered of a value
+ * that nobody compares.
+ */
 export function memoryVault(values = new Map<string, unknown>()): Vault {
-  return {
-    get: async (fact) => values.get(fact),
-    put: async (fact, value) => {
-      values.set(fact, value);
-    },
-    delete: async (fact) => {
-      values.delete(fact);
-    },
+  const versions = versionsOf.get(values) ?? new Map();
+  versionsOf.set(values, versions);
+  const versionNow = (name: string): string => {
+    const value = values.get(name);
+    let known = versions.get(name);
+    // The owner of the map may have changed it too.
+    if (known === undefined || !Object.is(known.value, value)) {
+      known = { value, version: globalThis.crypto.randomUUID() };
+      versions.set(name, known);
+    }
+    return known.version;
   };
+  const change = (
+    name: string,
+    over: string | undefined,
+    make: () => unknown,
+  ): boolean => {
+    if (over !== undefined && over !== versionNow(name)) return false;
+    // The next to ask is given a new version. Deleting nothing changes nothing.
+    if (make()) versions.delete(name);
+    return true;
+  };
+  return {
+    get: async (name) => values.get(name),
+    version: async (name) => versionNow(name),
+    put: async (name, value, over) =>
+      change(name, over, () => values.set(name, value)),
+    delete: async (name, over) => change(name, over, () => values.delete(name)),
+  };
+}
+
+/** The same plain data. Anything else is only the same as itself. */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  const kind = Object.getPrototypeOf(a) as unknown;
+  if (kind !== Object.getPrototypeOf(b)) return false;
+  if (kind !== Object.prototype && kind !== Array.prototype) return false;
+  const names = Object.keys(a);
+  return (
+    names.length === Object.keys(b).length &&
+    names.every(
+      (name) =>
+        Object.hasOwn(b, name) &&
+        sameData(
+          (a as Record<string, unknown>)[name],
+          (b as Record<string, unknown>)[name],
+        ),
+    )
+  );
 }
 
 export interface InterfaceRequest {
@@ -408,6 +492,15 @@ export async function advance<F extends Facts, O extends Operators>(
     readonly values: Readonly<Record<string, unknown>>;
     /** Facts whose values are dropped. */
     readonly gone: readonly string[];
+    /** The version each of these changes replaces. */
+    readonly over?: Versions;
+  }
+  /** What an open page shows, kept as long as it is open. */
+  interface Page {
+    readonly id: string;
+    readonly shows: Readonly<Record<string, unknown>>;
+    /** Of the facts an answer may drop, when the page was opened. */
+    readonly over: Versions;
   }
   interface Found {
     readonly key: string;
@@ -458,6 +551,8 @@ export async function advance<F extends Facts, O extends Operators>(
    * so, and the one it was taking over from, whose lease may still be the last.
    */
   const releasedKey = `#released:${deps.runId}`;
+  /** A run has one page open at a time. */
+  const pageKey = `#page:${deps.runId}`;
 
   // Someone else's step, not a crash: nothing is written and nothing is run.
   const tail = entries.at(-1);
@@ -485,7 +580,13 @@ export async function advance<F extends Facts, O extends Operators>(
 
   const write = async (
     entry:
-      | { kind: "begin"; work: JournalWork; lease?: Lease; closesAt?: number }
+      | {
+          kind: "begin";
+          work: JournalWork;
+          lease?: Lease;
+          closesAt?: number;
+          page?: string;
+        }
       | { kind: "end"; result: JournalResult; stage?: string; lease?: Lease }
       | { kind: "claim"; lease: Lease },
   ): Promise<void> => {
@@ -496,6 +597,44 @@ export async function advance<F extends Facts, O extends Operators>(
       full.kind === "end"
         ? absorb(compiled, mind, toObservation(compiled, full.result))
         : replay(compiled, entries);
+  };
+
+  /** Rejects when another caller has moved the run on. */
+  const stillLast = async (): Promise<void> => {
+    const { length } = await deps.journal.read();
+    if (length !== entries.length) {
+      throw new JournalConflict(entries.length, length);
+    }
+  };
+
+  /**
+   * Called just before a page's begin entry and just after it. The first keeps
+   * the page for whoever finds that entry after a crash. Another caller that
+   * tried for the same entry may have written its own page over it, or be about
+   * to: the second puts this one back, and changes the version that caller read.
+   */
+  const keep = async (page: Page): Promise<void> => {
+    for (let done = false; !done;) {
+      const over = await deps.vault.version(pageKey);
+      await stillLast();
+      done = await deps.vault.put(pageKey, page, over);
+    }
+  };
+
+  /** Drop the page of a request that is closed. */
+  const forgetPage = async (): Promise<void> => {
+    const over = await deps.vault.version(pageKey);
+    if ((await deps.vault.get(pageKey)) === undefined) return;
+    await stillLast();
+    await deps.vault.delete(pageKey, over);
+  };
+
+  const versionsNow = async (
+    names: readonly string[],
+  ): Promise<Record<string, string>> => {
+    const versions: Record<string, string> = {};
+    for (const name of names) versions[name] = await deps.vault.version(name);
+    return versions;
   };
 
   const drive = async (): Promise<RunStatus> => {
@@ -549,10 +688,45 @@ export async function advance<F extends Facts, O extends Operators>(
       return bits(gone).map(factName);
     };
 
-    const apply = async ({ key, stage }: Found): Promise<void> => {
-      for (const name of stage.gone) await deps.vault.delete(name);
+    /**
+     * Facts whose values some outcome of a step drops. One that the step only
+     * makes is left out: what it makes is newer than whatever is stored while it
+     * runs, and replaces that.
+     */
+    const mayGo = (op: CompiledOperator): string[] => {
+      const dropped = op.outcomes.reduce(
+        (mask, { facts }) => mask | facts,
+        op.consumes,
+      );
+      const gone = bits(dropped).reduce(
+        (mask, fact) => mask | (compiled.above[fact] as number),
+        dropped,
+      );
+      return bits(gone & ~(op.establishes & ~op.requires)).map(factName);
+    };
+
+    /**
+     * A change whose version is gone is not made: somebody has stored something
+     * since, or this very change was made by the caller before.
+     * `made` says that this caller has just made the values. Another run may
+     * have dropped the one they replace meanwhile, which is no reason to lose
+     * them: where nothing is left they are stored, unless this run has gone on.
+     */
+    const apply = async (
+      { key, stage }: Found,
+      made: boolean,
+    ): Promise<void> => {
+      for (const name of stage.gone) {
+        await deps.vault.delete(name, stage.over?.[name]);
+      }
       for (const [name, value] of Object.entries(stage.values)) {
-        await deps.vault.put(name, value);
+        let done = await deps.vault.put(name, value, stage.over?.[name]);
+        while (made && !done) {
+          const now = await deps.vault.version(name);
+          if ((await deps.vault.get(name)) !== undefined) break;
+          if ((await deps.journal.read()).length !== entries.length) break;
+          done = await deps.vault.put(name, value, now);
+        }
       }
       await deps.vault.delete(key);
     };
@@ -562,27 +736,36 @@ export async function advance<F extends Facts, O extends Operators>(
      * vault in line with it. `found` is what another caller staged for this
      * very ending; without it the changes are staged here. When another caller
      * ended the work first, that ending stands and nothing of this one is kept.
+     * `read` has the versions of what the work rests on. Any other value is
+     * changed over the version it has now.
      */
     const commit = async (
       opened: number,
       result: WorkResult,
       values: Readonly<Record<string, unknown>> = {},
+      read: Versions = {},
       found?: Found,
     ): Promise<void> => {
       const [work, outcome] = ending(result);
       // A caller that was given up on may not write to the vault.
-      const length = (await deps.journal.read()).length;
-      if (length !== entries.length) {
-        throw new JournalConflict(entries.length, length);
-      }
+      await stillLast();
       const place = placeOf(work, opened);
       const other = found ?? (await stagedBefore(work, opened));
       const named = beganBy(opened) !== undefined;
       let mine: Found | undefined;
       if (found === undefined) {
-        const gone = goneWith(result);
-        if (Object.keys(values).length + gone.length > 0) {
-          mine = { key: `${place}:${owner}`, stage: { outcome, values, gone } };
+        // A value that is replaced does not go first: one change, one version.
+        const gone = goneWith(result).filter((name) => !(name in values));
+        const changed = [...gone, ...Object.keys(values)];
+        if (changed.length > 0) {
+          const over: Record<string, string> = {};
+          for (const name of changed) {
+            over[name] = read[name] ?? (await deps.vault.version(name));
+          }
+          mine = {
+            key: `${place}:${owner}`,
+            stage: { outcome, values, gone, over },
+          };
           if (!named) await deps.vault.put(place, owner);
           await deps.vault.put(mine.key, mine.stage);
         }
@@ -611,7 +794,9 @@ export async function advance<F extends Facts, O extends Operators>(
         throw error;
       }
       await sweep(work, opened, other, changes?.key);
-      if (changes !== undefined) await apply(changes);
+      if (changes !== undefined) {
+        await apply(changes, mine !== undefined && result.kind === "act");
+      }
     };
 
     /**
@@ -635,7 +820,8 @@ export async function advance<F extends Facts, O extends Operators>(
       op: CompiledOperator,
       opened: number,
       outcome: string,
-      values: Readonly<Record<string, unknown>> | undefined,
+      values?: Readonly<Record<string, unknown>>,
+      read?: Versions,
     ): Promise<void> => {
       const index = op.outcomeIndex.get(outcome);
       let tag = index === undefined ? DEFECT_TAG : outcome;
@@ -658,37 +844,12 @@ export async function advance<F extends Facts, O extends Operators>(
         opened,
         { kind: "act", operator: op.id, outcome: tag },
         accepted,
+        read,
       );
     };
 
-    /**
-     * A request is identified by where it was opened in the journal, so an
-     * answer to an earlier asking of the same question can never be taken for
-     * an answer to this one. `found` holds the values the interface shows when
-     * they have just been read; a request shown again reads them itself.
-     */
-    const request = async (
-      op: CompiledOperator,
-      attempt: number,
-      opened: number,
-      found?: Readonly<Record<string, unknown>>,
-    ): Promise<InterfaceRequest> => {
-      const spec = (ceremony.operators[op.id] as OperatorDecl)
-        .interface as InterfaceSpec;
-      const shows: Record<string, unknown> = { ...found };
-      if (found === undefined) {
-        for (const name of spec.shows ?? []) {
-          shows[name] = await deps.vault.get(name);
-        }
-      }
-      return {
-        requestId: `${deps.runId}:${op.id}:${opened}`,
-        operator: op.id,
-        attempt,
-        interface: spec,
-        shows,
-      };
-    };
+    const interfaceOf = (op: CompiledOperator): InterfaceSpec =>
+      (ceremony.operators[op.id] as OperatorDecl).interface as InterfaceSpec;
 
     /**
      * When the request opened at this journal position closes, and how. It has a
@@ -704,16 +865,30 @@ export async function advance<F extends Facts, O extends Operators>(
         : { at, outcome: expires.outcome };
     };
 
-    const awaiting = async (
+    /**
+     * A request is identified by where it was opened in the journal, so an
+     * answer to an earlier asking of the same question can never be taken for
+     * an answer to this one.
+     */
+    const idOf = (op: CompiledOperator, opened: number): string =>
+      `${deps.runId}:${op.id}:${opened}`;
+
+    const awaiting = (
       op: CompiledOperator,
       attempt: number,
       opened: number,
-      found?: Readonly<Record<string, unknown>>,
-    ): Promise<Extract<RunStatus, { status: "awaiting" }>> => {
+      shows: Readonly<Record<string, unknown>>,
+    ): RunStatus => {
       const deadline = deadlineOf(op, opened);
       return {
         status: "awaiting",
-        request: await request(op, attempt, opened, found),
+        request: {
+          requestId: idOf(op, opened),
+          operator: op.id,
+          attempt,
+          interface: interfaceOf(op),
+          shows,
+        },
         ...(deadline ? { wakeAt: deadline.at } : {}),
       };
     };
@@ -728,22 +903,30 @@ export async function advance<F extends Facts, O extends Operators>(
       });
       let result: "held" | "absent" | "error";
       let values: Readonly<Record<string, unknown>> = {};
+      // Whatever the probe says is about what is there now, and what rests on it.
+      const above = bits(compiled.above[fact] as number).map(factName);
+      const read = await versionsNow([...new Set([name, ...above])]);
+      const before = await deps.vault.get(name);
       try {
         const adapter = (
           deps.adapters.probes as Record<
             string,
-            (context: ProbeContext) => Promise<ProbeResult<unknown>>
+            (context: ProbeContext) => Promise<ProbeResult<unknown> | Reduced>
           >
         )[name];
         if (adapter === undefined) throw new Error(`no probe for "${name}"`);
         const seen = await adapter({ read: (other) => deps.vault.get(other) });
-        if (seen.held) {
+        if (seen.held || "left" in seen) {
           // Holding a fact means holding a value its validator accepts; any
           // other answer is broken and nothing of it is kept.
-          const value = await valueOf(name, seen.value);
+          const value = await valueOf(name, seen.held ? seen.value : seen.left);
           if (value.ok) {
-            values = { [name]: value.value };
-            result = "held";
+            // Storing again what is there would only change its version, and
+            // refuse a run that has found out more about it.
+            if (!sameData(before, value.value)) {
+              values = { [name]: value.value };
+            }
+            result = seen.held ? "held" : "absent";
           } else {
             result = "error";
           }
@@ -753,29 +936,50 @@ export async function advance<F extends Facts, O extends Operators>(
       } catch {
         result = "error";
       }
-      await commit(opened, { kind: "probe", fact: name, result }, values);
+      await commit(opened, { kind: "probe", fact: name, result }, values, read);
     };
 
     /**
      * Believing a fact is not holding its value. Before anything reads values,
      * each one must be in the vault; a missing one is fetched by its probe or,
      * failing that, recorded as lost. The values read here are the ones to
-     * hand on: read again, the vault may have dropped one. Undefined means the
-     * controller must decide again. Every path that returns it spends a budget,
+     * hand on: read again, the vault may have dropped one. With them come their
+     * versions: a value is read until its version is the same before and after,
+     * so that what replaces it later replaces that value and no older one.
+     * They have the versions of the facts in `also` too, read before any value.
+     * Undefined means the controller must decide again. Every path that returns it spends a budget,
      * so a vault that keeps dropping a value ends the run instead of looping it.
      */
     const inCustody = async (
       needed: readonly string[],
-    ): Promise<Readonly<Record<string, unknown>> | undefined> => {
+      also: readonly string[] = [],
+    ): Promise<
+      | {
+          readonly values: Readonly<Record<string, unknown>>;
+          readonly read: Versions;
+        }
+      | undefined
+    > => {
       const values: Record<string, unknown> = {};
+      const read = await versionsNow(also);
+      const look = async (name: string): Promise<boolean> => {
+        let now = await deps.vault.version(name);
+        do {
+          read[name] = now;
+          const value = await deps.vault.get(name);
+          // Dropped since it was found: the one that was found is handed on.
+          if (value === undefined) break;
+          values[name] = value;
+          now = await deps.vault.version(name);
+        } while (now !== read[name]);
+        return values[name] !== undefined;
+      };
       for (const name of needed) {
-        values[name] = await deps.vault.get(name);
-        if (values[name] !== undefined) continue;
+        if (await look(name)) continue;
         const fact = compiled.factIndex.get(name) as number;
         if ((compiled.observable & (1 << fact)) !== 0) {
           await probe(fact);
-          values[name] = await deps.vault.get(name);
-          if (values[name] !== undefined) continue;
+          if (await look(name)) continue;
           const last = entries.at(-1);
           const found =
             last?.kind === "end" &&
@@ -785,10 +989,15 @@ export async function advance<F extends Facts, O extends Operators>(
           // about the fact, so it is asked again and nothing is made again.
           if (!found) return undefined;
         }
-        await commit(entries.length - 1, { kind: "lost", fact: name });
+        await commit(
+          entries.length - 1,
+          { kind: "lost", fact: name },
+          {},
+          { [name]: read[name] as string },
+        );
         return undefined;
       }
-      return values;
+      return { values, read };
     };
 
     // A crash after the commit point: finish what the result changes. The claim
@@ -799,7 +1008,7 @@ export async function advance<F extends Facts, O extends Operators>(
     if (due !== undefined) {
       await write({ kind: "claim", lease: lease() });
       const still = await stagedAt(due.key);
-      if (still !== undefined) await apply(still);
+      if (still !== undefined) await apply(still, false);
     }
     if (last?.kind === "end" && last.result.kind !== "custody") {
       const [work] = ending(last.result);
@@ -825,32 +1034,40 @@ export async function advance<F extends Facts, O extends Operators>(
             at,
             { kind: "act", operator: op.id, outcome: found.stage.outcome },
             {},
+            {},
             found,
           );
         } else if (op.human) {
-          const open = await awaiting(op, pending.attempt, at);
+          const { page: id } = entries[at] as { readonly page?: string };
+          const kept = (await deps.vault.get(pageKey)) as Page | undefined;
+          const page = id !== undefined && kept?.id === id ? kept : undefined;
+          const spec = interfaceOf(op);
           const deadline = deadlineOf(op, at);
-          // The clock is read once, before the answer is looked at. An answer
-          // taken here stands even if the deadline passes while it is written.
+          const mine = answer?.requestId === idOf(op, at) ? answer : undefined;
+          // An action this interface does not offer has no outcome.
+          const outcome =
+            mine?.action === undefined
+              ? mine?.outcome
+              : spec.actions.find(({ id }) => id === mine.action)?.outcome;
+          // The clock is read once. An answer taken here stands even if the
+          // deadline passes while it is written.
           if (deadline !== undefined && now() >= deadline.at) {
-            await settle(op, at, deadline.outcome, undefined);
+            await settle(op, at, deadline.outcome, undefined, page?.over);
+          } else if (mine !== undefined && outcome !== undefined) {
+            await settle(op, at, outcome, mine.values, page?.over);
+          } else if (page === undefined && (spec.shows ?? []).length > 0) {
+            // What it showed is gone, and nobody can tell what the person saw.
+            // It closes as if its reply were lost.
+            await settle(op, at, DEFECT_TAG);
           } else {
-            if (answer?.requestId !== open.request.requestId) return open;
-            let outcome = answer.outcome;
-            if (answer.action !== undefined) {
-              outcome = open.request.interface.actions.find(
-                (action) => action.id === answer.action,
-              )?.outcome;
-              // Not something this interface offers: the request stays open.
-              if (outcome === undefined) return open;
-            }
-            await settle(op, at, outcome as string, answer.values);
+            return awaiting(op, pending.attempt, at, page?.shows ?? {});
           }
         } else {
-          await settle(op, at, DEFECT_TAG, undefined);
+          await settle(op, at, DEFECT_TAG);
         }
       }
     }
+    await forgetPage();
     if (released) await deps.vault.delete(releasedKey);
 
     // Every pass spends a budget or adds a held fact, so this never binds for
@@ -880,9 +1097,15 @@ export async function advance<F extends Facts, O extends Operators>(
       const reads = op.human
         ? (declared.interface?.shows ?? [])
         : declared.requires;
-      const found = await inCustody(reads);
+      const found = await inCustody(reads, mayGo(op));
       if (found === undefined) continue;
+      const { values: given, read } = found;
       const at = entries.length;
+      const page =
+        op.human && Object.keys(read).length > 0
+          ? { id: globalThis.crypto.randomUUID(), shows: given, over: read }
+          : undefined;
+      if (page) await keep(page);
       const mine = lease();
       await write({
         kind: "begin",
@@ -891,12 +1114,14 @@ export async function advance<F extends Facts, O extends Operators>(
         ...(op.human && declared.expires
           ? { closesAt: now() + declared.expires.after }
           : {}),
+        ...(page ? { page: page.id } : {}),
       });
-      if (op.human) return awaiting(op, command.attempt, at, found);
+      if (page) await keep(page);
+      if (op.human) return awaiting(op, command.attempt, at, given);
       // The journal took longer than the lease. Another caller may have taken
       // the step over, and then this is refused; no call is made either way.
       if (!starts(mine, now())) {
-        await settle(op, at, DEFECT_TAG, undefined);
+        await settle(op, at, DEFECT_TAG);
         continue;
       }
       let outcome = DEFECT_TAG;
@@ -929,7 +1154,7 @@ export async function advance<F extends Facts, O extends Operators>(
                   0)),
         ).length;
         const returned = await adapter({
-          values: found,
+          values: given,
           attempt: command.attempt,
           idempotencyKey: `${deps.runId}:${op.id}:${settled}`,
         });
@@ -938,7 +1163,7 @@ export async function advance<F extends Facts, O extends Operators>(
       } catch {
         outcome = DEFECT_TAG;
       }
-      await settle(op, at, outcome, values);
+      await settle(op, at, outcome, values, read);
     }
   };
 

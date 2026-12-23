@@ -64,6 +64,36 @@ vault is the controller's durable memory: a run starts believing the facts it
 has custody of that no probe can check, and the operators that use them are
 the ones that report them stale.
 
+**What a vault must promise.** Any number of runs may share one vault, and each
+of them changes it. So a vault says which version of a value it has, and changes
+the value only over the version it is told:
+
+- `version(name)` names the state of what is kept under a name, a name that
+  keeps nothing included. Every change gives the name a version it never had
+  before, also a change to an equal value and a deletion. Deleting nothing is no
+  change.
+- `put(name, value, over)` and `delete(name, over)` make their change only if
+  `over` is still the version, and answer whether they did. The comparison and
+  the change are one indivisible step for every process that uses the vault.
+- Without `over` the change is always made.
+- What `get` returns after a change was answered is that change or a later one.
+
+A version is a string and may be stored: the kernel keeps it with the changes a
+journal entry stands for. A finding of a probe names the versions there were
+before the probe was asked, for the fact and all that rests on it. A step that
+reports a value bad or uses it up names the version it was given. A value a step
+makes replaces what there is when it is made, or the one it used. A change that
+is refused is not made: somebody has stored something since. If what is there is
+then no use to the run, the run finds the value missing and looks for it again.
+One case is made good at once. When another run drops the value that a new one
+was about to replace, the new one is stored all the same.
+
+**A page shows one thing.** What a page shows is kept in the vault from just
+before its request is opened until it is closed, apart from the facts. A page
+shown again shows that, whatever has become of the facts. If the vault loses it,
+nobody can tell what the person saw: an answer that has come in is taken, and
+otherwise the request is closed as a lost reply and asked anew.
+
 **One caller at a time.** Every machine step is journaled with an owner and
 the moment its lease runs out, one minute after it began. Until then the step
 is another caller's work, not a crash: a second `advance` returns
@@ -295,9 +325,9 @@ What it found that stays a limit:
 
 - **A lease is a guess about time.** A machine step that is still out when its
   lease ends can run again beside the first, so an adapter must give up well
-  within the minute. The same holds for a vault: a change that lands after the
-  lease can undo what a later caller stored. Callers on different machines
-  must agree on the time to within that margin. Two callers that go on at the
+  within the minute. Callers on different machines must agree on the time to
+  within that margin. A change to the vault has no such limit: one that lands
+  after its lease is refused if a later caller has changed the value. Two callers that go on at the
   same moment race for the journal: one wins, the other is rejected with
   `JournalConflict` before its step runs or a fact's value changes.
 - **A late write is only as safe as the provider's key or the probe.** In the
@@ -523,10 +553,15 @@ values count as its facts.
 - Values for different audiences and tenants are kept side by side. For one
   audience and tenant the vault keeps the latest approval only. A value with too
   little is not deleted: it stays for a run that asks for less.
-- A token that a probe finds to have lost some of its scopes is dropped, not kept
-  for the scopes it still has. A later run that asks for less goes to the person,
-  although the token would still do. Rewriting the token instead could undo what
-  another run has just learned about it, since a vault has no compare-and-set.
+- A token that a probe finds to have lost some of its scopes is kept for the
+  scopes it still has. A later run that asks for no more than those asks nobody.
+  When two runs have each seen another scope gone, only what both saw is left.
+- A run that finds a token gone drops it only if nobody has written about it
+  since. If another run has just recorded that it lost a scope, the token stays
+  until the next probe.
+- A value stored without `asking` has no record of its access. What a run learns
+  about it is kept beside it and counts only as long as the value is there
+  unchanged. A run that replaces it drops it.
 - The scopes of a token are the ones its value states in `scope`. When it states
   none, they are the ones that were approved or, for a refresh, the ones asked
   for. A probe that states none says nothing about a token the vault does not
