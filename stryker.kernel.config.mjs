@@ -31,13 +31,15 @@ const base = JSON.parse(
  * `plan-ends` is the very first: it gives a mutant that loops for ever ten
  * seconds, where any other file would hold its worker until Stryker's timeout.
  * `plan-cache` asks the planner about 16,384 sets of facts six times over and
- * is the very last.
+ * is the last of the others.
  *
- * The tests of `summarize` (model-summar*) are left out while no mutant is made
- * in summarize.ts. They take over four minutes, every job runs them once before
- * its first mutant, and they check the summary against the policy and not the
- * policy. Leaving a test out can only let a mutant live, so it makes the
- * threshold harder to reach and not easier.
+ * The tests of `summarize` (model-summar*) run where a mutant may be made in
+ * summarize.ts, and are left out of a job that mutates other files only. They
+ * take over four minutes, every job runs its tests once before its first mutant,
+ * and they check the summary against the policy and not the policy. Leaving a
+ * test out can only let a mutant live, so it makes the threshold harder to reach
+ * and not easier. `model-summaries` takes longer than all the rest of them and
+ * is the very last where it runs.
  */
 const quickFirst = [
   "plan-ends",
@@ -95,21 +97,28 @@ const others = [
   "UpdateOperator",
 ];
 
-/*
- * A mutant of summarize.ts that no quick test kills waits for minutes of model
- * checking, so its jobs are smaller and take ranges of lines. A range has to end
- * where a function does, or the mutants across its edge are dropped unseen.
- */
-for (const arg of process.argv) {
-  const [, file, to] = arg.match(/^(src\/kernel\/.*):\d+-(\d+)$/) ?? [];
-  if (file === undefined) continue;
-  const text = readFileSync(new URL(file, import.meta.url), "utf8");
-  const lines = text.split("\n");
-  const ends = lines.length === Number(to) || lines[Number(to) - 1] === "}";
-  assert.ok(ends, `${arg} ends inside a function`);
-}
+/** What `--mutate` names, or undefined for every file of the profile. */
+const targets = process.argv
+  .flatMap((arg, at, all) =>
+    all[at - 1] === "--mutate" || all[at - 1] === "-m"
+      ? [arg]
+      : arg.startsWith("--mutate=")
+        ? [arg.slice("--mutate=".length)]
+        : [],
+  )
+  .at(-1)
+  ?.split(",");
+/** Left out only when every target is known to be another file. */
+const summaries =
+  targets?.every((target) =>
+    /^src\/kernel\/(?!summarize\.ts)[\w/-]+\.ts(:|$)/.test(target),
+  ) !== true;
 
-/** "all" is every mutant of a file or range that is small enough for one job. */
+/**
+ * "all" is every mutant of a file or range that is small enough for one job. A
+ * mutant of summarize.ts that no quick test kills waits for minutes of model
+ * checking, so its jobs are smaller.
+ */
 const given = process.env.KERNEL_MUTANTS;
 const part = given === "all" ? undefined : given;
 if (part !== undefined) {
@@ -146,7 +155,9 @@ export default {
     testFiles: [
       ...quickFirst.map((name) => `tests/kernel/${name}.test.ts`),
       "tests/kernel/!(plan-cache|model-summar*).test.ts",
+      ...(summaries ? ["tests/kernel/model-summary-*.test.ts"] : []),
       "tests/kernel/plan-cache.test.ts",
+      ...(summaries ? ["tests/kernel/model-summaries.test.ts"] : []),
     ],
     // Forced to exit, Node sometimes drops the end of what the tests said, and
     // Stryker takes a file that passed for one that failed. Nothing here holds

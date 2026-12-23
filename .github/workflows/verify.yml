@@ -297,8 +297,8 @@ jobs:
     # The kernel's mutation test, whole and with its threshold of 80 per cent.
     # No job may take more than twenty minutes, so each takes one file and one
     # kind of mutant; stryker.kernel.config.mjs says which kinds a part is.
-    # Each job first runs every kernel test once without a mutant, so a slow
-    # kernel test lengthens all of them.
+    # Each job first runs its tests once without a mutant, so a slow kernel test
+    # lengthens all of them. The tests of summaries are in the next job only.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -370,11 +370,10 @@ jobs:
           path: artifacts/kernel-mutation/
   kernel-summary-mutation:
     name: kernel-summary-mutation (${{ matrix.file }}, ${{ matrix.part }})
-    # The rest of the kernel's mutation test. The tests that cover summarize.ts
-    # check models for three minutes, and each mutant that survives waits for all
-    # of them, so a job has 75 mutants at most. Each range ends with a function,
-    # which stryker.kernel.config.mjs checks, and ci.test.ts checks that no line
-    # is left out.
+    # The rest of the kernel's mutation test, with the tests of summaries. They
+    # check models for minutes, and each mutant that survives waits for all of
+    # them, so a job has 75 mutants at most. ci.test.ts checks
+    # that each mutant is made in one job.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
