@@ -449,7 +449,7 @@ test("without wrapping, the prover finds the phone and text size that cut a labe
   assert.ok(button);
   assert.ok(
     label.length * advanceAt(proof.at) * 16 * (proof.at.scale as number) >
-      button.width - 32,
+      button.width - 34,
   );
 });
 

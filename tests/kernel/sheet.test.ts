@@ -274,7 +274,7 @@ function judge(
     const button = box(`action:${id}`);
     const lines = wrappedLines(
       label,
-      Math.max(1, Math.floor((button.width - 32 - room) / advance)),
+      Math.max(1, Math.floor((button.width - 34 - room) / advance)),
     );
     return button.y + (button.height - lines * 1.5 * 16 * at.scale) / 2;
   };
@@ -538,7 +538,7 @@ test("every text is given the lines it needs in a font of any width, and no more
             name: `action:${id}`,
             words: label,
             size: 16,
-            padding: 32,
+            padding: 34,
             rest: 20,
           })),
         ];
