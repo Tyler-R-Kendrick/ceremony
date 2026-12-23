@@ -9,8 +9,7 @@ import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
-import { test as base, expect } from "../fixtures/browser-test.js";
+import { test as base, expect, type Page } from "../fixtures/browser-test.js";
 
 /** Each test has a harness of its own: runs and values live in its process. */
 const test = base.extend<{ harness: string }>({
