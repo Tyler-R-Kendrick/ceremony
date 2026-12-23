@@ -166,16 +166,6 @@ Scope, stated plainly:
   authorization has close to two million states under unbounded faults, so the
   tests check up to four. The result reports the bound (`faultDepth`). The other
   twenty-six flows are explored whole without one.
-- **A second checker.** `toTla` (`src/kernel/tla.ts`) states a ceremony, its
-  world, the controller and every property but `one-owner` as a TLA+ module,
-  from the declaration alone. `verification/kernel/check.sh` asks TLC about
-  every flow and compares the endings reached, the outcomes reported and the
-  properties violated with what `check` found. A flow of more than 100,000
-  states is compared for every combination of up to four faults.
-  `verification/kernel/bounds-and-moves.ts` compares every flow for runs of no
-  fault and of one, and generated declarations under changing bounds. The two share
-  the declaration and this description of the rules, so a mistake in the
-  description itself would be in both.
 - **Summaries.** `summarize(part)` checks a part on its own, again with
   every fact it needs and cannot make made for it, and again followed by a step
   that uses its goal, finds it gone or spends it, as the rest of the ceremony
@@ -202,6 +192,16 @@ Scope, stated plainly:
   decides from other beliefs than the ones it recorded, the check with the
   summary may name another property than the whole breaks.
   `src/kernel/summarize.ts` lists what is and is not preserved.
+- **A second checker.** `toTla` (`src/kernel/tla.ts`) states a ceremony, its
+  world, the controller and every property but `one-owner` as a TLA+ module,
+  from the declaration alone. `verification/kernel/check.sh` asks TLC about
+  every flow and compares the endings reached, the outcomes reported and the
+  properties violated with what `check` found. A flow of more than 100,000
+  states is compared for every combination of up to four faults.
+  `verification/kernel/bounds-and-moves.ts` compares every flow for runs of no
+  fault and of one, and generated declarations under changing bounds. The two share
+  the declaration and this description of the rules, so a mistake in the
+  description itself would be in both.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.

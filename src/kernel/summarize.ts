@@ -108,6 +108,10 @@
  *   controller that does this after every lost reply, a few wholes broke
  *   "recoverable" or "no-duplicate-effect" where the check with the summary
  *   reported only other properties. That it always reports one is not proved.
+ *   Nesting adds a case: beside a step that is itself a summary, another step
+ *   may be taken for the first to make a fact that a lost write inside that
+ *   summary made already. "terminates" is reported there, and not
+ *   "no-duplicate-effect".
  * - Refusals. The step that stands for the rest may lose or spend a goal that a
  *   given rest never does, so under a faulty controller a part may have no
  *   summary although the larger ceremony breaks nothing.
