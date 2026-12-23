@@ -114,6 +114,11 @@ function declaration<F extends Facts, O extends Operators>(
     );
   const operator = (id: string): string => {
     const op = operators[id] as Operators[string];
+    if (op.inside !== undefined) {
+      throw new Error(
+        `${id} stands for a part, and the module has no steps inside a step`,
+      );
+    }
     const human = op.actor === "human";
     const outcomes = Object.entries(op.outcomes).map(([tag, { effect }]) => {
       const suspected = effect.kind === "invalidates" ? effect.facts : [];
