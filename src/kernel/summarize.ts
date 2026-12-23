@@ -237,6 +237,8 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
   const bit = 1 << at;
   const id = unused("use:goal", [...compiled.operatorIndex.keys()]);
   const name = unused("used:goal", compiled.factNames);
+  // Once more only where a lost reply can have spent the goal.
+  const attempts = spends === 0 ? 1 : 2;
   const outcomes = [
     { tag: "used", kind: "established" as const, facts: 0, reason: "" },
     ...reports.map((facts) => ({
@@ -246,8 +248,29 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
       reason: "",
     })),
   ];
+  // The checker reads from the declaration which values a step takes.
+  const step: OperatorDecl = {
+    description: "The rest uses the goal.",
+    establishes: [name],
+    requires: names(compiled, compiled.goal),
+    consumes: names(compiled, spends),
+    actor: "machine",
+    idempotent: true,
+    cost: MACHINE_COST,
+    attempts,
+    outcomes: {
+      used: established("It was used."),
+      ...Object.fromEntries(
+        reports.map((facts) => {
+          const gone = names(compiled, facts);
+          return [`gone:${gone.join("+")}`, invalidates(gone, "It is gone.")];
+        }),
+      ),
+    },
+  };
   return {
     ...ceremony,
+    operators: { ...ceremony.operators, [id]: step },
     compiled: {
       ...compiled,
       factNames: [...compiled.factNames, name],
@@ -268,8 +291,7 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
           idempotent: true,
           leavesResidue: false,
           cost: MACHINE_COST,
-          // Once more only where a lost reply can have spent the goal.
-          attempts: spends === 0 ? 1 : 2,
+          attempts,
           outcomes,
           outcomeIndex: new Map(outcomes.map(({ tag }, i) => [tag, i])),
         },
