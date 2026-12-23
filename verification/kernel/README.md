@@ -68,6 +68,7 @@ it likes; a probe may fail; the environment may take the fact away once.
 | ------------ | -------------------------------------------------------- |
 | `OneEffect`  | The step never runs while its effect stands              |
 | `NeverBlank` | Whoever reads the value is given one                     |
+| `ReportsBelieved` | A fact reported gone is not believed any more, also not by a run that ends with that report |
 | `Ends`       | The run ends, whatever the vault keeps dropping          |
 
 | Action                                         | Code                                                                       |
@@ -77,6 +78,7 @@ it likes; a probe may fail; the environment may take the fact away once.
 | `ProbeFinds`, `ProbeFindsNothing`, `ProbeFails` | `probe` in `run.ts`; the three answers in `learn`                          |
 | `Find`                                         | the two `deps.vault.get(name)` in `inCustody`                               |
 | `Dropped`                                      | the `lost` result in `inCustody`, and in `learn`                            |
+| `AfterReport`                                  | `reportStale` in `policy.ts`                                                |
 | `Give`                                         | what a step's adapter is given, or success                                  |
 
 **Left out.** A page that is shown again while its request is open reads its
@@ -135,7 +137,9 @@ every combination of up to four faults, and its line says so.
 
 **Left out.** `one-owner` and everything else that needs two callers. The
 number of states is not compared, as the two do not cut a run into the same
-states. Both follow one description of the rules, so a mistake in that
+states. An operator made by `summarize` may stand for steps whose effects are
+counted one by one (`inside`); the module has no words for that, and `toTla`
+refuses it. Both follow one description of the rules, so a mistake in that
 description is in both.
 
 ## Configs

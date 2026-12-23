@@ -25,6 +25,8 @@ CONSTANTS
     FailedProbeSaysNothing, \* learn, probe "error": the belief stays
     DroppedIsStillThere,    \* learn, "lost": a findable fact stays believed
     CountDropped,           \* learn, "lost": reportStale spends the budget
+    LastReportBelieved,     \* reportStale: the report that ends the run changes
+                            \* the belief as every other does
     GivesWhatItFound        \* the reader is given the value inCustody read,
                             \* not one read from the vault again
 
@@ -37,10 +39,15 @@ VARIABLES
     removals,  \* bound: times the environment may still take the fact away
     pc,
     twice,     \* latch: the step ran while its effect stood
-    blank      \* latch: a reader was given no value
+    blank,     \* latch: a reader was given no value
+    deaf       \* latch: the fact was reported gone and is still believed
 
 vars == <<there, kept, mind, hand, attempts, failures, stale, removals, pc,
-          twice, blank>>
+          twice, blank, deaf>>
+
+\* reportStale, for a believed fact that is reported gone.
+AfterReport ==
+    IF ~LastReportBelieved /\ stale + 1 >= StaleBudget THEN mind ELSE "absent"
 
 Init ==
     /\ there \in BOOLEAN
@@ -52,7 +59,7 @@ Init ==
     /\ attempts = 0 /\ failures = 0 /\ stale = 0
     /\ removals = 1
     /\ pc = "decide"
-    /\ twice = FALSE /\ blank = FALSE
+    /\ twice = FALSE /\ blank = FALSE /\ deaf = FALSE
 
 \* decide(): end on a spent budget, probe, act, or let the reader have it.
 Decide ==
@@ -64,7 +71,7 @@ Decide ==
                     [] mind = "absent"  -> IF attempts < Attempts THEN "act"
                                            ELSE "failed"
     /\ UNCHANGED <<there, kept, mind, attempts, failures, stale, removals,
-                   twice, blank>>
+                   twice, blank, deaf>>
 
 \* The step runs, and its reply arrives or is lost.
 Act ==
@@ -80,18 +87,20 @@ Act ==
                 /\ twice' = (twice \/ there)
           /\ UNCHANGED kept
     /\ pc' = "decide"
-    /\ UNCHANGED <<hand, failures, stale, removals, blank>>
+    /\ UNCHANGED <<hand, failures, stale, removals, blank, deaf>>
 
 \* A probe answers: from decide ("probe") or for a missing value ("fetch").
 ProbeFinds ==
     /\ pc \in {"probe", "fetch"} /\ there
     /\ kept' = TRUE /\ mind' = "held"
     /\ pc' = IF pc = "fetch" THEN "refind" ELSE "decide"
-    /\ UNCHANGED <<there, hand, attempts, failures, stale, removals, twice, blank>>
+    /\ UNCHANGED <<there, hand, attempts, failures, stale, removals, twice, blank, deaf>>
 
 ProbeFindsNothing ==
     /\ pc \in {"probe", "fetch"} /\ ~there
-    /\ kept' = FALSE /\ mind' = "absent"
+    /\ kept' = FALSE
+    /\ mind' = IF mind = "held" THEN AfterReport ELSE "absent"
+    /\ deaf' = (deaf \/ mind' = "held")
     /\ stale' = IF mind = "held" THEN stale + 1 ELSE stale
     /\ pc' = "decide"
     /\ UNCHANGED <<there, hand, attempts, failures, removals, twice, blank>>
@@ -101,7 +110,7 @@ ProbeFails ==
     /\ failures' = failures + 1
     /\ mind' = IF FailedProbeSaysNothing THEN mind ELSE "absent"
     /\ pc' = "decide"
-    /\ UNCHANGED <<there, kept, hand, attempts, stale, removals, twice, blank>>
+    /\ UNCHANGED <<there, kept, hand, attempts, stale, removals, twice, blank, deaf>>
 
 \* inCustody: `await deps.vault.get(name)`, before a probe and after it.
 Find ==
@@ -110,13 +119,14 @@ Find ==
     /\ pc' = IF kept THEN "give"
              ELSE IF Findable /\ pc = "find" THEN "fetch" ELSE "dropped"
     /\ UNCHANGED <<there, kept, mind, attempts, failures, stale, removals,
-                   twice, blank>>
+                   twice, blank, deaf>>
 
 \* inCustody: `commit(..., { kind: "lost", fact: name })`.
 Dropped ==
     /\ pc = "dropped"
     /\ stale' = IF CountDropped THEN stale + 1 ELSE stale
-    /\ mind' = IF Findable /\ DroppedIsStillThere THEN mind ELSE "absent"
+    /\ mind' = IF Findable /\ DroppedIsStillThere THEN mind ELSE AfterReport
+    /\ deaf' = (deaf \/ (~Findable /\ mind' = "held"))
     /\ there' = (there /\ Findable)
     /\ pc' = "decide"
     /\ UNCHANGED <<kept, hand, attempts, failures, removals, twice, blank>>
@@ -127,7 +137,7 @@ Give ==
     /\ blank' = ~(IF GivesWhatItFound THEN hand ELSE kept)
     /\ pc' = "succeeded"
     /\ UNCHANGED <<there, kept, mind, hand, attempts, failures, stale, removals,
-                   twice>>
+                   twice, deaf>>
 
 Run == Decide \/ Act \/ ProbeFinds \/ ProbeFindsNothing \/ ProbeFails
        \/ Find \/ Dropped \/ Give
@@ -136,13 +146,13 @@ VaultDrops ==
     /\ kept /\ pc \notin {"succeeded", "failed"}
     /\ kept' = FALSE
     /\ UNCHANGED <<there, mind, hand, attempts, failures, stale, removals, pc,
-                   twice, blank>>
+                   twice, blank, deaf>>
 
 EnvironmentRemoves ==
     /\ Findable /\ there /\ removals > 0
     /\ pc \notin {"succeeded", "failed"}
     /\ there' = FALSE /\ removals' = removals - 1
-    /\ UNCHANGED <<kept, mind, hand, attempts, failures, stale, pc, twice, blank>>
+    /\ UNCHANGED <<kept, mind, hand, attempts, failures, stale, pc, twice, blank, deaf>>
 
 Next == Run \/ VaultDrops \/ EnvironmentRemoves
 Spec == Init /\ [][Next]_vars /\ WF_vars(Run)
@@ -154,7 +164,11 @@ OneEffect == ~twice
 \* Rule 2.  Whoever reads the value is given one.
 NeverBlank == ~blank
 
-\* Rule 3.  The run ends, whatever the vault keeps dropping.
+\* Rule 3.  A fact reported gone is not believed any more, also not by a run
+\* that ends with that report.
+ReportsBelieved == ~deaf
+
+\* Rule 4.  The run ends, whatever the vault keeps dropping.
 Ends == <>(pc \in {"succeeded", "failed"})
 
 \* Shown to be false (the Reach*.cfg files), so that the rules above are
