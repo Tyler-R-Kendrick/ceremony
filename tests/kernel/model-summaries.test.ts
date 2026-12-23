@@ -34,6 +34,7 @@ import {
   githubUserAccess,
 } from "../../src/kernel/flows/github-app.js";
 import {
+  doubtsWhatMayHaveLanded,
   options,
   supports,
   unchecked,
@@ -303,6 +304,8 @@ const faults: readonly {
   readonly fault: string;
   readonly breaks: Property;
   readonly controller: (scope: Scope) => Controller;
+  /** Compare only the property the fault is about, for the reason given there. */
+  readonly nothingElse?: true;
 }[] = [
   {
     fault: "never spends an attempt",
@@ -406,6 +409,19 @@ const faults: readonly {
     }),
   },
   {
+    // The steps of the rest lose their replies and the steps of the part repeat
+    // what those did, so the fault shows inside a part that is sound alone.
+    //
+    // Deciding from other beliefs than the ones recorded has two more effects,
+    // and a summary may lose both: a step inside the part that does not lower
+    // the ranking measure ("terminates"), and a late write inside the part that
+    // lands on a fact nobody asked a probe about ("belief-sound").
+    fault: "makes again what a lost reply may have made",
+    breaks: "no-duplicate-effect",
+    controller: () => doubtsWhatMayHaveLanded((id) => id.startsWith("b-")),
+    nothingElse: true,
+  },
+  {
     fault: "does not report what a lost reply may have left behind",
     breaks: "residue-accounted",
     controller: (scope) => ({
@@ -434,6 +450,10 @@ const faults: readonly {
 ];
 
 interface Tally {
+  /** Pairs whose whole breaks the property the fault is about. */
+  wholes: number;
+  /** Those of them in which the first step to break it is one of the part. */
+  insideThePart: number;
   /** Pairs whose whole breaks a property while the part alone breaks none. */
   acrossTheSeam: number;
 }
@@ -444,25 +464,33 @@ function reportsWhatTheWholeDoes(
   controller: Controller,
   breaks: Property,
   tally: Tally,
+  nothingElse = false,
 ): void {
   const bounds = { controller, maxStates: MAX_STATES };
   const whole = check(unchecked(wholeOf(pair)), bounds);
   // A violation is one however much was left unexplored.
-  if (whole.violations.length === 0) return;
+  const violations = whole.violations.filter(
+    ({ property }) => !nothingElse || property === breaks,
+  );
+  if (violations.length === 0) return;
+  const about = violations.find(({ property }) => property === breaks);
+  if (about !== undefined) tally.wholes += 1;
+  if (about?.message.startsWith("a-")) tally.insideThePart += 1;
   let summary: OperatorDecl;
   try {
     summary = summarize(define(pair.part), bounds);
   } catch (error) {
     if (!(error instanceof SummaryError)) throw error;
-    // Refusing counts as a report only where there was something to report.
-    const alone = check(define(pair.part), bounds);
-    fc.pre(alone.complete || alone.violations.length > 0);
-    assert.ok(alone.violations.length > 0);
+    // Refusing counts as a report only when it names a violation. That need not
+    // be one of the part alone: some faults show only once the goal was lost.
+    const { result } = error;
+    fc.pre(result.complete || result.violations.length > 0);
+    assert.ok(result.violations.length > 0, error.message);
     return;
   }
   const small = check(unchecked(wholeWith(pair, summary)), bounds);
   const found = small.violations.map((violation) => violation.property);
-  const lost = whole.violations.filter(
+  const lost = violations.filter(
     (violation) => !found.includes(violation.property),
   );
   fc.pre(small.complete || lost.length === 0);
@@ -483,25 +511,38 @@ const perFault = {
   numRuns: Math.max(1, Math.ceil(options.numRuns / 2)),
 };
 
-for (const { fault, breaks, controller } of faults) {
+for (const { fault, breaks, controller, nothingElse } of faults) {
   test(`with a part summarized, a controller that ${fault} is still caught`, () => {
-    const tally: Tally = { acrossTheSeam: 0 };
+    const tally: Tally = { wholes: 0, insideThePart: 0, acrossTheSeam: 0 };
     fc.assert(
       fc.property(wellFormedPair, fc.boolean(), (pair, everyStep) => {
         const scope = everyStep ? everywhere : inTheRest;
-        reportsWhatTheWholeDoes(pair, controller(scope), breaks, tally);
+        reportsWhatTheWholeDoes(
+          pair,
+          controller(scope),
+          breaks,
+          tally,
+          nothingElse,
+        );
       }),
-      perFault,
+      nothingElse ? { ...perFault, numRuns: options.numRuns } : perFault,
+    );
+    assert.ok(
+      tally.wholes > 0,
+      `no pair in which the whole breaks "${breaks}"`,
     );
     assert.ok(
       tally.acrossTheSeam > 0,
       `no pair broke "${breaks}" outside the part`,
     );
+    if (nothingElse) {
+      assert.ok(tally.insideThePart > 0, `no part broke "${breaks}" itself`);
+    }
   });
 }
 
 test("with a part summarized, a step that cannot say the part's result is gone is still caught", () => {
-  const tally: Tally = { acrossTheSeam: 0 };
+  const tally: Tally = { wholes: 0, insideThePart: 0, acrossTheSeam: 0 };
   fc.assert(
     fc.property(wellFormedPair, (pair) => {
       const operators = Object.fromEntries(
@@ -524,6 +565,7 @@ test("with a part summarized, a step that cannot say the part's result is gone i
     }),
     options,
   );
+  assert.ok(tally.wholes > 0);
   assert.ok(tally.acrossTheSeam > 0);
 });
 
