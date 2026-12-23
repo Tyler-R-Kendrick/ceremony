@@ -17,6 +17,7 @@ import {
   type Mind,
   type Observation,
 } from "../../src/kernel/index.js";
+import { unchecked } from "./support.js";
 import { byHand, vouchers } from "./vouchers.js";
 
 const { compiled } = vouchers;
@@ -172,4 +173,18 @@ test("a step without a key stays unsettled when a later attempt succeeds", () =>
     }).unsettled,
     0,
   );
+});
+
+test("its success settles it where no step spends what it makes", () => {
+  const { bookWithVoucher, ...others } = byHand(true, 3).operators;
+  const { compiled: hand } = unchecked({
+    ...vouchers,
+    operators: { ...others, book: { ...bookWithVoucher!, consumes: [] } },
+  });
+  const buy = hand.operatorIndex.get("buyPass") as number;
+  const mind = [DEFECT, 0].reduce<Mind>(
+    (now, outcome) => absorb(hand, now, { kind: "act", op: buy, outcome }),
+    freshMind(hand),
+  );
+  assert.equal(mind.unsettled, 0);
 });

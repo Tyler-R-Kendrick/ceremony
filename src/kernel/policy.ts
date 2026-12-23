@@ -79,7 +79,8 @@ export interface Mind {
    * Operators whose lost reply no probe has settled: the write may still land,
    * so the next attempt carries the same idempotency key as the last one. A
    * person's step has no key, so a non-idempotent one is not asked for again
-   * until a probe has settled it, and a later success does not settle it.
+   * until a probe has settled it, and a later success settles it
+   * only where no step spends what it makes.
    */
   readonly unsettled: number;
   /**
@@ -258,8 +259,8 @@ function withAbsent(compiled: Compiled, mind: Mind, mask: number): Mind {
 /** Facts a probe can check that a lost write may still make. */
 function mayLand(compiled: Compiled, mind: Mind): number {
   let made = 0;
-  for (const index of bits(mind.unsettled)) {
-    made |= (compiled.operators[index] as CompiledOperator).establishes;
+  for (const op of compiled.operators) {
+    if ((mind.unsettled & (1 << op.index)) !== 0) made |= op.establishes;
   }
   return made & compiled.observable;
 }
@@ -335,10 +336,16 @@ function reportStale(
  * The operator whose lost writes a success answers for, as a mask. With the
  * same key the provider takes all its attempts for one. A person's step has no
  * key, so an earlier attempt may still land after a later one has succeeded.
+ * That matters only where a step spends what it makes: anywhere else what the
+ * success made still stands, and the late write changes nothing.
  */
-function answered(op: CompiledOperator): number {
+function answered(compiled: Compiled, op: CompiledOperator): number {
   const keyless = op.human || op.inside.some(({ human }) => human);
-  return keyless ? 0 : 1 << op.index;
+  const seen = op.establishes & compiled.observable;
+  const spent = compiled.operators.some(
+    ({ consumes }) => (consumes & seen) !== 0,
+  );
+  return keyless && spent ? 0 : 1 << op.index;
 }
 
 /** A probe's true answer that a fact does not hold. */
@@ -434,7 +441,7 @@ function learn(
         compiled,
         withSpent(
           compiled,
-          { ...mind, unsettled: mind.unsettled & ~answered(op) },
+          { ...mind, unsettled: mind.unsettled & ~answered(compiled, op) },
           op.consumes,
         ),
         op.establishes,
