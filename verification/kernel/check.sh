@@ -33,11 +33,12 @@ Leases|ReachLeaseAdopted|NeverAdopted|reached: a dead caller'"'"'s stage is jour
 Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after its caller was given up on
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
 Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
-Custody|Custody|holds|the three rules, a fact a probe can find
-Custody|CustodyUnfindable|holds|the three rules, a value only its reply carried
+Custody|Custody|holds|the four rules, a fact a probe can find
+Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
 Custody|BrokenFailedProbeIsAbsent|OneEffect|broken variant: a failed probe is read as absent
 Custody|BrokenDroppedIsAbsent|OneEffect|broken variant: a value dropped after its probe is read as absent
 Custody|BrokenDroppedNotCounted|Ends|broken variant: a dropped value spends no budget
+Custody|BrokenLastReportIgnored|ReportsBelieved|broken variant: the report that ends the run leaves the belief as it was
 Custody|BrokenReadsAgain|NeverBlank|broken variant: a found value is read from the vault again
 Custody|ReachCustodyDroppedAfterProbe|NeverDroppedAfterProbe|reached: a probe finds the fact and the vault drops its value
 Custody|ReachCustodyFailedOnHeld|NeverFailedOnHeld|reached: a probe for a missing value fails
