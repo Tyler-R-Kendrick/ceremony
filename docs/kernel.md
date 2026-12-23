@@ -145,7 +145,7 @@ Scope, stated plainly:
   is too large to explore under unbounded faults and is checked against every
   combination of up to three. MCP authorization has close to two million states
   under unbounded faults, so the tests check up to four. The result reports the
-  bound (`faultDepth`). The other twenty flows are explored without one.
+  bound (`faultDepth`). The other twenty-six flows are explored without one.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
@@ -386,19 +386,29 @@ npm run test:bombadil    # needs Chromium; not part of npm test
 ## Flows declared
 
 GitHub App access and GitHub user access (`flows/github-app.ts`, three parts
-that compose by shared fact names), and twenty families in `flows/catalog.ts`:
-API key, HTTP Basic, OAuth authorization code with PKCE and refresh, device
-authorization, client credentials, token exchange, password with a second
-factor, magic link, passkey, federated sign-in, mutual TLS, OpenID Connect with
-ID-token validation, auth.md anonymous start, auth.md claim, account
-registration, authenticator (TOTP) enrolment, MCP authorization, HTTP request
-signing, Web Bot Auth, and public access. These are models of the protocols. A
+that compose by shared fact names), and twenty-six families in
+`flows/catalog.ts`: API key, HTTP Basic, OAuth authorization code with PKCE and
+refresh, device authorization, client credentials, token exchange, JWT assertion
+grant, password with a second factor, magic link, passkey, federated sign-in,
+mutual TLS, OpenID Connect with ID-token validation, account sign-in with a
+choice after approval, auth.md anonymous start, auth.md claim, auth.md
+service_auth, auth.md identity assertion, account registration confirmed by a
+code, by a link or not at all, authenticator (TOTP) enrolment, MCP
+authorization, HTTP request signing, Web Bot Auth, and public access. These are models of the protocols. A
 connector binds one to a provider by supplying adapters for its machine steps;
 none is bound to a live provider yet.
 
-Three families in [the auth catalog](auth-catalog.md) have no declaration: account
-sign-in with a choice after approval, auth.md service_auth, and auth.md identity
-assertion.
+Every family in [the auth catalog](auth-catalog.md) has a declaration.
+`tests/kernel/flows.test.ts` states what each one promises: every ending and the
+document it comes from, the inputs a step spends, the facts that can be lost and
+the steps that must not be repeated.
+
+A person's step that waits on something at the provider declares how long it
+stays open. A form that nothing waits for stays open until it is answered. The
+ending the clock records says only that nobody answered, so the same code or
+link is shown again. Each unanswered deadline spends one of the step's attempts,
+three unless it declares another number; when they are spent the step leaves the
+plan, and a run with no other way fails.
 
 ## The existing code
 
@@ -413,7 +423,8 @@ models that point at the code, each with a project skill that reruns it. See
   makes, split by the outcomes the declaration names.
 - Journal and vault have in-memory implementations only. `AsyncCeremonyStore`
   already has the revision check the journal needs.
-- No host schedules a wake-up at `wakeAt` yet, and no flow declares a deadline.
+- No host schedules a wake-up at `wakeAt` yet, so a request that nobody answers
+  closes at the next call after its deadline.
 - The UI SDK primitive lives in the example. It moves into the package with
   the first host that renders kernel interfaces.
 - `npm run test:bombadil` is not in CI.
