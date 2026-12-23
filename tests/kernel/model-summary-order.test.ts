@@ -449,3 +449,29 @@ for (const [when, faulty] of [
     }
   });
 }
+
+test("a random part that gave up and goes on breaks nothing under the kernel's own controller", () => {
+  const bounds = { maxStates: 20_000 };
+  const label = /a part that gave up goes on/;
+  let wentOn = 0;
+  fc.assert(
+    fc.property(pairs, (pair) => {
+      const part = define(pair.part);
+      fc.pre(check(part, bounds).complete);
+      let summary: OperatorDecl;
+      try {
+        summary = summarize(part, bounds);
+      } catch (error) {
+        if (!(error instanceof SummaryError)) throw error;
+        fc.pre(!error.result.complete);
+        return;
+      }
+      const result = check(define(wholeWith(pair, summary)), bounds);
+      assert.deepEqual(result.violations, []);
+      if (result.endings.some(({ trace }) => trace.some((l) => label.test(l))))
+        wentOn += 1;
+    }),
+    { ...options, includeErrorInReport: true },
+  );
+  assert.ok(wentOn > 0, "no ending was reached by a part that went on");
+});
