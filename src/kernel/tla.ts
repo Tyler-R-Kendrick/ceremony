@@ -114,7 +114,7 @@ function declaration<F extends Facts, O extends Operators>(
     );
   const operator = (id: string): string => {
     const op = operators[id] as Operators[string];
-    if (op.inside !== undefined) {
+    if (op.inside !== undefined || op.order !== undefined) {
       throw new Error(
         `${id} stands for a part, and the module has no steps inside a step`,
       );

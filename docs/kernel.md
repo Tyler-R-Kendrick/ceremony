@@ -187,9 +187,16 @@ Scope, stated plainly:
   it half way and comes back is not explored, and what a failed part got done
   first is not shown. The summary names what each step inside that is not
   idempotent makes (`inside`), and the checker reports a step inside that
-  the controller would run again while its effect stands or may stand. That a check with the summary reports what a check of the
-  whole does is tested on random pairs and named examples under faulty
-  controllers, not proved.
+  the controller would run again while its effect stands or may stand. Where one
+  step inside builds on another (`order`), the checker also reports a part that
+  is run though the plan the ranking measure is taken from does without it. That
+  is "terminates", and "belief-sound" too where the part spends what it made. It
+  is reported in every such case, so also in some where the whole does not break
+  it; the kernel's own controller never runs a part so. That a check with the
+  summary reports what a check of the whole does is tested on random pairs and
+  named examples under faulty controllers, not proved. Under a controller that
+  decides from other beliefs than the ones it recorded, the check with the
+  summary may name another property than the whole breaks.
   `src/kernel/summarize.ts` lists what is and is not preserved.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
@@ -207,11 +214,12 @@ Property tests carry the claims past the flows that happen to be declared:
   one breaks, or the part has no summary, under controllers with one deliberate
   fault (`model-summaries.test.ts`, `model-summary-supplied.test.ts` for
   parts that need a fact the rest makes, `model-summary-faults.test.ts` for one
-  step inside a part taking effect twice, and `model-summary-goal.test.ts` for
-  parts whose goal the rest finds gone). The pairs are limited in two ways: the
-  rest shares with the part only what the summary names, and the part costs far
-  more or far less than the rest, so no run leaves the part half way for
-  something cheaper and comes back;
+  step inside a part taking effect twice, `model-summary-order.test.ts` for one
+  that takes what a lost reply of the rest may have made for absent, and
+  `model-summary-goal.test.ts` for parts whose goal the rest finds gone). The
+  pairs are limited in two ways: the rest shares with the part only what the
+  summary names, and the part costs far more or far less than the rest, so no run
+  leaves the part half way for something cheaper and comes back;
 - the fault-free run costs exactly what an independent search over fact sets
   says is cheapest;
 - a finished ceremony run again does nothing but look;

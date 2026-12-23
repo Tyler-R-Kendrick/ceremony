@@ -38,6 +38,13 @@
  *   step at once: where it believes them it skips the step, and where it does
  *   not know it asks a probe first. The same is asked for the moment after a
  *   lost reply inside the part, where the part can make those facts twice.
+ * - `order`: only where one step of the part builds on another. The checker then
+ *   reports "terminates" where the controller runs the part though the plan that
+ *   the ranking measure is taken from does without it. The first steps of the
+ *   part would not lower the measure, and that they have run is not to be seen
+ *   from outside. Where a step of the part spends what another one makes, it
+ *   reports "belief-sound" as well: a write lost inside the part may bring that
+ *   back unseen.
  *
  * What is preserved. Take a ceremony made of the part and a rest, where the
  * rest shares with the part no fact but the ones the summary names, and reads
@@ -47,7 +54,8 @@
  * A property the rest breaks around the part is meant to be broken around the
  * summary too, and a part that breaks a property in any of its checks has no
  * summary. The `model-summar*` tests in `tests/kernel/` test this on random pairs
- * under faulty controllers; it is not proved.
+ * under faulty controllers; it is not proved, and there are pairs in which the
+ * summary breaks another property than the whole does (below).
  *
  * What is not preserved:
  *
@@ -78,7 +86,16 @@
  *   does not name beside one it does. Whether the first holds cannot be seen, so
  *   under a faulty controller the summary may report an effect landing twice
  *   that the larger ceremony never has. So may a step inside whose facts
- *   another one can make first: whether both are run is not looked at.
+ *   another one can make first: whether both are run is not looked at. And a
+ *   part run against the plan to go is always reported, as said under `order`,
+ *   although the larger ceremony may have had only its last step to run, or
+ *   have asked a probe before each step inside.
+ * - Which property breaks, under a controller that decides from other beliefs
+ *   than the ones it recorded. The rule under `order` finds a part run against
+ *   the plan, not each step inside it that goes wrong. On random pairs under a
+ *   controller that does this after every lost reply, a few wholes broke
+ *   "recoverable" or "no-duplicate-effect" where the check with the summary
+ *   reported only other properties. That it always reports one is not proved.
  * - Refusals. The step that stands for the rest may lose or spend a goal that a
  *   given rest never does, so under a faulty controller a part may have no
  *   summary although the larger ceremony breaks nothing.
@@ -103,6 +120,7 @@ import {
   type CompiledOperator,
   type Facts,
   type InnerEffect,
+  type InnerOrder,
   type OperatorDecl,
   type Operators,
   type OutcomeDecl,
@@ -265,6 +283,13 @@ function insideOf(compiled: Compiled, named: number): InnerEffect[] {
     }));
 }
 
+/** Whether a step of the part builds on another one, and whether it spends what that made. */
+function orderOf({ operators }: Compiled): InnerOrder | null {
+  const made = operators.reduce((out, op) => out | op.establishes, 0);
+  if (operators.every((op) => (op.requires & made) === 0)) return null;
+  return { spends: operators.some((op) => (op.consumes & made) !== 0) };
+}
+
 function unused(name: string, taken: readonly string[]): string {
   let out = name;
   while (taken.includes(out)) out = `${out}'`;
@@ -345,6 +370,7 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
           outcomes,
           outcomeIndex: new Map(outcomes.map(({ tag }, i) => [tag, i])),
           inside: [],
+          order: null,
         },
       ],
       operatorIndex: new Map([...compiled.operatorIndex, [id, index]]),
@@ -472,5 +498,8 @@ export function summarize<F extends Facts, O extends Operators>(
     );
     mustHold({ ...found, violations }, "with its goal used and lost");
   }
-  return summary;
+  // Only now: what `order` adds to a check with the summary is no reason to
+  // leave a fault of the part unnamed above.
+  const order = orderOf(compiled);
+  return order === null ? summary : { ...summary, order };
 }
