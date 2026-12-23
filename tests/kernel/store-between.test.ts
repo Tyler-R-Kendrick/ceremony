@@ -234,6 +234,11 @@ for (const recorded of [true, false]) {
     assert.deepEqual(await seen(vault, "admin"), token("token 1", "admin"));
     assert.equal(await seen(vault, "read"), undefined);
     assert.equal(await seen(vault, "write"), undefined);
+    if (!recorded) {
+      // A run without `asking` still finds what it stored, as it stored it.
+      const own = await vault.get("accessToken");
+      assert.deepEqual(own, token("token 1", "admin read write"));
+    }
   });
 }
 
@@ -272,19 +277,71 @@ test("a late finding about a token leaves a newer one whole, stored at any time 
   }
 });
 
-test("a loss found of a token without a record leaves another token's record whole", async () => {
+test("a loss found of a token without a record leaves every other token whole", async () => {
+  await beforeEveryCall(async (at) => {
+    const vault = memoryVault();
+    await vault.put("accessToken", token("token 1", "admin write"));
+    await asking(flow, { scopes: ["write"] })
+      .view(vault)
+      .put("accessToken", token("token 2", "write"));
+    const newer = token("token 3", "admin");
+    const other = interrupted(vault, at, () => vault.put("accessToken", newer));
+    let probed = false;
+    const status = await asked(["read"], other.vault, async () => {
+      if (probed) return { held: false };
+      probed = true;
+      other.start();
+      return { held: true, value: token("token 1", "admin") };
+    });
+    assert.equal(status.status, "awaiting");
+    assert.deepEqual(await seen(vault, "write"), token("token 2", "write"));
+    assert.deepEqual(
+      await seen(vault, "admin"),
+      other.acted() ? newer : token("token 1", "admin"),
+      `call ${at}`,
+    );
+    return other.acted();
+  });
+});
+
+test("a token that states no scopes states none after it has lost one", async () => {
   const vault = memoryVault();
-  await vault.put("accessToken", token("token 1", "admin write"));
-  await asking(flow, { scopes: ["write"] })
+  const silent = { token: "token 1", expiresAt: "2030-01-01T00:00:00Z" };
+  await asking(flow, { scopes: ["read", "write"] })
     .view(vault)
-    .put("accessToken", token("token 2", "write"));
-  const status = await asked(["read"], vault, async () => ({
+    .put("accessToken", silent);
+  const status = await asked(["read", "write"], vault, async () => ({
     held: true,
-    value: token("token 1", "admin"),
+    value: token("token 1", "read"),
   }));
   assert.equal(status.status, "awaiting");
-  assert.deepEqual(await seen(vault, "write"), token("token 2", "write"));
-  assert.deepEqual(await seen(vault, "admin"), token("token 1", "admin"));
+  assert.deepEqual(await seen(vault, "read"), silent);
+  assert.equal(await seen(vault, "write"), undefined);
+});
+
+test("a refresh that keeps its refresh token takes nothing from what was approved for it meanwhile", async () => {
+  const vault = memoryVault();
+  const approved = (...given: string[]) =>
+    asking(flow, { scopes: given }).view(vault);
+  await approved("read").put("refreshToken", "kept");
+  const status = await asked(
+    ["read"],
+    vault,
+    async () => ({ held: false }),
+    async () => {
+      await approved("read", "write").put("refreshToken", "kept");
+      return {
+        outcome: "refreshed",
+        values: {
+          accessToken: token("token 1", "read"),
+          refreshToken: "kept",
+        },
+      };
+    },
+  );
+  assert.equal(status.status, "success");
+  const left = await approved("read", "write").get("refreshToken");
+  assert.equal(left, "kept");
 });
 
 test("a probe that finds nothing new lost of a token this run has no use for changes nothing", async () => {
