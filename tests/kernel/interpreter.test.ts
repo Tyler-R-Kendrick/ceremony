@@ -57,11 +57,10 @@ function rig(
   const deleted: string[] = [];
   const inner = memoryVault(values);
   const recording: Vault = {
-    get: (name) => inner.get(name),
-    put: (name, value) => inner.put(name, value),
-    delete: async (name) => {
+    ...inner,
+    delete: async (name, ...rest) => {
       deleted.push(name);
-      await inner.delete(name);
+      return inner.delete(name, ...rest);
     },
   };
   const vault = options.vault ? options.vault(recording) : recording;
@@ -547,12 +546,12 @@ test("a crash between the commit and the promotion is finished on the next call,
     journal,
     vault: (inner) => ({
       ...inner,
-      put: async (name, value) => {
+      put: async (name, value, ...rest) => {
         if (crash && name === "key") {
           crash = false;
           throw new Error("died");
         }
-        await inner.put(name, value);
+        return inner.put(name, value, ...rest);
       },
     }),
   });

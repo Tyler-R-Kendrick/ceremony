@@ -341,13 +341,13 @@ test("a probe that says held and gives no value is a failed probe, and the run e
 
 test("a vault that drops a value ends the run instead of placing the order for ever", async () => {
   const kept = new Map<string, unknown>();
+  const inner = memoryVault(kept);
   const leaky: Vault = {
-    get: async (name) => kept.get(name),
-    put: async (name, value) => {
-      if (name !== "order") kept.set(name, value);
-    },
-    delete: async (name) => {
-      kept.delete(name);
+    ...inner,
+    put: async (...change) => {
+      const done = await inner.put(...change);
+      kept.delete("order");
+      return done;
     },
   };
   let placed = 0;
@@ -591,14 +591,14 @@ function slowVault(op: "put" | "delete", name: string, replies: string[] = []) {
   const shared = deps(
     journal,
     {
-      get: inner.get,
-      put: async (to, value) => {
+      ...inner,
+      put: async (to, value, ...rest) => {
         await wait("put", to);
-        await inner.put(to, value);
+        return inner.put(to, value, ...rest);
       },
-      delete: async (to) => {
+      delete: async (to, ...rest) => {
         await wait("delete", to);
-        await inner.delete(to);
+        return inner.delete(to, ...rest);
       },
     },
     {
@@ -830,9 +830,12 @@ function turns() {
       ...deps(
         journal,
         {
+          ...vault,
           get: (name) => at(`get ${name}`, () => vault.get(name)),
-          put: (name, value) => at(`put ${name}`, () => vault.put(name, value)),
-          delete: (name) => at(`delete ${name}`, () => vault.delete(name)),
+          put: (name, ...rest) =>
+            at(`put ${name}`, () => vault.put(name, ...rest)),
+          delete: (name, ...rest) =>
+            at(`delete ${name}`, () => vault.delete(name, ...rest)),
         },
         {
           open: () =>
@@ -1024,10 +1027,10 @@ for (const winner of ["chosen", "declined"] as const) {
         ...base,
         vault: {
           ...vault,
-          put: async (name, value) => {
+          put: async (...change) => {
             looked.fire();
             await winnerStaged.fired;
-            await vault.put(name, value);
+            return vault.put(...change);
           },
         },
         journal: {
@@ -1047,9 +1050,9 @@ for (const winner of ["chosen", "declined"] as const) {
         ...base,
         vault: {
           ...vault,
-          put: async (name, value) => {
+          put: async (...change) => {
             await looked.fired;
-            await vault.put(name, value);
+            return vault.put(...change);
           },
         },
         journal: {
