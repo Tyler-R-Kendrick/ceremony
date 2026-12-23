@@ -456,6 +456,8 @@ function learn(
         ...charged,
         held: charged.held & ~(op.establishes & compiled.observable),
         absent: charged.absent & ~(op.establishes & compiled.observable),
+        // This attempt may have made them, so finding them is no surprise.
+        mayReturn: charged.mayReturn & ~op.establishes,
         unsettled: charged.unsettled | (1 << op.index),
       };
       return op.leavesResidue

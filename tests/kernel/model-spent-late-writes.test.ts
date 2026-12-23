@@ -17,6 +17,7 @@ import {
   type Mind,
   type Observation,
 } from "../../src/kernel/index.js";
+import { mindKey } from "../../src/kernel/policy.js";
 import { unchecked } from "./support.js";
 import { byHand, vouchers } from "./vouchers.js";
 
@@ -187,4 +188,27 @@ test("its success settles it where no step spends what it makes", () => {
     freshMind(hand),
   );
   assert.equal(mind.unsettled, 0);
+});
+
+test("a new lost attempt makes the fact unknown again, so finding it is no stale belief", () => {
+  const before = after(...spent, lose("buyPass"));
+  assert.equal(before.mayReturn, 0);
+  const held = absorb(compiled, before, probe("voucher", "held"));
+  assert.equal(held.held & bit("voucher"), bit("voucher"));
+  assert.equal(held.staleReports, before.staleReports);
+});
+
+test("a fact may return only until it is seen", () => {
+  const waiting = after(...spent);
+  assert.equal(waiting.mayReturn, bit("voucher"));
+  for (const answer of ["held", "absent"] as const) {
+    const seenAgain = absorb(compiled, waiting, probe("voucher", answer));
+    assert.equal(seenAgain.mayReturn, 0, answer);
+  }
+});
+
+test("the checker tells a mind in which a fact may return from one in which it may not", () => {
+  // The next probe that finds the fact is counted in the one and not in the other.
+  const waiting = after(...spent);
+  assert.notEqual(mindKey(waiting), mindKey({ ...waiting, mayReturn: 0 }));
 });

@@ -372,6 +372,7 @@ AfterOutcome(m, o, outcome) ==
        [] outcome.kind = "unsure" ->
             [charged EXCEPT !.held = @ \ seen,
                             !.absent = @ \ seen,
+                            !.mayReturn = @ \ seen,
                             !.unsettled = @ \cup {o},
                             !.residue = IF Leaves[o] THEN @ \cup {o} ELSE @]
        [] outcome.kind = "blocked" -> [m EXCEPT !.blocked = @ \cup {o}]
