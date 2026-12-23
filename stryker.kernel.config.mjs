@@ -32,6 +32,12 @@ const base = JSON.parse(
  * seconds, where any other file would hold its worker until Stryker's timeout.
  * `plan-cache` asks the planner about 16,384 sets of facts six times over and
  * is the very last.
+ *
+ * The tests of `summarize` (model-summar*) are left out while no mutant is made
+ * in summarize.ts. They take over four minutes, every job runs them once before
+ * its first mutant, and they check the summary against the policy and not the
+ * policy. Leaving a test out can only let a mutant live, so it makes the
+ * threshold harder to reach and not easier.
  */
 const quickFirst = [
   "plan-ends",
@@ -44,6 +50,7 @@ const quickFirst = [
   "model-readers",
   "model-custody",
   "model-late-writes",
+  "model-spent-late-writes",
   "values",
   "validators",
 ];
@@ -62,21 +69,19 @@ const quickFirst = [
 const parts = {
   conditions: ["ConditionalExpression"],
   blocks: ["BlockStatement", "EqualityOperator", "LogicalOperator"],
+  literals: ["ArrayDeclaration", "ObjectLiteral", "StringLiteral"],
 };
 const named = Object.values(parts).flat();
 /** Every other mutator of Stryker's. One missing here runs in every part. */
 const others = [
   "ArithmeticOperator",
-  "ArrayDeclaration",
   "ArrowFunction",
   "AssignmentOperator",
   "BooleanLiteral",
   "CallExpression",
   "MethodExpression",
-  "ObjectLiteral",
   "OptionalChaining",
   "Regex",
-  "StringLiteral",
   "UnaryOperator",
   "UpdateOperator",
 ];
@@ -116,8 +121,8 @@ export default {
     ...base.tap,
     testFiles: [
       ...quickFirst.map((name) => `tests/kernel/${name}.test.ts`),
-      "tests/kernel/!(plan-cache).test.ts",
-      "tests/kernel/*.test.ts",
+      "tests/kernel/!(plan-cache|model-summar*).test.ts",
+      "tests/kernel/plan-cache.test.ts",
     ],
     // Forced to exit, Node sometimes drops the end of what the tests said, and
     // Stryker takes a file that passed for one that failed. Nothing here holds
