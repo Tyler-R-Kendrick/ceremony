@@ -145,6 +145,10 @@ Scope, stated plainly:
   any later step. It no longer lands once something it required is gone, a probe
   has found its fact absent, or an attempt under the same idempotency key has
   taken effect.
+  So a fact a step has spent is not taken for gone while a lost write may still
+  make it again: a probe looks once something needs it, and finding it back is
+  counted as a stale belief. A person's step has no key, so an earlier attempt
+  may land even after a later one has succeeded.
 - **Two callers.** With `controllers: 2` the checker also plays a second caller
   on the same journal. Time passes between a machine step's begin entry, its
   call and its reply, and the second caller may take the step over at any moment

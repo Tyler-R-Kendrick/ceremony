@@ -79,9 +79,15 @@ export interface Mind {
    * Operators whose lost reply no probe has settled: the write may still land,
    * so the next attempt carries the same idempotency key as the last one. A
    * person's step has no key, so a non-idempotent one is not asked for again
-   * until a probe has settled it.
+   * until a probe has settled it, and a later success does not settle it.
    */
   readonly unsettled: number;
+  /**
+   * Facts a step of this run has spent while a lost write that would make them
+   * again may still land. Nobody knows whether they are gone until a probe has
+   * looked.
+   */
+  readonly mayReturn: number;
   /** Work written ahead of its result. */
   readonly pending: Work | null;
   readonly terminal: Failure | null;
@@ -98,6 +104,7 @@ export function freshMind(compiled: Compiled): Mind {
     staleReports: 0,
     residue: 0,
     unsettled: 0,
+    mayReturn: 0,
     pending: null,
     terminal: null,
   };
@@ -234,12 +241,51 @@ function withHeld(compiled: Compiled, mind: Mind, mask: number): Mind {
     ...mind,
     held: mind.held | gained,
     absent: mind.absent & ~gained,
+    mayReturn: mind.mayReturn & ~gained,
   };
 }
 
 function withAbsent(compiled: Compiled, mind: Mind, mask: number): Mind {
   const lost = closeAbove(compiled, mask);
-  return { ...mind, held: mind.held & ~lost, absent: mind.absent | lost };
+  return {
+    ...mind,
+    held: mind.held & ~lost,
+    absent: mind.absent | lost,
+    mayReturn: mind.mayReturn & ~lost,
+  };
+}
+
+/** Facts a probe can check that a lost write may still make. */
+function mayLand(compiled: Compiled, mind: Mind): number {
+  let made = 0;
+  for (const index of bits(mind.unsettled)) {
+    made |= (compiled.operators[index] as CompiledOperator).establishes;
+  }
+  return made & compiled.observable;
+}
+
+/**
+ * A step has spent these facts. They are gone, but one that a lost write may
+ * make again is not taken for gone: a probe has to look once it is needed.
+ */
+function withSpent(compiled: Compiled, mind: Mind, mask: number): Mind {
+  const gone = withAbsent(compiled, mind, mask);
+  const open = closeAbove(compiled, mask) & mayLand(compiled, mind);
+  return {
+    ...gone,
+    absent: gone.absent & ~open,
+    mayReturn: gone.mayReturn | open,
+  };
+}
+
+/**
+ * How many looks the unknown facts may still take. A fact that a lost write may
+ * make counts once more: it can be spent and then has to be looked for again.
+ */
+function looksToGo(compiled: Compiled, mind: Mind): number {
+  const unknown = unknownFacts(compiled, mind);
+  const again = mayLand(compiled, mind) & ~mind.mayReturn;
+  return popcount(unknown) + popcount(again);
 }
 
 /** Forget a belief: observable facts become unknown, the rest count as lost. */
@@ -283,6 +329,16 @@ function reportStale(
       facts: bits(suspected).map((f) => compiled.factNames[f] as string),
     },
   };
+}
+
+/**
+ * The operator whose lost writes a success answers for, as a mask. With the
+ * same key the provider takes all its attempts for one. A person's step has no
+ * key, so an earlier attempt may still land after a later one has succeeded.
+ */
+function answered(op: CompiledOperator): number {
+  const keyless = op.human || op.inside.some(({ human }) => human);
+  return keyless ? 0 : 1 << op.index;
 }
 
 /** A probe's true answer that a fact does not hold. */
@@ -339,7 +395,16 @@ function learn(
   const mind: Mind = { ...before, pending: null };
   if (observation.kind === "probe") {
     const bit = 1 << observation.fact;
-    if (observation.result === "held") return withHeld(compiled, mind, bit);
+    if (observation.result === "held") {
+      // What this run spent is back, so a lost write has landed. That it was
+      // gone was a stale belief like any other, and is counted, so a run in
+      // which spent facts keep coming back ends.
+      return (mind.mayReturn & bit) !== 0
+        ? reportStale(compiled, mind, bit, (counted) =>
+            withHeld(compiled, counted, bit),
+          )
+        : withHeld(compiled, mind, bit);
+    }
     if (observation.result === "absent") {
       return foundAbsent(compiled, mind, observation.fact);
     }
@@ -367,9 +432,9 @@ function learn(
     case "established":
       return withHeld(
         compiled,
-        withAbsent(
+        withSpent(
           compiled,
-          { ...mind, unsettled: mind.unsettled & ~(1 << op.index) },
+          { ...mind, unsettled: mind.unsettled & ~answered(op) },
           op.consumes,
         ),
         op.establishes,
@@ -434,7 +499,7 @@ export function planToGo(compiled: Compiled, mind: Mind): Plan | null {
  * order, except where a probe finds again a fact that was held and only its
  * value was missing. That step may leave the measure where it was, and the
  * work the value was read for follows it. The measure is: whether the run is
- * still open, the attempts left to spend, the facts still unknown, and the
+ * still open, the attempts left to spend, the looks still to take, and the
  * cost of the plan still to run. The model checker checks the decrease on every
  * transition it visits, which is what makes "the run always ends" a checked
  * claim.
@@ -448,12 +513,11 @@ export function rank(compiled: Compiled, mind: Mind): readonly number[] {
   }
   budget += compiled.probeAttempts - mind.probeFailures;
   budget += compiled.staleReports - mind.staleReports;
-  const unknown = unknownFacts(compiled, mind);
   const toGo = planToGo(compiled, mind);
   return [
     mind.terminal === null ? 1 : 0,
     budget,
-    popcount(unknown),
+    looksToGo(compiled, mind),
     toGo === null ? 0 : toGo.cost,
   ];
 }
@@ -474,6 +538,7 @@ export function mindKey(mind: Mind): string {
     mind.blocked,
     mind.residue,
     mind.unsettled,
+    mind.mayReturn,
     mind.attempts.join("."),
     mind.probeFailures,
     mind.staleReports,
