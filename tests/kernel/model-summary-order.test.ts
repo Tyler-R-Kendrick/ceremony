@@ -476,12 +476,16 @@ for (const [when, faulty] of [
     const bounds = { controller: faulty, maxStates: 20_000 };
     const broke = new Map<string, number>();
     fc.assert(
-      fc.property(pairs, (pair) => {
+      fc.property(pairs, fc.boolean(), (pair, again) => {
         const all = check(unchecked(wholeOf(pair)), bounds).violations;
         if (all.length === 0) return;
         let summary: OperatorDecl;
         try {
           summary = summarize(define(pair.part), bounds);
+          if (again) {
+            const operators = { inner: summary };
+            summary = summarize(define({ ...pair.part, operators }), bounds);
+          }
         } catch (error) {
           // Refused for a violation is reported; for its size it says nothing.
           if (!(error instanceof SummaryError)) throw error;
