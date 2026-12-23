@@ -69,12 +69,15 @@ the moment its lease runs out, one minute after it began. Until then the step
 is another caller's work, not a crash: a second `advance` returns
 `{ status: "busy", until }` and changes nothing. From `until` on the step is
 taken for a crash and the run goes on. A reply that comes in after that is
-refused with `JournalConflict`, and nothing of it reaches the vault. What a
+refused with `JournalConflict`, and nothing of it reaches the vault. A caller
+makes its call only while its own lease runs: one whose begin entry took longer
+than that to write makes none, and the attempt counts as a lost reply. What a
 result changes in the vault is leased the same way, from its journal entry until
 the last change is made. A caller that finishes those changes for one that is
 gone journals a claim first, so of several that resume at once only one touches
-the vault. A caller that fails without dying, because its journal
-or vault rejected a call, gives its lease up and nobody waits for it. `now` in
+the vault. It then looks again, and changes nothing if they were made meanwhile.
+A caller that fails without dying, because its journal or vault rejected a call,
+gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
 **Deadlines.** A human operator may declare `expires: { after, outcome }`:
@@ -103,7 +106,7 @@ declared outcomes.
 | Durable execution (Workflow, Temporal)   | Replay, timers, retries                               | Durability of a script. It resumes the position; it does not ask whether the position still makes sense  |
 | Session types, choreographies            | Protocol fidelity between parties, no deadlock        | Describes the conversation, not what to do when the world changed between two messages                   |
 | Workflow nets and soundness              | A precise meaning of "always able to finish"          | The right property, taken; the net itself would be a second artefact to keep in step                     |
-| TLA+ for the whole design                | Mature checker, good counterexamples                  | A model beside the code drifts. Used here for the existing code, where the model is the only option      |
+| TLA+ for the whole design                | Mature checker, good counterexamples                  | A model beside the code drifts. Used here for existing code, and generated as a second checker           |
 | Planning with nondeterministic outcomes  | Fallback as policy, "reach the goal whatever happens" | Taken: this is the controller. The declarations are the planning domain                                  |
 | Build systems (Make, Shake)              | Do only what is out of date                           | Taken: a probe is an up-to-date check, a fact is a target                                                |
 
@@ -121,16 +124,20 @@ from every starting world, and checks on every state:
 
 | Property              | In one sentence                                                                |
 | --------------------- | ------------------------------------------------------------------------------ |
-| `terminates`          | Every controller step lowers a ranking measure, so every run ends              |
+| `terminates`          | Every controller step lowers a ranking measure, so every run ends (see below)  |
 | `belief-sound`        | What the controller believes is true, or was until the world changed it unseen |
 | `precondition`        | An operator runs only when everything it requires is held                      |
 | `success-sound`       | Success is declared only with every goal fact held                             |
 | `no-duplicate-effect` | A non-idempotent effect never lands on top of itself                           |
+| `one-owner`           | No call of a machine step starts while it is out under another caller's lease  |
 | `residue-accounted`   | Anything a lost reply may have left behind is reported by the run              |
 | `recoverable`         | While probes alone could still find a way, a cooperating world reaches success |
 
 Scope, stated plainly:
 
+- **One step need not lower the measure.** A probe that brings back the missing
+  value of a fact that was held all along teaches nothing new, so there the
+  measure need only not rise. The step the value was fetched for comes next.
 - **The world is a model.** Outcome reports are assumed truthful: an operator
   says a fact is gone only when it is. A probe is assumed to tell the truth. An
   adapter that lies can end a run as `unstable`; it cannot make it loop.
@@ -138,14 +145,35 @@ Scope, stated plainly:
   any later step. It no longer lands once something it required is gone, a probe
   has found its fact absent, or an attempt under the same idempotency key has
   taken effect.
-- **Bounds.** By default the environment removes at most one fact per run
-  (`invalidations`), and each operator's attempts are capped at two while
-  checking. The properties depend on a budget running out, not on its size.
+- **Two callers.** With `controllers: 2` the checker also plays a second caller
+  on the same journal. Time passes between a machine step's begin entry, its
+  call and its reply, and the second caller may take the step over at any moment
+  the lease allows. `one-owner` can fail only there; the default is one caller.
+  The leases of probes and of vault changes are left to
+  `verification/kernel/Leases.tla`.
+- **Missing values.** Before a step, a page or success reads values, the vault
+  may turn out to have dropped one. The checker then plays what the interpreter
+  does: a probe that finds the fact, finds it gone or fails, a value dropped
+  again after its probe, and a value no probe can bring back.
+- **Bounds.** By default the environment removes at most one fact, or the vault
+  drops at most one value, per run (`invalidations`), and each operator's
+  attempts are capped at two while checking. The properties depend on a budget
+  running out, not on its size.
 - **Large ceremonies.** Two flows are checked under a bound. GitHub user access
   is too large to explore under unbounded faults and is checked against every
   combination of up to three. MCP authorization has close to two million states
   under unbounded faults, so the tests check up to four. The result reports the
   bound (`faultDepth`). The other twenty-six flows are explored without one.
+- **A second checker.** `toTla` (`src/kernel/tla.ts`) states a ceremony, its
+  world, the controller and every property but `one-owner` as a TLA+ module,
+  from the declaration alone. `verification/kernel/check.sh` asks TLC about
+  every flow and compares the endings reached, the outcomes reported and the
+  properties violated with what `check` found. A flow of more than 100,000
+  states is compared for every combination of up to four faults.
+  `verification/kernel/bounds-and-moves.ts` compares every flow for runs of no
+  fault and of one, and generated declarations under changing bounds. The two share
+  the declaration and this description of the rules, so a mistake in the
+  description itself would be in both.
 - **What `recoverable` does not promise.** No controller can undo having spent
   a one-time input on a belief the environment silently invalidated. The
   property is stated against what probes can find, net of single-use facts.
@@ -163,8 +191,8 @@ Property tests carry the claims past the flows that happen to be declared:
 - a finished ceremony run again does nothing but look;
 - each property is shown failing for a controller with one deliberate fault;
 - the interpreter is driven through scripted crashes, lost replies, removals,
-  replayed answers, deadlines and second callers on random ceremonies, with a world double
-  written against the declarations (`run.test.ts`).
+  replayed answers, deadlines, second callers and dropped values on random
+  ceremonies, with a world double written against the declarations (`run.test.ts`).
 
 ## What the checks found while this was built
 

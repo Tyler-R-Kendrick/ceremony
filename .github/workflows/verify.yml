@@ -292,12 +292,48 @@ jobs:
       - run: npm run test:kernel
         env:
           FUZZ_RUNS: "1000"
+  kernel-mutation:
+    name: kernel-mutation (${{ matrix.file }}, ${{ matrix.part }})
+    # The kernel's mutation test, whole and with its threshold of 80 per cent.
+    # No job may take more than twenty minutes, so each takes one file and one
+    # kind of mutant; stryker.kernel.config.mjs says which kinds a part is.
+    # On four cores shared with other work the longest of these took nine and a
+    # half minutes (run.ts) and the shortest three, of which one and a half to
+    # two and a half go to the tests without a mutant.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - src/kernel/policy.ts
+          - src/kernel/plan.ts
+          - src/kernel/run.ts
+          - src/kernel/interface/prove.ts
+          - src/kernel/interface/algebras.ts
+        part: [conditions, blocks, rest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test:kernel:mutation -- --mutate "${{ matrix.file }}"
+        env:
+          KERNEL_MUTANTS: ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-mutation-${{ strategy.job-index }}
+          path: artifacts/kernel-mutation/
   models:
     # The TLA+ verifications: each area's check.sh compares every config's
     # result with its expected row and runs that area's conformance test, and
-    # the kernel flow model must pass. The TLC jar is cached under the key of
-    # verification/tlc.sh, which pins its version and sha256, so a new pin
-    # fetches a new jar and tlc.sh checks its hash.
+    # the kernel flow model must pass. The kernel's also asks TLC about every
+    # flow and compares its answer with the kernel's own checker. The TLC jar
+    # is cached under the key of verification/tlc.sh, which pins its version
+    # and sha256, so a new pin fetches a new jar and tlc.sh checks its hash.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

@@ -10,6 +10,9 @@
  * A machine step is leased while it is out. Until its lease runs out it is
  * another caller's work in flight and not a crash, so a second caller is told
  * to wait. The journal then refuses the reply of a caller that was given up on.
+ * A caller makes its call only while its own lease runs. One whose begin entry
+ * took longer than that to write may have been given up on, so it makes no call
+ * and records a lost reply.
  * What a result changes in the vault is leased in the same way, from the
  * journal entry until the last change is made. A caller that finishes those
  * changes for one that is gone first claims them in the journal, so of several
@@ -143,6 +146,19 @@ export interface Lease {
 
 /** How long a machine step may be out before it is taken for a crash. */
 export const LEASE_MS = 60_000;
+
+/** Work begun under this lease and not ended is taken for a crash. */
+export function takesOver(lease: Lease, now: number): boolean {
+  return now >= lease.until;
+}
+
+/**
+ * The caller that began a step under this lease may make its call. Never true
+ * together with `takesOver`, so a step taken over has its call out or gets none.
+ */
+export function starts(lease: Lease, now: number): boolean {
+  return now < lease.until;
+}
 
 /** Names and tags only. No fact value is ever written here. */
 export type JournalEntry =
@@ -454,7 +470,7 @@ export async function advance<F extends Facts, O extends Operators>(
   const out =
     tail?.kind === "begin" || due !== undefined ? tail?.lease : undefined;
   let released = false;
-  if (out !== undefined && now() < out.until) {
+  if (out !== undefined && !takesOver(out, now())) {
     released =
       ((await deps.vault.get(releasedKey)) as string[] | undefined)?.includes(
         out.owner,
@@ -648,18 +664,22 @@ export async function advance<F extends Facts, O extends Operators>(
     /**
      * A request is identified by where it was opened in the journal, so an
      * answer to an earlier asking of the same question can never be taken for
-     * an answer to this one.
+     * an answer to this one. `found` holds the values the interface shows when
+     * they have just been read; a request shown again reads them itself.
      */
     const request = async (
       op: CompiledOperator,
       attempt: number,
       opened: number,
+      found?: Readonly<Record<string, unknown>>,
     ): Promise<InterfaceRequest> => {
       const spec = (ceremony.operators[op.id] as OperatorDecl)
         .interface as InterfaceSpec;
-      const shows: Record<string, unknown> = {};
-      for (const name of spec.shows ?? []) {
-        shows[name] = await deps.vault.get(name);
+      const shows: Record<string, unknown> = { ...found };
+      if (found === undefined) {
+        for (const name of spec.shows ?? []) {
+          shows[name] = await deps.vault.get(name);
+        }
       }
       return {
         requestId: `${deps.runId}:${op.id}:${opened}`,
@@ -688,11 +708,12 @@ export async function advance<F extends Facts, O extends Operators>(
       op: CompiledOperator,
       attempt: number,
       opened: number,
+      found?: Readonly<Record<string, unknown>>,
     ): Promise<Extract<RunStatus, { status: "awaiting" }>> => {
       const deadline = deadlineOf(op, opened);
       return {
         status: "awaiting",
-        request: await request(op, attempt, opened),
+        request: await request(op, attempt, opened, found),
         ...(deadline ? { wakeAt: deadline.at } : {}),
       };
     };
@@ -738,17 +759,23 @@ export async function advance<F extends Facts, O extends Operators>(
     /**
      * Believing a fact is not holding its value. Before anything reads values,
      * each one must be in the vault; a missing one is fetched by its probe or,
-     * failing that, recorded as lost. False means the controller must decide
-     * again. Every path that returns false spends a budget, so a vault that
-     * keeps dropping a value ends the run instead of looping it.
+     * failing that, recorded as lost. The values read here are the ones to
+     * hand on: read again, the vault may have dropped one. Undefined means the
+     * controller must decide again. Every path that returns it spends a budget,
+     * so a vault that keeps dropping a value ends the run instead of looping it.
      */
-    const inCustody = async (needed: readonly string[]): Promise<boolean> => {
+    const inCustody = async (
+      needed: readonly string[],
+    ): Promise<Readonly<Record<string, unknown>> | undefined> => {
+      const values: Record<string, unknown> = {};
       for (const name of needed) {
-        if ((await deps.vault.get(name)) !== undefined) continue;
+        values[name] = await deps.vault.get(name);
+        if (values[name] !== undefined) continue;
         const fact = compiled.factIndex.get(name) as number;
         if ((compiled.observable & (1 << fact)) !== 0) {
           await probe(fact);
-          if ((await deps.vault.get(name)) !== undefined) continue;
+          values[name] = await deps.vault.get(name);
+          if (values[name] !== undefined) continue;
           const last = entries.at(-1);
           const found =
             last?.kind === "end" &&
@@ -756,20 +783,23 @@ export async function advance<F extends Facts, O extends Operators>(
             last.result.result === "held";
           // Found absent, or not answered. A probe that failed says nothing
           // about the fact, so it is asked again and nothing is made again.
-          if (!found) return false;
+          if (!found) return undefined;
         }
         await commit(entries.length - 1, { kind: "lost", fact: name });
-        return false;
+        return undefined;
       }
-      return true;
+      return values;
     };
 
     // A crash after the commit point: finish what the result changes. The claim
     // comes first, so a caller that resumed at the same moment is refused
-    // before it changes any value.
+    // before it changes any value. The stage is read again under the claim: if
+    // it is gone, the caller before made its last change after this one looked,
+    // and making the changes again could undo what a later caller stored.
     if (due !== undefined) {
       await write({ kind: "claim", lease: lease() });
-      await apply(due);
+      const still = await stagedAt(due.key);
+      if (still !== undefined) await apply(still);
     }
     if (last?.kind === "end" && last.result.kind !== "custody") {
       const [work] = ending(last.result);
@@ -829,7 +859,8 @@ export async function advance<F extends Facts, O extends Operators>(
       if (pass > 10_000) throw new Error("the run did not settle");
       const command = decide(compiled, mind);
       if (command.kind === "succeed") {
-        if (!(await inCustody(bits(compiled.goal).map(factName)))) continue;
+        const goal = await inCustody(bits(compiled.goal).map(factName));
+        if (goal === undefined) continue;
         return { status: "success", leftBehind: leftBehind(compiled, mind) };
       }
       if (command.kind === "fail") {
@@ -849,17 +880,25 @@ export async function advance<F extends Facts, O extends Operators>(
       const reads = op.human
         ? (declared.interface?.shows ?? [])
         : declared.requires;
-      if (!(await inCustody(reads))) continue;
+      const found = await inCustody(reads);
+      if (found === undefined) continue;
       const at = entries.length;
+      const mine = lease();
       await write({
         kind: "begin",
         work: { kind: "act", operator: op.id, attempt: command.attempt },
-        ...(op.human ? {} : { lease: lease() }),
+        ...(op.human ? {} : { lease: mine }),
         ...(op.human && declared.expires
           ? { closesAt: now() + declared.expires.after }
           : {}),
       });
-      if (op.human) return awaiting(op, command.attempt, at);
+      if (op.human) return awaiting(op, command.attempt, at, found);
+      // The journal took longer than the lease. Another caller may have taken
+      // the step over, and then this is refused; no call is made either way.
+      if (!starts(mine, now())) {
+        await settle(op, at, DEFECT_TAG, undefined);
+        continue;
+      }
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
       try {
@@ -873,10 +912,6 @@ export async function advance<F extends Facts, O extends Operators>(
           >
         )[op.id];
         if (adapter === undefined) throw new Error(`no adapter for "${op.id}"`);
-        const held: Record<string, unknown> = {};
-        for (const required of declared.requires) {
-          held[required] = await deps.vault.get(required);
-        }
         // One key per establishment: it stays the same while a lost reply is
         // retried, and changes once the attempt is settled either way, by the
         // operator succeeding or by a probe finding its fact absent.
@@ -894,7 +929,7 @@ export async function advance<F extends Facts, O extends Operators>(
                   0)),
         ).length;
         const returned = await adapter({
-          values: held,
+          values: found,
           attempt: command.attempt,
           idempotencyKey: `${deps.runId}:${op.id}:${settled}`,
         });

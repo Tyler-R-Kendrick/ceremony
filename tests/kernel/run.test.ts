@@ -28,6 +28,7 @@ import {
   type JournalEntry,
   type OutcomeDecl,
   type RunStatus,
+  type Vault,
 } from "../../src/kernel/index.js";
 import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
 import { options, wellFormedDecl, withStringValues } from "./support.js";
@@ -404,6 +405,209 @@ test("a fact whose probe keeps failing ends the run as unobservable, its step ru
     kind: "unobservable",
     fact: "account",
   });
+});
+
+test("a step is given the values that were found, though the vault drops one before the step begins", async () => {
+  const pair = defineCeremony({
+    id: "pair",
+    title: "pair",
+    facts: {
+      key: fact({
+        description: "",
+        value: of<string>(),
+        observable: true,
+        discoverable: true,
+      }),
+      file: fact({
+        description: "",
+        value: of<string>(),
+        observable: true,
+        discoverable: true,
+      }),
+    },
+    operators: {
+      make: operator({
+        description: "",
+        establishes: ["key"],
+        actor: "machine",
+        idempotent: false,
+        outcomes: { made: established("") },
+      }),
+      send: operator({
+        description: "",
+        establishes: ["file"],
+        requires: ["key"],
+        actor: "machine",
+        idempotent: true,
+        outcomes: { sent: established("") },
+      }),
+    },
+    goal: ["file"],
+  }) as unknown as Ceremony;
+  const values = new Map<string, unknown>();
+  const inner = memoryVault(values);
+  const given: unknown[] = [];
+  let made = 0;
+  const status = await advance(pair, {
+    runId: "run",
+    journal: memoryJournal(),
+    vault: {
+      ...inner,
+      get: async (name) => {
+        const value = await inner.get(name);
+        // Whatever is read once is gone the next time.
+        if (name === "key") values.delete(name);
+        return value;
+      },
+    },
+    adapters: {
+      probes: {
+        key: async () =>
+          made > 0 ? { held: true, value: "k" } : { held: false },
+        file: async () => ({ held: false }),
+      },
+      operators: {
+        make: async () => {
+          made += 1;
+          return { outcome: "made", values: { key: "k" } };
+        },
+        send: async (context: { values: { key: unknown } }) => {
+          given.push(context.values.key);
+          return { outcome: "sent", values: { file: "f" } };
+        },
+      },
+    } as never,
+  });
+  assert.equal(status.status, "success");
+  assert.deepEqual(given, ["k"]);
+  assert.equal(made, 1);
+});
+
+/** A key only its maker's reply carries, and a file sent with it. */
+const sending = defineCeremony({
+  id: "sending",
+  title: "sending",
+  facts: {
+    key: fact({ description: "", value: of<string>() }),
+    file: fact({
+      description: "",
+      value: of<string>(),
+      observable: true,
+      discoverable: true,
+    }),
+  },
+  operators: {
+    make: operator({
+      description: "",
+      establishes: ["key"],
+      actor: "machine",
+      idempotent: false,
+      outcomes: { made: established("") },
+    }),
+    send: operator({
+      description: "",
+      establishes: ["file"],
+      requires: ["key"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: { sent: established(""), badKey: invalidates(["key"], "") },
+    }),
+  },
+  goal: ["file"],
+}) as unknown as Ceremony;
+
+test("a caller that comes to finish changes already made does not make them again over a later caller's", async () => {
+  const journal = memoryJournal();
+  const values = new Map<string, unknown>([["key", "old"]]);
+  const inner = memoryVault(values);
+  const sent: unknown[] = [];
+  let clock = 0;
+  let made = 0;
+  const signal = () => {
+    let fire = (): void => {};
+    const fired = new Promise<void>((resolve) => (fire = resolve));
+    return { fired, fire: () => fire() };
+  };
+  const isStage = (name: string): boolean => name.startsWith("#staged:");
+  const call = (vault: Partial<Vault> = {}) =>
+    advance(sending, {
+      runId: "run",
+      journal,
+      vault: { ...inner, ...vault },
+      now: () => clock,
+      adapters: {
+        probes: { file: async () => ({ held: false }) },
+        operators: {
+          make: async () => {
+            made += 1;
+            return { outcome: "made", values: { key: `k${made}` } };
+          },
+          send: async (context: { values: { key: string } }) => {
+            sent.push(context.values.key);
+            return context.values.key === "old"
+              ? { outcome: "badKey" }
+              : { outcome: "sent", values: { file: "f" } };
+          },
+        },
+      } as never,
+    });
+
+  // The first drops the bad key and dies once it has cleared the stage away.
+  // It is within its lease all along.
+  const firstIsLast = signal();
+  const secondLooked = signal();
+  const cleared = signal();
+  void call({
+    delete: async (name) => {
+      const last = isStage(name) && !values.has("key");
+      if (last) {
+        firstIsLast.fire();
+        await secondLooked.fired;
+      }
+      await inner.delete(name);
+      if (last) {
+        cleared.fire();
+        await new Promise(() => {});
+      }
+    },
+  });
+  await firstIsLast.fired;
+
+  // The second saw the stage just before, and reads the clock once the lease
+  // is over. It may stop at its first change to the key.
+  const changing = signal();
+  const goOn = signal();
+  let looked = false;
+  const second = call({
+    get: async (name) => {
+      const value = await inner.get(name);
+      if (isStage(name) && !looked) {
+        looked = true;
+        assert.notEqual(value, undefined);
+        secondLooked.fire();
+        await cleared.fired;
+        clock = 60_000;
+      }
+      return value;
+    },
+    delete: async (name) => {
+      if (name === "key") {
+        changing.fire();
+        await goOn.fired;
+      }
+      await inner.delete(name);
+    },
+  });
+  await Promise.race([changing.fired, second]);
+  await Promise.allSettled([call()]);
+  goOn.fire();
+  await Promise.allSettled([second]);
+
+  clock = 180_000;
+  assert.equal((await call()).status, "success");
+  assert.deepEqual(sent, ["old", "k1"]);
+  assert.equal(made, 1);
+  assert.equal(values.get("key"), "k1");
 });
 
 test("an answer to a request that is not open changes nothing", async () => {

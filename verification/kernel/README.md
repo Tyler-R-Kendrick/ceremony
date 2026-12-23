@@ -1,0 +1,162 @@
+# Verification of the kernel's interpreter
+
+`src/kernel/model.ts` checks the controller against every world a declaration
+allows. With `controllers: 2` it also plays two callers whose machine steps are
+leased (`one-owner`). The two models here cover what the interpreter,
+`src/kernel/run.ts`, does around the controller: the leases, stages and claims of
+several callers on one run, and values the vault no longer has.
+
+    verification/kernel/check.sh
+
+runs every config and compares it with the row it has in that script, then asks
+two checkers about every flow (see "The second checker"). It takes about six
+minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>` runs one
+config.
+
+## Leases.tla: leases, stages and claims
+
+Several calls of `advance` on one journal and one vault. The run needs a key;
+one step makes it, another uses it and may report it bad, which drops it.
+
+| Rule                  | What it says                                                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `OneStepOut`          | While a machine step's lease runs, no other step of the run is out                                     |
+| `OneOwner`            | No call is made while another caller's step is out under a lease that runs                              |
+| `OneHandInVault`      | One caller at a time changes values in the vault                                                       |
+| `VaultFollowsJournal` | The vault holds what the journal says it holds, or the changes that make it so are staged where the journal names them |
+
+| Action                             | Code in `run.ts`                                                            |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `Read`, `LookForDue`, `LeaseCheck` | the start of `advance`: `journal.read()`, `due`, `out` and `releasedKey`     |
+| `ClaimDue`, `Again`                | `if (due !== undefined)` in `drive`: the claim, then the stage read once more |
+| `Apply`, `Unstage`                 | `apply`                                                                      |
+| `Tidy`, `Sweep`                    | `sweep`, on a restart and in `commit`                                        |
+| `Recover`                          | `if (mind.pending !== null)`, for a machine step                             |
+| `Free`                             | `if (released) await deps.vault.delete(releasedKey)`                         |
+| `BeginStep`, `Call`, `Reply`       | the main loop: `decide`, the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
+| `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
+| `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
+
+| Variable                   | Code                                                       |
+| -------------------------- | ---------------------------------------------------------- |
+| `log`, `known[c]`          | the journal; the length of a caller's `entries`            |
+| `staged`, `released`, `key` | the vault's `#staged:` and `#released:` keys, and the value |
+| `due[c]`, `over[c]`        | `due`; `out.owner` when `released` is true                 |
+| `cur[c]`, `until[c]`       | the ending `commit` is given; the last lease written        |
+
+**The limit.** The rules hold for callers that make their vault changes within
+their lease. `LimitLateVaultWrite` takes that assumption away and
+`VaultFollowsJournal` breaks: a change that lands after its lease undoes what a
+later caller stored. `docs/kernel.md` states this limit. A reply that comes
+in after its lease is no such change: the journal refuses it, and the rules
+hold with it.
+
+**Bounds.** Three callers, five journal entries and two ticks of the clock, or
+two callers, seven entries and three ticks. A lease lasts one tick.
+
+**Left out.** A person's step, which has no lease and whose stage is found
+through the vault; probes, which are leased and committed like steps; a vault
+write that was reported as failed and lands later.
+
+## Custody.tla: values the vault should hold
+
+One caller, one fact, the step that makes it, which is not idempotent, and a
+reader of its value. The vault may drop the value at any moment, as often as
+it likes; a probe may fail; the environment may take the fact away once.
+
+| Rule         | What it says                                             |
+| ------------ | -------------------------------------------------------- |
+| `OneEffect`  | The step never runs while its effect stands              |
+| `NeverBlank` | Whoever reads the value is given one                     |
+| `Ends`       | The run ends, whatever the vault keeps dropping          |
+
+| Action                                         | Code                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------- |
+| `Decide`                                       | `decide` in `policy.ts`                                                     |
+| `Act`                                          | the adapter and `settle` in `run.ts`; `established` and `unsure` in `learn` |
+| `ProbeFinds`, `ProbeFindsNothing`, `ProbeFails` | `probe` in `run.ts`; the three answers in `learn`                          |
+| `Find`                                         | the two `deps.vault.get(name)` in `inCustody`                               |
+| `Dropped`                                      | the `lost` result in `inCustody`, and in `learn`                            |
+| `Give`                                         | what a step's adapter is given, or success                                  |
+
+**Left out.** A page that is shown again while its request is open reads its
+values from the vault each time, and may find one missing. A lost reply takes
+effect at once or never; `model.ts` plays the ones that land late, and plays
+missing values for whole ceremonies.
+
+## The second checker
+
+`check` in `src/kernel/model.ts` and `decide` and `absorb` in
+`src/kernel/policy.ts` are written in one language by one hand. `toTla`
+(`src/kernel/tla.ts`) states the same ceremony, world, controller and
+properties as a TLA+ module, from the declaration alone. `second-checker.ts`
+runs TLC on it and compares three things with `check`: the endings reached, the
+outcomes reported and the properties violated. Any difference fails the run. It
+means one of the two is wrong, and the one that is wrong is what to change.
+
+    node --no-experimental-webstorage --import tsx verification/kernel/second-checker.ts
+
+`ONLY=passkey` runs the rows with that in their name, `FUZZ_SEED` changes what
+is generated.
+
+| Rows                 | What they show                                                             |
+| -------------------- | -------------------------------------------------------------------------- |
+| every flow           | The two agree on what is shipped                                           |
+| a flow with bounds   | They mean the same by each bound                                           |
+| `generated sound`    | They agree on declarations nobody wrote                                    |
+| `generated unsound`  | They agree where a lint rule is broken and a property fails                |
+| `mistake`            | Each property can fail in both: one mistake is made in the controller of each |
+
+| In the module                              | In the code                                               |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `Plan`, `Settle`, `Spread`                 | `plan` in `plan.ts`                                       |
+| `RightCommand`, `Pick`, `Relied`           | `decide` in `policy.ts`                                   |
+| `After*`, `Stale`, `Charged`, `NoRepeats`  | `absorb` in `policy.ts`                                   |
+| `Distance`, `Nearer`, `stuck`              | `rank` in `policy.ts` and its use in `check`              |
+| `StepOf`, `Drop`, `ReportLost`             | `inCustody` in `run.ts`; `stepFor` and `drops` in `model.ts` |
+| `Landing`, `Removal`, `Probe`, `Act`       | `successors` and `replies` in `model.ts`                  |
+| `pass = "few"`, `"helped"`, `StillPossible` | the second pass of `check`                               |
+
+`bounds-and-moves.ts` holds more rows. `npm run verify:models` runs it after
+`check.sh`, and it takes the same three variables. It takes about two minutes on
+four cores.
+
+    node --no-experimental-webstorage --import tsx verification/kernel/bounds-and-moves.ts
+
+| Rows                       | What they show                                                                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| every flow, 0 and 1 faults | Neither records a step that goes past the fault bound                                                                                                                  |
+| `mistake`, 0 to 2 faults   | They agree on whether a mistake can be seen under a bound that small                                                                                                   |
+| `generated`                | They agree under changing bounds, also with one stale report and with every input spent                                                                                |
+| `needs`                    | A dropped value, a late write, a removal and the second look at what a lost fact rests on each change an answer: with that line taken out of the module the two differ |
+
+**Bounds.** Those of `check`. A flow of more than 100,000 states is compared for
+every combination of up to four faults, and its line says so.
+
+**Left out.** `one-owner` and everything else that needs two callers. The
+number of states is not compared, as the two do not cut a run into the same
+states. Both follow one description of the rules, so a mistake in that
+description is in both.
+
+## Configs
+
+- `Leases`, `LeasesLong`, `Custody`, `CustodyUnfindable`: the rules hold.
+- `Broken*`: one check taken out of the model. The rule named in the file must
+  break, or the rule proves nothing about that check.
+- `Reach*`: a statement that must be false. It shows the runs explored get as
+  far as the hard cases.
+
+## What ties the models to the code
+
+`tests/kernel/model-two-controllers.test.ts` drives the real `advance` with a
+journal that takes its time, on either side of a lease, and ties `OneOwner` to the
+code. `tests/kernel/run.test.ts` and `tests/kernel/review.test.ts` drive the real
+`advance` through the same cases: a caller told to wait, a claim under a race,
+a stage kept for the caller that claimed it, changes already made when a
+second caller claims them, a failed probe for a missing value and a value
+dropped before its step begins. `tests/kernel/model-readers.test.ts` covers
+`NeverBlank` for the other cases: a step is not called and a page is not opened
+while a value is missing, and a page shows the values that were found though the
+vault drops one before it opens. `tests/kernel/world.ts` drops values at random
+in every scripted run. When `run.ts` changes in one of the places in the
+tables, change the model first to match, then run `check.sh`.

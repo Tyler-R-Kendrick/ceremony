@@ -12,12 +12,36 @@
  * run included. Three things stop it: what it required is gone, a probe has
  * answered that what it establishes is absent, or a later attempt carrying the
  * same idempotency key (`Mind.unsettled`) has taken effect in its place.
+ *
+ * Before a step, a page or success reads values, the vault may turn out not to
+ * have one. The checker then does what the interpreter does (`inCustody` in
+ * run.ts): a probe looks for the fact, and a value no probe brings back is
+ * reported lost. A drop shows only when the value is read, so it is played
+ * there, and it is taken from the same allowance as the environment's removals.
+ * A value that was never stored, because its fact was only inferred from one
+ * that rests on it, looks the same and is covered by the same step.
+ *
+ * With `controllers: 2` a machine step is no longer one transition. Its begin
+ * entry, its call and its reply are apart, time passes between them, and a
+ * second caller may come at any of these moments. The rules it meets are the
+ * ones `advance` uses, `takesOver` and `starts` in run.ts, and the contract of
+ * `Journal.append`. Three things keep this small and lose nothing:
+ *
+ * - A caller that can write nothing and will make no call is dropped. Under the
+ *   rules above that is every caller whose step was taken over: a call it made
+ *   is a lost reply, and one it did not make is never made.
+ * - The environment moves between steps and not inside one. What it does while
+ *   a step is out could as well have come before the begin entry or after the
+ *   reply, as the controller learns nothing in between.
+ * - Time matters only around the end of a lease, so the clock stops at the last
+ *   moment before it, at the end itself and once after it.
  */
 import {
   bits,
   names,
   type Ceremony,
   type Facts,
+  type OperatorDecl,
   type Operators,
   type Compiled,
   type CompiledOperator,
@@ -36,6 +60,7 @@ import {
   type Failure,
   type Mind,
 } from "./policy.js";
+import { LEASE_MS, starts, takesOver, type Lease } from "./run.js";
 
 export type Property =
   /** Every controller step lowers the ranking measure, so every run ends. */
@@ -48,6 +73,8 @@ export type Property =
   | "success-sound"
   /** A non-idempotent effect never lands on top of itself. */
   | "no-duplicate-effect"
+  /** No call of a machine step starts while that step is out under another caller's lease. */
+  | "one-owner"
   /** Anything the run may have left behind is reported. */
   | "residue-accounted"
   /** While probes alone could still find a way, a cooperating world reaches success. */
@@ -71,7 +98,10 @@ export interface Ending {
 }
 
 export interface CheckOptions {
-  /** Facts the environment may take away during one run. Default 1. */
+  /**
+   * Facts the environment may take away, and values the vault may drop, during
+   * one run. Default 1.
+   */
   readonly invalidations?: number;
   /** Faults after which a cooperating world must still reach success. Default 1. */
   readonly faults?: number;
@@ -94,15 +124,37 @@ export interface CheckOptions {
   readonly worlds?: readonly (readonly string[])[];
   /** The controller to check. Default: the kernel's own. */
   readonly controller?: Controller;
+  /**
+   * Callers of `advance` on one journal. With 2, both may have read the same
+   * journal, a caller may be given up on, and time passes between a machine
+   * step's begin entry, its call and its reply. Default 1.
+   */
+  readonly controllers?: 1 | 2;
+  /** The journal two controllers share. Default: the contract of `Journal.append`. */
+  readonly journal?: JournalRule;
 }
 
-/** The two functions a controller is. Tests swap in broken ones to see each property fail. */
+export interface JournalRule {
+  /** Whether a journal of `length` entries takes one written for position `seq`. */
+  readonly accepts: (seq: number, length: number) => boolean;
+}
+
+/** The functions a controller is. Tests swap in broken ones to see each property fail. */
 export interface Controller {
   readonly decide: typeof decide;
   readonly absorb: typeof absorb;
+  /** Work begun under this lease is taken for a crash. Default: `advance`'s rule. */
+  readonly takesOver?: (lease: Lease, now: number) => boolean;
+  /** A step begun under this lease may be called. Default: `advance`'s rule. */
+  readonly starts?: (lease: Lease, now: number) => boolean;
 }
 
-export const kernelController: Controller = { decide, absorb };
+export const kernelController: Controller = {
+  decide,
+  absorb,
+  takesOver,
+  starts,
+};
 
 export interface CheckResult {
   readonly ceremony: string;
@@ -117,6 +169,7 @@ export interface CheckResult {
     readonly attempts: number;
     /** Faults per run explored; null when every run was explored. */
     readonly faultDepth: number | null;
+    readonly controllers: 1 | 2;
   };
   readonly violations: readonly Violation[];
   readonly endings: readonly Ending[];
@@ -136,8 +189,34 @@ interface Config {
   readonly late: number;
   /** Of those, the ones a later attempt under a new key has already overtaken. */
   readonly overtaken: number;
+  /** Facts whose value the vault has dropped and nothing has stored since. */
+  readonly missing: number;
+  /** A fact a probe found, whose value was dropped again before it was read; -1 if none. */
+  readonly droppedAgain: number;
   readonly invalidations: number;
   readonly mind: Mind;
+  /** The machine step the journal ends with; null between steps, and always for one controller. */
+  readonly begun: Begun | null;
+  /** A caller the journal has moved on without that still has a call out or to make. */
+  readonly other: Other | null;
+}
+
+/** A machine step someone has begun. */
+interface Begun {
+  /** Its call has been made. */
+  readonly called: boolean;
+  /** Time until its lease ends; not positive once it has. */
+  readonly left: number;
+}
+
+interface Other extends Begun {
+  readonly op: number;
+  /**
+   * What its idempotency key means to the provider by now: still the one the
+   * next attempt carries, one no later attempt carries, or one under which
+   * the effect has already been had.
+   */
+  readonly key: "same" | "old" | "spent";
 }
 
 interface Successor {
@@ -148,14 +227,71 @@ interface Successor {
   /** Declared outcome tag this step exercised, as "operator.tag". */
   readonly exercised?: string;
   readonly duplicate?: string;
+  /** This starts a call of a step that is out under another caller's lease. */
+  readonly twoOwners?: string;
+  /** A probe found a fact that was held all along and only its value was missing. */
+  readonly foundAgain?: boolean;
 }
 
 function configKey(config: Config): string {
-  return `${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
+  const { begun, other } = config;
+  const callers =
+    begun === null && other === null
+      ? ""
+      : `${begun ? `${begun.called},${begun.left}` : ""};${other ? `${other.op},${other.called},${other.left},${other.key}` : ""}/`;
+  return `${callers}${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.missing},${config.droppedAgain},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
 }
 
 function show(compiled: Compiled, mask: number): string {
   return `{${names(compiled, mask).join(", ")}}`;
+}
+
+/** The facts whose values are read before a command goes ahead, in order. */
+interface Reads {
+  readonly operators: readonly (readonly number[])[];
+  readonly goal: readonly number[];
+}
+
+function readsOf<F extends Facts, O extends Operators>(
+  ceremony: Ceremony<F, O>,
+): Reads {
+  const { compiled } = ceremony;
+  return {
+    operators: compiled.operators.map((op) => {
+      const declared = ceremony.operators[op.id] as OperatorDecl;
+      const read = op.human
+        ? (declared.interface?.shows ?? [])
+        : declared.requires;
+      return read.map((name) => compiled.factIndex.get(name) as number);
+    }),
+    goal: bits(compiled.goal),
+  };
+}
+
+function readFor(reads: Reads, command: Command): readonly number[] {
+  if (command.kind === "act") return reads.operators[command.op] ?? [];
+  return command.kind === "succeed" ? reads.goal : [];
+}
+
+/** What the interpreter does next: the controller's command, or the care of a missing value. */
+type Step = Command | { readonly kind: "lost"; readonly fact: number };
+
+function stepFor(
+  compiled: Compiled,
+  reads: Reads,
+  config: Config,
+  command: Command,
+): Step {
+  if (config.droppedAgain >= 0) {
+    return { kind: "lost", fact: config.droppedAgain };
+  }
+  const fact = readFor(reads, command).find(
+    (f) => (config.missing & (1 << f)) !== 0,
+  );
+  if (fact === undefined) return command;
+  return (compiled.observable & (1 << fact)) !== 0
+    ? { kind: "probe", fact }
+    : { kind: "lost", fact };
 }
 
 /**
@@ -217,6 +353,85 @@ function refuseLate(compiled: Compiled, config: Config): Config {
   return withoutLate(config, refused);
 }
 
+/**
+ * What the controller makes of an observation. `stored` are the facts whose
+ * values reach the vault with it. An absent fact has no value to miss.
+ */
+function learn(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  observation: Parameters<Controller["absorb"]>[2],
+  stored = 0,
+): Config {
+  const mind = ctl.absorb(compiled, config.mind, observation);
+  return { ...config, mind, missing: config.missing & ~stored & ~mind.absent };
+}
+
+/**
+ * The vault no longer has a fact's value. Where no probe can find the value,
+ * nobody holds it, so the fact is gone with all that rests on it.
+ */
+function dropped(compiled: Compiled, config: Config, f: number): Config {
+  const bit = 1 << f;
+  const lost =
+    (compiled.discoverable & bit) !== 0
+      ? 0
+      : (compiled.above[f] as number) & config.world;
+  return refuseLate(compiled, {
+    ...config,
+    world: config.world & ~lost,
+    stale: config.stale | lost,
+    missing: config.missing | bit,
+    invalidations: config.invalidations - 1,
+  });
+}
+
+/** The values about to be read that the vault may turn out to have dropped. */
+function drops(
+  compiled: Compiled,
+  reads: Reads,
+  config: Config,
+  command: Command,
+): Successor[] {
+  if (config.invalidations === 0) return [];
+  return readFor(reads, command)
+    .filter((f) => (config.mind.held & ~config.missing & (1 << f)) !== 0)
+    .map((f) => ({
+      label: `the vault drops ${compiled.factNames[f]}`,
+      fault: true,
+      config: dropped(compiled, config, f),
+    }));
+}
+
+/** The interpreter reports a value that no probe brought back. */
+function reportLost(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  fact: number,
+): Successor {
+  return {
+    label: `the value of ${compiled.factNames[fact]} is reported lost`,
+    // The drop was the fault; this is the rest of it.
+    fault: false,
+    config: learn(
+      ctl,
+      compiled,
+      { ...config, droppedAgain: -1 },
+      { kind: "lost", fact },
+    ),
+  };
+}
+
+/** The other caller's key once `op` is settled, by its success or by a probe. */
+function settleKey(config: Config, ops: number, key: Other["key"]): Config {
+  const { other } = config;
+  return other !== null && other.key === "same" && (ops & (1 << other.op)) !== 0
+    ? { ...config, other: { ...other, key } }
+    : config;
+}
+
 /** What a probe's true answer changes outside the controller's mind. */
 function probed(
   compiled: Compiled,
@@ -232,7 +447,7 @@ function probed(
   for (const op of compiled.operators) {
     if ((op.establishes & (1 << f)) !== 0) settled |= 1 << op.index;
   }
-  return { ...withoutLate(config, settled), stale };
+  return { ...settleKey(withoutLate(config, settled), settled, "old"), stale };
 }
 
 /**
@@ -303,13 +518,44 @@ function landings(compiled: Compiled, config: Config): Successor[] {
   });
 }
 
-function successors(
+/** A probe tells the truth. */
+function answer(
   ctl: Controller,
   compiled: Compiled,
   config: Config,
-  command: Command,
+  fact: number,
+): Successor {
+  const holds = (config.world & (1 << fact)) !== 0;
+  const result = holds ? "held" : "absent";
+  return {
+    label: `probe ${compiled.factNames[fact]}: ${result}`,
+    fault: false,
+    config: learn(
+      ctl,
+      compiled,
+      probed(compiled, config, fact, holds),
+      { kind: "probe", fact, result },
+      holds ? 1 << fact : 0,
+    ),
+  };
+}
+
+function successors(
+  ctl: Controller,
+  compiled: Compiled,
+  reads: Reads,
+  config: Config,
+  decided: Command,
+  callers: Callers | null,
 ): Successor[] {
+  if (config.begun !== null && callers !== null && decided.kind === "act") {
+    const op = compiled.operators[decided.op] as CompiledOperator;
+    return inFlight(ctl, compiled, config, op, config.begun, callers);
+  }
   const out: Successor[] = landings(compiled, config);
+  if (callers !== null) out.push(...otherMoves(compiled, config, callers));
+  const command = stepFor(compiled, reads, config, decided);
+  if (command === decided) out.push(...drops(compiled, reads, config, decided));
   if (config.invalidations > 0) {
     for (const v of bits(config.world & compiled.volatile)) {
       const lost = (compiled.above[v] as number) & config.world;
@@ -325,71 +571,299 @@ function successors(
       });
     }
   }
+  if (command.kind === "lost") {
+    out.push(reportLost(ctl, compiled, config, command.fact));
+    return out;
+  }
   if (command.kind === "probe") {
     const f = command.fact;
-    const holds = (config.world & (1 << f)) !== 0;
-    out.push({
-      label: `probe ${compiled.factNames[f]}: ${holds ? "held" : "absent"}`,
-      fault: false,
-      config: {
-        ...probed(compiled, config, f, holds),
-        mind: ctl.absorb(compiled, config.mind, {
-          kind: "probe",
-          fact: f,
-          result: holds ? "held" : "absent",
-        }),
-      },
-    });
+    const answered = answer(ctl, compiled, config, f);
+    const foundAgain = command !== decided && (config.world & (1 << f)) !== 0;
+    out.push({ ...answered, foundAgain });
+    if (foundAgain && config.invalidations > 0) {
+      out.push({
+        foundAgain,
+        label: `${answered.label}, and the vault drops it again`,
+        fault: true,
+        config: {
+          ...dropped(compiled, answered.config, f),
+          droppedAgain: f,
+        },
+      });
+    }
     out.push({
       label: `probe ${compiled.factNames[f]}: error`,
       fault: true,
-      config: {
-        ...config,
-        mind: ctl.absorb(compiled, config.mind, {
-          kind: "probe",
-          fact: f,
-          result: "error",
-        }),
-      },
+      config: learn(ctl, compiled, config, {
+        kind: "probe",
+        fact: f,
+        result: "error",
+      }),
     });
     return out;
   }
   if (command.kind !== "act") return out;
 
   const op = compiled.operators[command.op] as CompiledOperator;
-  const ready = (config.world & op.requires) === op.requires;
-  const observe = (base: Config, outcome: number): Config => ({
-    ...base,
-    mind: ctl.absorb(compiled, base.mind, {
-      kind: "act",
-      op: op.index,
-      outcome,
-    }),
-  });
-  const lostReply = (tag: string, outcome: number): void => {
-    // A write still on its way need never land, so where one could take effect
-    // this is also the case in which nothing happens. One is tracked per
-    // operator: a second on its way adds no duplicate the first cannot show.
+  if (callers === null || op.human) {
+    out.push(...replies(ctl, compiled, config, op));
+  } else {
     out.push({
-      label: `${op.id}: ${tag} (${ready ? "nothing happened yet" : "nothing happened"})`,
-      fault: true,
-      config: observe(
-        ready ? { ...config, late: config.late | (1 << op.index) } : config,
-        outcome,
-      ),
-      exercised: `${op.id}.${tag}`,
+      label: `${op.id}: a caller begins it`,
+      fault: false,
+      config: { ...config, begun: { called: false, left: LEASE_MS } },
     });
-    if (ready) {
-      const applied = applyToWorld(compiled, overtake(config, op), op, true);
-      out.push({
-        label: `${op.id}: ${tag} (the effect happened)`,
-        fault: true,
-        config: observe(applied.config, outcome),
-        exercised: `${op.id}.${tag}`,
-        ...(applied.duplicate ? { duplicate: op.id } : {}),
-      });
-    }
+  }
+  return out;
+}
+
+/** A call was made and its reply never reached the journal. */
+function lostReply(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+  tag: string,
+  outcome: number,
+): Successor[] {
+  const ready = (config.world & op.requires) === op.requires;
+  const observe = (base: Config): Config =>
+    learn(ctl, compiled, base, { kind: "act", op: op.index, outcome });
+  // A write still on its way need never land, so where one could take effect
+  // this is also the case in which nothing happens. One is tracked per
+  // operator: a second on its way adds no duplicate the first cannot show.
+  const nothing: Successor = {
+    label: `${op.id}: ${tag} (${ready ? "nothing happened yet" : "nothing happened"})`,
+    fault: true,
+    config: observe(
+      ready ? { ...config, late: config.late | (1 << op.index) } : config,
+    ),
+    exercised: `${op.id}.${tag}`,
   };
+  if (!ready) return [nothing];
+  const applied = applyToWorld(compiled, overtake(config, op), op, true);
+  return [
+    nothing,
+    {
+      label: `${op.id}: ${tag} (the effect happened)`,
+      fault: true,
+      config: observe(applied.config),
+      exercised: `${op.id}.${tag}`,
+      ...(applied.duplicate ? { duplicate: op.id } : {}),
+    },
+  ];
+}
+
+/** The rules two callers on one journal meet. */
+interface Callers {
+  readonly takesOver: (left: number) => boolean;
+  readonly starts: (left: number) => boolean;
+  /**
+   * The journal takes an entry written for a place that is filled. Where it
+   * does not, a caller that read the journal before someone else wrote to it
+   * is refused, has done nothing, and need not be played.
+   */
+  readonly takesFilled: boolean;
+}
+
+function callersOf(ctl: Controller, options: CheckOptions): Callers | null {
+  if ((options.controllers ?? 1) === 1) return null;
+  const at =
+    (rule: (lease: Lease, now: number) => boolean) =>
+    (left: number): boolean =>
+      rule({ owner: "caller", until: LEASE_MS }, LEASE_MS - left);
+  const accepts = options.journal?.accepts ?? ((seq, length) => seq === length);
+  const few = [0, 1, 2, 3, 4, 5, 6, 7];
+  return {
+    takesOver: at(ctl.takesOver ?? takesOver),
+    starts: at(ctl.starts ?? starts),
+    takesFilled: few.some((seq) =>
+      few.some((behind) => accepts(seq, seq + behind + 1)),
+    ),
+  };
+}
+
+/** The moments still to come at which a rule about this lease may turn. */
+function momentsAfter(left: number): number[] {
+  return [1, 0, -1].filter((moment) => moment < left);
+}
+
+/** Time passes to the next moment that matters to a lease someone has. */
+function timePasses(config: Config, callers: Callers): Successor[] {
+  const { begun, other } = config;
+  const steps = [begun, other].flatMap((call) => {
+    const next = call === null ? undefined : momentsAfter(call.left)[0];
+    return call === null || next === undefined ? [] : [call.left - next];
+  });
+  if (steps.length === 0) return [];
+  const later = <C extends Begun>(call: C): C => ({
+    ...call,
+    left: Math.max(call.left - Math.min(...steps), -1),
+  });
+  return [
+    {
+      label: "time passes",
+      fault: false,
+      config: leave(
+        {
+          ...config,
+          begun: begun && later(begun),
+          other: other && later(other),
+        },
+        callers,
+      ),
+    },
+  ];
+}
+
+/** Forget the other caller once it can neither make a call nor own one. */
+function leave(config: Config, callers: Callers): Config {
+  const { other } = config;
+  if (other === null) return config;
+  const matters = other.called
+    ? other.left > 0
+    : [other.left, ...momentsAfter(other.left)].some(callers.starts);
+  return matters ? config : { ...config, other: null };
+}
+
+/** What may come of the caller the journal has moved on without. */
+function otherMoves(
+  compiled: Compiled,
+  config: Config,
+  callers: Callers,
+): Successor[] {
+  const { begun, other } = config;
+  if (other === null) return [];
+  const out = begun === null ? timePasses(config, callers) : [];
+  if (other.called || !callers.starts(other.left)) return out;
+  const op = compiled.operators[other.op] as CompiledOperator;
+  const bit = 1 << op.index;
+  const after = leave(
+    { ...config, other: { ...other, called: true } },
+    callers,
+  );
+  const start = (
+    what: string,
+    next: Config,
+    duplicate: boolean,
+  ): Successor => ({
+    label: `${op.id}: the other caller makes its call (${what})`,
+    fault: true,
+    config: next,
+    ...(duplicate ? { duplicate: op.id } : {}),
+  });
+  const ready = (config.world & op.requires) === op.requires;
+  const old = other.key === "old";
+  if (!ready || other.key === "spent") {
+    return [...out, start("nothing happened", after, false)];
+  }
+  out.push(
+    start(
+      "nothing happened yet",
+      {
+        ...after,
+        late: after.late | bit,
+        overtaken: old ? after.overtaken | bit : after.overtaken,
+      },
+      false,
+    ),
+  );
+  // Under the key of the attempt that had the effect, this one has no other.
+  if (old || (config.world & op.establishes) !== op.establishes) {
+    const applied = applyToWorld(compiled, after, op, true);
+    out.push(start("the effect happened", applied.config, applied.duplicate));
+  }
+  return out;
+}
+
+/** What may come of a machine step between its begin entry and its end. */
+function inFlight(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+  begun: Begun,
+  callers: Callers,
+): Successor[] {
+  const { other } = config;
+  const ended: Config = { ...config, begun: null };
+  const sameStep = other !== null && other.op === op.index;
+  const out = timePasses(config, callers);
+  for (const move of otherMoves(compiled, config, callers)) {
+    const both = sameStep && begun.called && begun.left > 0;
+    out.push(both ? { ...move, twoOwners: op.id } : move);
+  }
+  const lost = (base: Config): Config =>
+    learn(ctl, compiled, base, { kind: "act", op: op.index, outcome: DEFECT });
+  const asOther = {
+    ...begun,
+    op: op.index,
+    key: "same",
+  } as const satisfies Other;
+
+  if (begun.called) {
+    // The journal has not moved on, so it takes the reply however late it is.
+    out.push(...replies(ctl, compiled, ended, op));
+  } else if (callers.starts(begun.left)) {
+    const both = sameStep && other.called && other.left > 0;
+    out.push({
+      label: `${op.id}: its caller makes the call`,
+      fault: false,
+      config: { ...config, begun: { ...begun, called: true } },
+      ...(both ? { twoOwners: op.id } : {}),
+    });
+  } else {
+    out.push({
+      label: `${op.id}: ${DEFECT_TAG} (its caller is too late to make the call)`,
+      fault: true,
+      config: lost(ended),
+    });
+  }
+
+  // There are two callers, so nobody comes while the other is still at work.
+  if (other !== null) return out;
+  if (callers.takesFilled) {
+    out.push({
+      label: `${op.id}: a second caller that read the same journal begins it too`,
+      fault: true,
+      config: leave(
+        { ...config, other: { ...asOther, called: false, left: LEASE_MS } },
+        callers,
+      ),
+    });
+  }
+  if (callers.takesOver(begun.left)) {
+    const label = `${op.id}: a second caller takes it over`;
+    const left = leave({ ...ended, other: asOther }, callers);
+    if (begun.called) {
+      for (const next of lostReply(
+        ctl,
+        compiled,
+        left,
+        op,
+        DEFECT_TAG,
+        DEFECT,
+      )) {
+        out.push({ ...next, label: `${label}, ${next.label}` });
+      }
+    } else {
+      out.push({ label, fault: true, config: lost(left) });
+    }
+  }
+  return out;
+}
+
+/** Everything a call of this step can come to, for the caller that made it. */
+function replies(
+  ctl: Controller,
+  compiled: Compiled,
+  config: Config,
+  op: CompiledOperator,
+): Successor[] {
+  const out: Successor[] = [];
+  const ready = (config.world & op.requires) === op.requires;
+  const observe = (base: Config, outcome: number, stored = 0): Config =>
+    learn(ctl, compiled, base, { kind: "act", op: op.index, outcome }, stored);
   op.outcomes.forEach((outcome, index) => {
     switch (outcome.kind) {
       case "established": {
@@ -398,7 +872,11 @@ function successors(
         out.push({
           label: `${op.id}: ${outcome.tag}`,
           fault: false,
-          config: observe(applied.config, index),
+          config: observe(
+            settleKey(applied.config, 1 << op.index, "spent"),
+            index,
+            op.establishes,
+          ),
           exercised: `${op.id}.${outcome.tag}`,
           ...(applied.duplicate ? { duplicate: op.id } : {}),
         });
@@ -415,7 +893,7 @@ function successors(
         });
         return;
       case "unsure":
-        lostReply(outcome.tag, index);
+        out.push(...lostReply(ctl, compiled, config, op, outcome.tag, index));
         return;
       default:
         out.push({
@@ -426,7 +904,7 @@ function successors(
         });
     }
   });
-  lostReply(DEFECT_TAG, DEFECT);
+  out.push(...lostReply(ctl, compiled, config, op, DEFECT_TAG, DEFECT));
   return out;
 }
 
@@ -435,22 +913,13 @@ function cooperativeSuccessor(
   ctl: Controller,
   compiled: Compiled,
   config: Config,
-  command: Command,
+  command: Step,
 ): Successor | null {
+  if (command.kind === "lost") {
+    return reportLost(ctl, compiled, config, command.fact);
+  }
   if (command.kind === "probe") {
-    const holds = (config.world & (1 << command.fact)) !== 0;
-    return {
-      label: `probe ${compiled.factNames[command.fact]}: ${holds ? "held" : "absent"}`,
-      fault: false,
-      config: {
-        ...probed(compiled, config, command.fact, holds),
-        mind: ctl.absorb(compiled, config.mind, {
-          kind: "probe",
-          fact: command.fact,
-          result: holds ? "held" : "absent",
-        }),
-      },
-    };
+    return answer(ctl, compiled, config, command.fact);
   }
   if (command.kind !== "act") return null;
   const op = compiled.operators[command.op] as CompiledOperator;
@@ -468,14 +937,13 @@ function cooperativeSuccessor(
   return {
     label: `${op.id}: ${index < 0 ? DEFECT_TAG : (op.outcomes[index] as CompiledOutcome).tag}`,
     fault: false,
-    config: {
-      ...applied,
-      mind: ctl.absorb(compiled, applied.mind, {
-        kind: "act",
-        op: op.index,
-        outcome: index < 0 ? DEFECT : index,
-      }),
-    },
+    config: learn(
+      ctl,
+      compiled,
+      applied,
+      { kind: "act", op: op.index, outcome: index < 0 ? DEFECT : index },
+      ready ? op.establishes : 0,
+    ),
   };
 }
 
@@ -550,8 +1018,12 @@ export function cooperate<F extends Facts, O extends Operators>(
     residue: 0,
     late: 0,
     overtaken: 0,
+    missing: 0,
+    droppedAgain: -1,
     invalidations: 0,
     mind: startingMind(ctl, compiled, resolveWorld(compiled, world)),
+    begun: null,
+    other: null,
   };
   const acts: string[] = [];
   const probes: string[] = [];
@@ -653,6 +1125,8 @@ export function check<F extends Facts, O extends Operators>(
   const attempts = options.attempts ?? 2;
   const ctl = options.controller ?? kernelController;
   const compiled = capBudgets(ceremony.compiled, attempts);
+  const reads = readsOf(ceremony);
+  const callers = callersOf(ctl, options);
   const invalidations = options.invalidations ?? 1;
   const faultBound = options.faults ?? 1;
   const faultDepth = options.faultDepth ?? null;
@@ -667,8 +1141,12 @@ export function check<F extends Facts, O extends Operators>(
     residue: 0,
     late: 0,
     overtaken: 0,
+    missing: 0,
+    droppedAgain: -1,
     invalidations,
     mind: startingMind(ctl, compiled, world),
+    begun: null,
+    other: null,
   });
 
   const violations = new Map<Property, Violation>();
@@ -704,6 +1182,17 @@ export function check<F extends Facts, O extends Operators>(
   >();
   const used = new Set<number>();
   const seen = new Set<string>();
+  // Faults are counted only where they are bounded. A step past the bound is no
+  // part of any run explored, so nothing it would show is recorded.
+  const faultsAfter = (next: Successor, soFar: number): number =>
+    faultDepth !== null && next.fault ? soFar + 1 : soFar;
+  const withinDepth = (
+    successors: readonly Successor[],
+    soFar: number,
+  ): readonly Successor[] =>
+    faultDepth === null
+      ? successors
+      : successors.filter((next) => faultsAfter(next, soFar) <= faultDepth);
   let transitions = 0;
   let complete = true;
   for (const world of worlds) {
@@ -738,13 +1227,21 @@ export function check<F extends Facts, O extends Operators>(
     }
 
     const command = ctl.decide(compiled, mind);
-    if (command.kind === "succeed" || command.kind === "fail") {
-      for (const next of landings(compiled, config)) {
+    const step = stepFor(compiled, reads, config, command);
+    if (step.kind === "succeed" || step.kind === "fail") {
+      // A run that has ended keeps nobody from a call it still means to make.
+      for (const next of withinDepth(
+        [
+          ...landings(compiled, config),
+          ...(callers === null ? [] : otherMoves(compiled, config, callers)),
+        ],
+        faultsSoFar,
+      )) {
         if (next.duplicate !== undefined) {
           reportDuplicate(next.duplicate, id, next.label);
         }
       }
-      const failure = command.kind === "fail" ? command.failure : null;
+      const failure = step.kind === "fail" ? step.failure : null;
       if (failure === null && (mind.held & compiled.goal) !== compiled.goal) {
         report(
           all,
@@ -768,11 +1265,24 @@ export function check<F extends Facts, O extends Operators>(
       } else {
         ending.count += 1;
       }
+      // Success hands on the goal's values, and one of them may be missing.
+      for (const next of withinDepth(
+        drops(compiled, reads, config, step),
+        faultsSoFar,
+      )) {
+        transitions += 1;
+        all.enqueue(
+          next.config,
+          id,
+          next.label,
+          faultsAfter(next, faultsSoFar),
+        );
+      }
       continue;
     }
 
-    if (command.kind === "act") {
-      const op = compiled.operators[command.op] as CompiledOperator;
+    if (step.kind === "act") {
+      const op = compiled.operators[step.op] as CompiledOperator;
       used.add(op.index);
       if ((mind.held & op.requires) !== op.requires) {
         report(
@@ -786,12 +1296,20 @@ export function check<F extends Facts, O extends Operators>(
     }
 
     const before = rank(compiled, mind);
-    for (const next of successors(ctl, compiled, config, command)) {
+    for (const next of withinDepth(
+      successors(ctl, compiled, reads, config, command, callers),
+      faultsSoFar,
+    )) {
       transitions += 1;
       if (next.exercised !== undefined) seen.add(next.exercised);
       if (next.config.mind !== mind) {
         const after = rank(compiled, next.config.mind);
-        if (!lower(after, before)) {
+        // Finding a missing value again teaches nothing new. The command it was
+        // fetched for comes next, so the measure need only not rise.
+        const falls = next.foundAgain
+          ? !lower(before, after)
+          : lower(after, before);
+        if (!falls) {
           report(
             all,
             "terminates",
@@ -804,14 +1322,16 @@ export function check<F extends Facts, O extends Operators>(
       if (next.duplicate !== undefined) {
         reportDuplicate(next.duplicate, id, next.label);
       }
-      if (faultDepth === null) {
-        all.enqueue(next.config, id, next.label, 0);
-      } else {
-        const after = faultsSoFar + (next.fault ? 1 : 0);
-        if (after <= faultDepth) {
-          all.enqueue(next.config, id, next.label, after);
-        }
+      if (next.twoOwners !== undefined) {
+        report(
+          all,
+          "one-owner",
+          `a call of ${next.twoOwners} starts while the step is in flight under another caller's lease`,
+          id,
+          next.label,
+        );
       }
+      all.enqueue(next.config, id, next.label, faultsAfter(next, faultsSoFar));
     }
   }
 
@@ -821,7 +1341,8 @@ export function check<F extends Facts, O extends Operators>(
   const cooperation = new Map<string, boolean>();
   const cooperates = (start: Config): boolean => {
     const path: string[] = [];
-    let config = start;
+    // One caller finishes what was begun, and the other stays away.
+    let config: Config = { ...start, begun: null, other: null };
     let verdict: boolean;
     for (;;) {
       const key = configKey(config);
@@ -831,14 +1352,18 @@ export function check<F extends Facts, O extends Operators>(
         break;
       }
       path.push(key);
-      const command = ctl.decide(compiled, config.mind);
-      if (command.kind === "succeed" || command.kind === "fail") {
-        verdict = command.kind === "succeed";
+      const step = stepFor(
+        compiled,
+        reads,
+        config,
+        ctl.decide(compiled, config.mind),
+      );
+      if (step.kind === "succeed" || step.kind === "fail") {
+        verdict = step.kind === "succeed";
         break;
       }
-      config = (
-        cooperativeSuccessor(ctl, compiled, config, command) as Successor
-      ).config;
+      config = (cooperativeSuccessor(ctl, compiled, config, step) as Successor)
+        .config;
     }
     for (const key of path) cooperation.set(key, verdict);
     return verdict;
@@ -854,8 +1379,9 @@ export function check<F extends Facts, O extends Operators>(
     const config = few.queue[id] as Config;
     const faults = few.extras[id] as number;
     const command = ctl.decide(compiled, config.mind);
-    if (command.kind === "succeed" || command.kind === "fail") continue;
-    if (stillPossible(compiled, config) && !cooperates(config)) {
+    const step = stepFor(compiled, reads, config, command);
+    const ended = step.kind === "succeed" || step.kind === "fail";
+    if (!ended && stillPossible(compiled, config) && !cooperates(config)) {
       report(
         few,
         "recoverable",
@@ -864,7 +1390,9 @@ export function check<F extends Facts, O extends Operators>(
         "from here every step succeeds or reports the truth, and the run still fails",
       );
     }
-    for (const next of successors(ctl, compiled, config, command)) {
+    for (const next of ended
+      ? drops(compiled, reads, config, command)
+      : successors(ctl, compiled, reads, config, command, callers)) {
       const after = faults + (next.fault ? 1 : 0);
       if (after > faultBound) continue;
       few.enqueue(next.config, id, next.label, after);
@@ -885,7 +1413,13 @@ export function check<F extends Facts, O extends Operators>(
     states: all.ids.size + few.ids.size,
     transitions,
     initialWorlds: worlds.length,
-    bounds: { invalidations, faults: faultBound, attempts, faultDepth },
+    bounds: {
+      invalidations,
+      faults: faultBound,
+      attempts,
+      faultDepth,
+      controllers: options.controllers ?? 1,
+    },
     violations: [...violations.values()],
     endings: [...endings.entries()]
       .map(([key, ending]) => ({
