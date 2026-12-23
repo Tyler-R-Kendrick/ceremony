@@ -45,6 +45,7 @@ const quickFirst = [
   "policy",
   "prove",
   "run",
+  "run-remains",
   "review",
   "interpreter",
   "model-readers",
@@ -69,7 +70,7 @@ const quickFirst = [
 const parts = {
   conditions: ["ConditionalExpression"],
   blocks: ["BlockStatement", "EqualityOperator", "LogicalOperator"],
-  literals: ["ArrayDeclaration", "ObjectLiteral", "StringLiteral"],
+  literals: ["ArrayDeclaration", "StringLiteral"],
 };
 const named = Object.values(parts).flat();
 /** Every other mutator of Stryker's. One missing here runs in every part. */
@@ -80,6 +81,7 @@ const others = [
   "BooleanLiteral",
   "CallExpression",
   "MethodExpression",
+  "ObjectLiteral",
   "OptionalChaining",
   "Regex",
   "UnaryOperator",
