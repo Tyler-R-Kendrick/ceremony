@@ -6,18 +6,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
+import { z } from "zod";
 import {
+  absorb,
+  blocked,
+  CeremonyDefinitionError,
   check,
+  decide,
   defineCeremony,
   established,
   fact,
   invalidates,
+  of,
   operator,
   summarize,
   SummaryError,
   toTla,
+  validate,
   type Ceremony,
   type CeremonyDecl,
+  type Controller,
   type FactDecl,
   type OperatorDecl,
 } from "../../src/kernel/index.js";
@@ -28,6 +36,7 @@ import {
   wellFormedPair,
   wholeOf,
   wholeWith,
+  type Pair,
 } from "./support.js";
 
 const define = (decl: CeremonyDecl): Ceremony =>
@@ -201,34 +210,242 @@ test("a summary whose steps have an order is refused by the second checker", () 
   assert.throws(() => toTla(alone), /stands for a part/);
 });
 
-test("random pairs break with a part summarized all that the whole breaks when a lost reply is not looked into", () => {
-  const bounds = { controller, maxStates: 20_000 };
-  const broke = new Map<string, number>();
-  fc.assert(
-    fc.property(wellFormedPair, (pair) => {
-      const all = check(unchecked(wholeOf(pair)), bounds).violations;
-      if (all.length === 0) return;
-      let summary: OperatorDecl;
-      try {
-        summary = summarize(define(pair.part), bounds);
-      } catch (error) {
-        // Refused for a violation is reported; for its size it says nothing.
-        if (!(error instanceof SummaryError)) throw error;
-        fc.pre(error.result.violations.length > 0);
-        return;
-      }
-      const small = check(unchecked(wholeWith(pair, summary)), bounds);
-      const reported = small.violations.map(({ property }) => property);
-      const lost = all.filter(({ property }) => !reported.includes(property));
-      fc.pre(small.complete || lost.length === 0);
-      assert.deepEqual(lost, []);
-      for (const { property } of all) {
-        broke.set(property, (broke.get(property) ?? 0) + 1);
-      }
-    }),
-    { ...options, includeErrorInReport: true },
+/* ------------------------------- a part of which one step has given up */
+
+const twice = (ceremony: Ceremony): string[] =>
+  check(ceremony, { controller })
+    .violations.filter(({ property }) => property === "no-duplicate-effect")
+    .map(({ property }) => property);
+
+/** The part registers and takes a seat, each for next to nothing. */
+const registers = (
+  first: Partial<OperatorDecl>,
+  second: Partial<OperatorDecl> = {},
+): Ceremony =>
+  partOf(
+    {
+      "a-reg": found,
+      "a-seam": {
+        ...found,
+        requires: ["a-reg"],
+        value: of<string>(z.string()),
+      },
+    },
+    {
+      "a-reg": make("a-reg", { cost: 0.001, ...first }),
+      "a-seam": make("a-seam", {
+        idempotent: false,
+        requires: ["a-reg"],
+        cost: 0.001,
+        ...second,
+      }),
+    },
   );
-  for (const property of ["no-duplicate-effect", "terminates"]) {
-    assert.ok(broke.has(property), `no whole broke "${property}"`);
+
+const givesOut = {
+  made: established("Made."),
+  no: blocked("It cannot be done."),
+};
+
+const all = ["a-seam", "a-reg"];
+
+/** Both of these make all of the part, and the seam is wanted a second time. */
+const spentAndWanted = (
+  part: Ceremony,
+  operators: Record<string, OperatorDecl>,
+): Ceremony =>
+  define({
+    id: "whole",
+    title: "Use the seam, and use it again",
+    facts: {
+      ...part.facts,
+      "b-mid": seen({ ...found, volatile: true }),
+      "b-out": seen(),
+    },
+    operators: {
+      ...operators,
+      "b-both": make("a-seam", { establishes: all, attempts: 1, cost: 1 }),
+      "b-other": make("a-seam", { establishes: all, attempts: 1, cost: 2 }),
+      "b-mid": make("b-mid", {
+        requires: ["a-seam"],
+        consumes: ["a-seam"],
+        outcomes: {
+          made: established("Made."),
+          gone: invalidates(["a-seam"], "No seam."),
+        },
+      }),
+      "b-out": make("b-out", {
+        requires: ["b-mid"],
+        outcomes: {
+          made: established("Made."),
+          gone: invalidates(["b-mid"], "It is gone."),
+        },
+      }),
+    },
+    goal: ["b-out"],
+  });
+
+const asksForASeat: Partial<OperatorDecl> = {
+  actor: "human",
+  interface: {
+    title: "Give a seat",
+    body: "",
+    fields: [{ name: "a-seam", label: "Seat", kind: "text" }],
+    actions: [{ id: "go", label: "Go", outcome: "made", emphasis: "primary" }],
+  },
+};
+
+for (const [how, first, second] of [
+  ["loses its replies", { idempotent: true }, {}],
+  ["loses its replies and is not idempotent", { idempotent: false }, {}],
+  ["says it is blocked", { outcomes: givesOut }, {}],
+  ["loses its replies, and a person takes the next", {}, asksForASeat],
+] as const) {
+  // The first step of the part gives up. One way through the rest loses its
+  // reply, the other succeeds, the seam is spent, and the lost write lands. The
+  // registration is still believed, so the part goes on with its last step.
+  test(`the steps left of a part go on once the rest has made what the first one could not: it ${how}`, () => {
+    const part = registers(first, second);
+    assert.deepEqual(broken(part), []);
+    assert.deepEqual(broken(spentAndWanted(part, part.operators), false), []);
+    assert.deepEqual(
+      broken(spentAndWanted(part, { part: summarize(part) }), false),
+      [],
+    );
+    assert.deepEqual(twice(spentAndWanted(part, part.operators)), [
+      "no-duplicate-effect",
+    ]);
+    const summary = summarize(part, { controller });
+    assert.deepEqual(twice(spentAndWanted(part, { part: summary })), [
+      "no-duplicate-effect",
+    ]);
+  });
+}
+
+const refusedFor = (rule: string, declare: () => unknown): void => {
+  assert.throws(declare, (error: unknown) => {
+    assert.ok(error instanceof CeremonyDefinitionError);
+    assert.deepEqual(
+      error.issues
+        .filter(({ severity }) => severity === "error")
+        .map((issue) => issue.rule),
+      [rule],
+    );
+    return true;
+  });
+};
+
+for (const [what, makes, requires] of [
+  ["what its goal rests on", "a-reg", []],
+  ["its goal alone", "a-seam", ["a-reg"]],
+] as const) {
+  test(`a summary is refused where the rest makes only some of what it stands for: ${what}`, () => {
+    // The whole may then take turns with the steps of the part, which one step
+    // cannot. Here it does so and makes the seam on top of itself.
+    const part = registers({});
+    const helped = (operators: Record<string, OperatorDecl>): Ceremony =>
+      whole(
+        part,
+        {
+          ...operators,
+          "b-some": make(makes, { requires, attempts: 1, cost: 3 }),
+        },
+        all,
+      );
+    assert.deepEqual(broken(helped(part.operators), false), []);
+    if (makes === "a-reg") {
+      assert.deepEqual(twice(helped(part.operators)), ["no-duplicate-effect"]);
+    }
+    refusedFor("summary-shared", () => helped({ part: summarize(part) }));
+  });
+}
+
+test("a summary of one step may share what it makes, and does not go on once it has given up", () => {
+  const both = { establishes: all, idempotent: false, cost: 0.001 };
+  const part = partOf(
+    { "a-reg": found, "a-seam": { ...found, requires: ["a-reg"] } },
+    { "a-both": make("a-seam", both) },
+  );
+  for (const faulty of [false, true]) {
+    const by = faulty ? { controller } : {};
+    const around = (operators: Record<string, OperatorDecl>): Ceremony =>
+      whole(
+        part,
+        { ...operators, "b-reg": make("a-reg", { attempts: 1, cost: 3 }) },
+        all,
+      );
+    assert.deepEqual(
+      broken(around({ part: summarize(part, by) }), faulty),
+      broken(around(part.operators), faulty),
+    );
   }
 });
+
+/** Takes for absent what any tried step of the rest makes, settled or not. */
+const doubtsWhatWasTried: Controller = {
+  absorb,
+  decide: (compiled, mind) => {
+    const doubted = compiled.operators
+      .filter(({ id, index }) => id.startsWith("b-") && mind.attempts[index])
+      .reduce((out, op) => out | op.establishes, 0);
+    return decide(compiled, {
+      ...mind,
+      absent: mind.absent | (doubted & ~mind.held),
+    });
+  },
+};
+
+/** In half of the pairs, what makes the seam in the rest is there twice. */
+const pairs = fc
+  .tuple(wellFormedPair, fc.boolean())
+  .map(([pair, twoWays]): Pair => {
+    const way = Object.entries(pair.rest.operators).find(([, op]) =>
+      op.establishes.includes(pair.seam),
+    );
+    if (!twoWays || way === undefined) return pair;
+    const [id, op] = way;
+    const again = { ...op, cost: op.cost + 1, attempts: 1 };
+    const operators = { ...pair.rest.operators, [`${id}-again`]: again };
+    return { ...pair, rest: { ...pair.rest, operators } };
+  })
+  .filter((pair) => {
+    const { issues } = validate(wholeOf(pair));
+    return !issues.some(({ severity }) => severity === "error");
+  });
+
+for (const [when, faulty] of [
+  ["a lost reply is not looked into", controller],
+  ["nothing a step of the rest has tried is looked into", doubtsWhatWasTried],
+] as const) {
+  test(`random pairs break with a part summarized all that the whole breaks when ${when}`, () => {
+    const bounds = { controller: faulty, maxStates: 20_000 };
+    const broke = new Map<string, number>();
+    fc.assert(
+      fc.property(pairs, (pair) => {
+        const all = check(unchecked(wholeOf(pair)), bounds).violations;
+        if (all.length === 0) return;
+        let summary: OperatorDecl;
+        try {
+          summary = summarize(define(pair.part), bounds);
+        } catch (error) {
+          // Refused for a violation is reported; for its size it says nothing.
+          if (!(error instanceof SummaryError)) throw error;
+          fc.pre(error.result.violations.length > 0);
+          return;
+        }
+        const small = check(unchecked(wholeWith(pair, summary)), bounds);
+        const reported = small.violations.map(({ property }) => property);
+        const lost = all.filter(({ property }) => !reported.includes(property));
+        fc.pre(small.complete || lost.length === 0);
+        assert.deepEqual(lost, []);
+        for (const { property } of all) {
+          broke.set(property, (broke.get(property) ?? 0) + 1);
+        }
+      }),
+      { ...options, includeErrorInReport: true },
+    );
+    for (const property of ["no-duplicate-effect", "terminates"]) {
+      assert.ok(broke.has(property), `no whole broke "${property}"`);
+    }
+  });
+}
