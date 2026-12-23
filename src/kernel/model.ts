@@ -1182,15 +1182,17 @@ export function check<F extends Facts, O extends Operators>(
   >();
   const used = new Set<number>();
   const seen = new Set<string>();
-  const enqueue = (next: Successor, parent: number, soFar: number): void => {
-    if (faultDepth === null) {
-      all.enqueue(next.config, parent, next.label, 0);
-      return;
-    }
-    const after = soFar + (next.fault ? 1 : 0);
-    if (after <= faultDepth)
-      all.enqueue(next.config, parent, next.label, after);
-  };
+  // Faults are counted only where they are bounded. A step past the bound is no
+  // part of any run explored, so nothing it would show is recorded.
+  const faultsAfter = (next: Successor, soFar: number): number =>
+    faultDepth !== null && next.fault ? soFar + 1 : soFar;
+  const withinDepth = (
+    successors: readonly Successor[],
+    soFar: number,
+  ): readonly Successor[] =>
+    faultDepth === null
+      ? successors
+      : successors.filter((next) => faultsAfter(next, soFar) <= faultDepth);
   let transitions = 0;
   let complete = true;
   for (const world of worlds) {
@@ -1228,10 +1230,13 @@ export function check<F extends Facts, O extends Operators>(
     const step = stepFor(compiled, reads, config, command);
     if (step.kind === "succeed" || step.kind === "fail") {
       // A run that has ended keeps nobody from a call it still means to make.
-      for (const next of [
-        ...landings(compiled, config),
-        ...(callers === null ? [] : otherMoves(compiled, config, callers)),
-      ]) {
+      for (const next of withinDepth(
+        [
+          ...landings(compiled, config),
+          ...(callers === null ? [] : otherMoves(compiled, config, callers)),
+        ],
+        faultsSoFar,
+      )) {
         if (next.duplicate !== undefined) {
           reportDuplicate(next.duplicate, id, next.label);
         }
@@ -1261,9 +1266,17 @@ export function check<F extends Facts, O extends Operators>(
         ending.count += 1;
       }
       // Success hands on the goal's values, and one of them may be missing.
-      for (const next of drops(compiled, reads, config, step)) {
+      for (const next of withinDepth(
+        drops(compiled, reads, config, step),
+        faultsSoFar,
+      )) {
         transitions += 1;
-        enqueue(next, id, faultsSoFar);
+        all.enqueue(
+          next.config,
+          id,
+          next.label,
+          faultsAfter(next, faultsSoFar),
+        );
       }
       continue;
     }
@@ -1283,13 +1296,9 @@ export function check<F extends Facts, O extends Operators>(
     }
 
     const before = rank(compiled, mind);
-    for (const next of successors(
-      ctl,
-      compiled,
-      reads,
-      config,
-      command,
-      callers,
+    for (const next of withinDepth(
+      successors(ctl, compiled, reads, config, command, callers),
+      faultsSoFar,
     )) {
       transitions += 1;
       if (next.exercised !== undefined) seen.add(next.exercised);
@@ -1322,7 +1331,7 @@ export function check<F extends Facts, O extends Operators>(
           next.label,
         );
       }
-      enqueue(next, id, faultsSoFar);
+      all.enqueue(next.config, id, next.label, faultsAfter(next, faultsSoFar));
     }
   }
 
