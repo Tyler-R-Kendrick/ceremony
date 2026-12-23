@@ -362,6 +362,8 @@ async function registerApp(
     "data-operator",
     "registerApp",
   );
+  // The page redraws its boxes once more, over whatever a test writes in them.
+  await settled(page);
 }
 
 /** The most characters on one line of body text. */
@@ -567,9 +569,13 @@ for (const font of FONTS) {
     const property = "bodyLinesAreShortEnoughToFollow";
     /** Draw the body as one line of `count` characters, most of them narrow. */
     const line = (count: number): Promise<number> =>
-      page.locator('[data-box="body"]').evaluate((body, length) => {
+      page.evaluate((length) => {
+        // Found and measured in one go: a redraw replaces the box, and one that
+        // is off the page has no lines.
+        const body = document.querySelector<HTMLElement>('[data-box="body"]');
+        if (body === null) throw new Error("the page has no body text");
         body.textContent = `W${"i".repeat(length - 1)}`;
-        (body as HTMLElement).style.width = "max-content";
+        body.style.width = "max-content";
         const range = document.createRange();
         range.selectNodeContents(body);
         return range.getClientRects().length;
