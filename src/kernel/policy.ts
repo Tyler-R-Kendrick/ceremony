@@ -274,12 +274,11 @@ function reportStale(
   apply: (counted: Mind) => Mind,
 ): Mind {
   const staleReports = mind.staleReports + 1;
-  if (staleReports < compiled.staleReports) {
-    return apply({ ...mind, staleReports });
-  }
+  // The report that ends the run is believed too.
+  const told = apply({ ...mind, staleReports });
+  if (staleReports < compiled.staleReports) return told;
   return {
-    ...mind,
-    staleReports,
+    ...told,
     terminal: {
       kind: "unstable",
       facts: bits(suspected).map((f) => compiled.factNames[f] as string),
