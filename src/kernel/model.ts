@@ -28,6 +28,12 @@
  * plan that the ranking measure is taken from does without it: the steps inside
  * before the last would not lower the measure.
  *
+ * Such a part gives up when one of its steps has, though the others have not.
+ * Once the rest has made what that step could not, they go on. So where the rest
+ * can make what the part does, a part that gave up may be taken up again, as
+ * often as it has steps left to give up. That is no step of the controller, and
+ * the ranking measure is not asked to fall on it.
+ *
  * With `controllers: 2` a machine step is no longer one transition. Its begin
  * entry, its call and its reply are apart, time passes between them, and a
  * second caller may come at any of these moments. The rules it meets are the
@@ -207,6 +213,8 @@ interface Config {
   readonly begun: Begun | null;
   /** A caller the journal has moved on without that still has a call out or to make. */
   readonly other: Other | null;
+  /** Per operator: how often the part it stands for may still go on after giving up. */
+  readonly goesOn: readonly number[];
 }
 
 /** A machine step someone has begun. */
@@ -247,7 +255,7 @@ function configKey(config: Config): string {
     begun === null && other === null
       ? ""
       : `${begun ? `${begun.called},${begun.left}` : ""};${other ? `${other.op},${other.called},${other.left},${other.key}` : ""}/`;
-  return `${callers}${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.missing},${config.droppedAgain},${config.invalidations}/${config.mind.unsettled}/${mindKey(config.mind)}`;
+  return `${callers}${config.world},${config.stale},${config.residue},${config.late},${config.overtaken},${config.missing},${config.droppedAgain},${config.invalidations}/${config.goesOn.join(".")}/${config.mind.unsettled}/${mindKey(config.mind)}`;
 }
 
 function show(compiled: Compiled, mask: number): string {
@@ -657,6 +665,49 @@ function answer(
       holds ? 1 << fact : 0,
     ),
   };
+}
+
+/** How often the part each operator stands for may go on after it gave up. */
+function goesOnOf({ operators }: Compiled): readonly number[] {
+  const often = operators.map((op) => {
+    const elsewhere = operators.some(
+      (other) =>
+        other.index !== op.index && (other.establishes & op.establishes) !== 0,
+    );
+    return op.order !== null && elsewhere ? op.steps - 1 : 0;
+  });
+  return often.some((count) => count > 0) ? often : [];
+}
+
+/** A part that gave up goes on with the steps it has left. Those have spent no attempt. */
+function goingOn(config: Config): Successor[] {
+  const { mind, goesOn } = config;
+  if (
+    mind.terminal !== null ||
+    config.begun !== null ||
+    config.other !== null
+  ) {
+    return [];
+  }
+  return goesOn.flatMap((left, index) => {
+    const bit = 1 << index;
+    if (left === 0 || (mind.blocked & bit) === 0) return [];
+    return [
+      {
+        label: "a part that gave up goes on with the steps it has left",
+        fault: false,
+        config: {
+          ...config,
+          goesOn: goesOn.with(index, left - 1),
+          mind: {
+            ...mind,
+            blocked: mind.blocked & ~bit,
+            attempts: mind.attempts.with(index, 0),
+          },
+        },
+      },
+    ];
+  });
 }
 
 function successors(
@@ -1154,6 +1205,7 @@ export function cooperate<F extends Facts, O extends Operators>(
     mind: startingMind(ctl, compiled, resolveWorld(compiled, world)),
     begun: null,
     other: null,
+    goesOn: [],
   };
   const acts: string[] = [];
   const probes: string[] = [];
@@ -1265,6 +1317,7 @@ export function check<F extends Facts, O extends Operators>(
     options.worlds === undefined
       ? startingWorlds(compiled)
       : options.worlds.map((world) => resolveWorld(compiled, world));
+  const goesOn = goesOnOf(compiled);
   const initial = (world: number): Config => ({
     world,
     stale: 0,
@@ -1277,6 +1330,7 @@ export function check<F extends Facts, O extends Operators>(
     mind: startingMind(ctl, compiled, world),
     begun: null,
     other: null,
+    goesOn,
   });
 
   const violations = new Map<Property, Violation>();
@@ -1358,6 +1412,12 @@ export function check<F extends Facts, O extends Operators>(
 
     const command = ctl.decide(compiled, mind);
     const step = stepFor(compiled, reads, config, command);
+    if (step.kind !== "succeed") {
+      for (const next of goingOn(config)) {
+        transitions += 1;
+        all.enqueue(next.config, id, next.label, faultsSoFar);
+      }
+    }
     if (step.kind === "succeed" || step.kind === "fail") {
       // A run that has ended keeps nobody from a call it still means to make.
       for (const next of withinDepth(
@@ -1549,6 +1609,11 @@ export function check<F extends Facts, O extends Operators>(
         id,
         "from here every step succeeds or reports the truth, and the run still fails",
       );
+    }
+    if (step.kind !== "succeed") {
+      for (const next of goingOn(config)) {
+        few.enqueue(next.config, id, next.label, faults);
+      }
     }
     for (const next of ended
       ? drops(compiled, reads, config, command)
