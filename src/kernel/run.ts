@@ -499,7 +499,7 @@ export async function advance<F extends Facts, O extends Operators>(
   interface Page {
     readonly id: string;
     readonly shows: Readonly<Record<string, unknown>>;
-    /** Of the facts an answer may drop, when the page was opened. */
+    /** Of what it shows and what an answer may drop, when it was opened. */
     readonly over: Versions;
   }
   interface Found {
@@ -637,6 +637,49 @@ export async function advance<F extends Facts, O extends Operators>(
     return versions;
   };
 
+  /** These facts and every fact that rests on one of them. */
+  const withAbove = (facts: number): string[] =>
+    bits(
+      bits(facts).reduce(
+        (mask, fact) => mask | (compiled.above[fact] as number),
+        facts,
+      ),
+    ).map(factName);
+
+  /**
+   * The values of `wanted`, and the versions of `names` from before the first of
+   * them was read. A version that is still there later was there at that moment,
+   * so what it names rests on nothing newer than the values here, and goes with
+   * them. All is read again as long as something is stored meanwhile, so that
+   * the values belong together. One that is only dropped meanwhile is handed on
+   * as it was found, and its version, which is gone, changes nothing any more.
+   */
+  const together = async (
+    names: readonly string[],
+    wanted: readonly string[],
+  ): Promise<{
+    readonly values: Readonly<Record<string, unknown>>;
+    readonly read: Versions;
+  }> => {
+    let read = await versionsNow(names);
+    for (;;) {
+      const values: Record<string, unknown> = {};
+      for (const name of wanted) {
+        const value = await deps.vault.get(name);
+        if (value !== undefined) values[name] = value;
+      }
+      const now = await versionsNow(names);
+      let stored = false;
+      for (const name of names) {
+        stored ||=
+          now[name] !== read[name] &&
+          (await deps.vault.get(name)) !== undefined;
+      }
+      if (!stored) return { values, read };
+      read = now;
+    }
+  };
+
   const drive = async (): Promise<RunStatus> => {
     if (entries.length === 0) {
       const remembered: string[] = [];
@@ -673,7 +716,10 @@ export async function advance<F extends Facts, O extends Operators>(
       }
     };
 
-    /** Facts whose values go when `result` is journaled. */
+    /**
+     * Facts whose values go when `result` is journaled. What rests on another
+     * goes first, so that no run finds it beside a newer one of that.
+     */
     const goneWith = (result: WorkResult): string[] => {
       const after = absorb(compiled, mind, toObservation(compiled, result));
       let gone = after.absent & ~mind.absent;
@@ -685,25 +731,16 @@ export async function advance<F extends Facts, O extends Operators>(
         const outcome = op.outcomes[op.outcomeIndex.get(result.outcome) ?? -1];
         if (outcome?.kind === "established") gone |= op.consumes;
       }
-      return bits(gone).map(factName);
+      const resting = (fact: number): number =>
+        bits(compiled.above[fact] as number).length;
+      return bits(gone)
+        .sort((a, b) => resting(a) - resting(b))
+        .map(factName);
     };
 
-    /**
-     * Facts whose values some outcome of a step drops. One that the step only
-     * makes is left out: what it makes is newer than whatever is stored while it
-     * runs, and replaces that.
-     */
-    const mayGo = (op: CompiledOperator): string[] => {
-      const dropped = op.outcomes.reduce(
-        (mask, { facts }) => mask | facts,
-        op.consumes,
-      );
-      const gone = bits(dropped).reduce(
-        (mask, fact) => mask | (compiled.above[fact] as number),
-        dropped,
-      );
-      return bits(gone & ~(op.establishes & ~op.requires)).map(factName);
-    };
+    /** Facts an outcome of a step finds bad or spends. */
+    const mayGo = (op: CompiledOperator): number =>
+      op.outcomes.reduce((mask, { facts }) => mask | facts, op.consumes);
 
     /**
      * A change whose version is gone is not made: somebody has stored something
@@ -736,8 +773,10 @@ export async function advance<F extends Facts, O extends Operators>(
      * vault in line with it. `found` is what another caller staged for this
      * very ending; without it the changes are staged here. When another caller
      * ended the work first, that ending stands and nothing of this one is kept.
-     * `read` has the versions of what the work rests on. Any other value is
-     * changed over the version it has now.
+     * `read` has the versions the ending was decided on. A value is dropped only
+     * over one of those: with none, nobody can tell whether what is stored is
+     * what the ending is about. A value that was made replaces what there is now,
+     * unless `read` names the one it replaces.
      */
     const commit = async (
       opened: number,
@@ -755,7 +794,9 @@ export async function advance<F extends Facts, O extends Operators>(
       let mine: Found | undefined;
       if (found === undefined) {
         // A value that is replaced does not go first: one change, one version.
-        const gone = goneWith(result).filter((name) => !(name in values));
+        const gone = goneWith(result).filter(
+          (name) => name in read && !(name in values),
+        );
         const changed = [...gone, ...Object.keys(values)];
         if (changed.length > 0) {
           const over: Record<string, string> = {};
@@ -826,6 +867,7 @@ export async function advance<F extends Facts, O extends Operators>(
       const index = op.outcomeIndex.get(outcome);
       let tag = index === undefined ? DEFECT_TAG : outcome;
       let accepted: Readonly<Record<string, unknown>> = {};
+      const replaces: Record<string, string> = { ...read };
       if (index !== undefined && op.outcomes[index]?.kind === "established") {
         // Every established value is present and passes its fact's validator,
         // or the outcome is a defect and none of them is kept.
@@ -838,13 +880,20 @@ export async function advance<F extends Facts, O extends Operators>(
           }
           kept[name] = seen.value;
         }
-        if (tag !== DEFECT_TAG) accepted = kept;
+        if (tag !== DEFECT_TAG) {
+          accepted = kept;
+          // What a step makes without using the one before is newer than
+          // whatever was stored while it ran.
+          for (const fact of bits(op.establishes & ~op.requires)) {
+            delete replaces[factName(fact)];
+          }
+        }
       }
       await commit(
         opened,
         { kind: "act", operator: op.id, outcome: tag },
         accepted,
-        read,
+        replaces,
       );
     };
 
@@ -904,9 +953,10 @@ export async function advance<F extends Facts, O extends Operators>(
       let result: "held" | "absent" | "error";
       let values: Readonly<Record<string, unknown>> = {};
       // Whatever the probe says is about what is there now, and what rests on it.
-      const above = bits(compiled.above[fact] as number).map(factName);
-      const read = await versionsNow([...new Set([name, ...above])]);
-      const before = await deps.vault.get(name);
+      const {
+        values: { [name]: before },
+        read,
+      } = await together(withAbove(1 << fact), [name]);
       try {
         const adapter = (
           deps.adapters.probes as Record<
@@ -943,61 +993,45 @@ export async function advance<F extends Facts, O extends Operators>(
      * Believing a fact is not holding its value. Before anything reads values,
      * each one must be in the vault; a missing one is fetched by its probe or,
      * failing that, recorded as lost. The values read here are the ones to
-     * hand on: read again, the vault may have dropped one. With them come their
-     * versions: a value is read until its version is the same before and after,
-     * so that what replaces it later replaces that value and no older one.
-     * They have the versions of the facts in `also` too, read before any value.
-     * Undefined means the controller must decide again. Every path that returns it spends a budget,
-     * so a vault that keeps dropping a value ends the run instead of looping it.
+     * hand on: read again, the vault may have dropped one. With them come the
+     * versions of everything that goes when one of them or one of the facts in
+     * `also` turns out bad or missing.
+     * Undefined means the controller must decide again. Every path that returns
+     * it spends a budget, and each fact is probed once at most, so a vault that
+     * keeps dropping a value ends the run instead of looping it.
      */
-    const inCustody = async (
-      needed: readonly string[],
-      also: readonly string[] = [],
-    ): Promise<
-      | {
-          readonly values: Readonly<Record<string, unknown>>;
-          readonly read: Versions;
+    const inCustody = async (needed: readonly string[], also = 0) => {
+      const facts = needed.map((name) => factAt(compiled, name));
+      const all = withAbove(
+        facts.reduce((mask, fact) => mask | (1 << fact), also),
+      );
+      let unprobed = compiled.observable;
+      for (;;) {
+        const found = await together(all, needed);
+        const missing = facts.find((fact) => !(factName(fact) in found.values));
+        if (missing === undefined) return found;
+        if ((unprobed & (1 << missing)) === 0) {
+          await commit(
+            entries.length - 1,
+            { kind: "lost", fact: factName(missing) },
+            {},
+            found.read,
+          );
+          return undefined;
         }
-      | undefined
-    > => {
-      const values: Record<string, unknown> = {};
-      const read = await versionsNow(also);
-      const look = async (name: string): Promise<boolean> => {
-        let now = await deps.vault.version(name);
-        do {
-          read[name] = now;
-          const value = await deps.vault.get(name);
-          // Dropped since it was found: the one that was found is handed on.
-          if (value === undefined) break;
-          values[name] = value;
-          now = await deps.vault.version(name);
-        } while (now !== read[name]);
-        return values[name] !== undefined;
-      };
-      for (const name of needed) {
-        if (await look(name)) continue;
-        const fact = compiled.factIndex.get(name) as number;
-        if ((compiled.observable & (1 << fact)) !== 0) {
-          await probe(fact);
-          if (await look(name)) continue;
-          const last = entries.at(-1);
-          const found =
-            last?.kind === "end" &&
-            last.result.kind === "probe" &&
-            last.result.result === "held";
-          // Found absent, or not answered. A probe that failed says nothing
-          // about the fact, so it is asked again and nothing is made again.
-          if (!found) return undefined;
+        unprobed &= ~(1 << missing);
+        await probe(missing);
+        const last = entries.at(-1);
+        // Found absent, or not answered. A probe that failed says nothing
+        // about the fact, so it is asked again and nothing is made again.
+        if (
+          last?.kind !== "end" ||
+          last.result.kind !== "probe" ||
+          last.result.result !== "held"
+        ) {
+          return undefined;
         }
-        await commit(
-          entries.length - 1,
-          { kind: "lost", fact: name },
-          {},
-          { [name]: read[name] as string },
-        );
-        return undefined;
       }
-      return { values, read };
     };
 
     // A crash after the commit point: finish what the result changes. The claim
@@ -1052,7 +1086,7 @@ export async function advance<F extends Facts, O extends Operators>(
           // The clock is read once. An answer taken here stands even if the
           // deadline passes while it is written.
           if (deadline !== undefined && now() >= deadline.at) {
-            await settle(op, at, deadline.outcome, undefined, page?.over);
+            await settle(op, at, deadline.outcome);
           } else if (mine !== undefined && outcome !== undefined) {
             await settle(op, at, outcome, mine.values, page?.over);
           } else if (page === undefined && (spec.shows ?? []).length > 0) {

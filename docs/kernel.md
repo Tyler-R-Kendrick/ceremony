@@ -81,18 +81,25 @@ the value only over the version it is told:
 A version is a string and may be stored: the kernel keeps it with the changes a
 journal entry stands for. A finding of a probe names the versions there were
 before the probe was asked, for the fact and all that rests on it. A step that
-reports a value bad or uses it up names the version it was given. A value a step
-makes replaces what there is when it is made, or the one it used. A change that
-is refused is not made: somebody has stored something since. If what is there is
-then no use to the run, the run finds the value missing and looks for it again.
-One case is made good at once. When another run drops the value that a new one
-was about to replace, the new one is stored all the same.
+reports a value bad or uses it up names the version it was given, and the
+versions there were then of all that rests on it. A run that finds a value
+missing does the same for what rests on that. So a value goes with the one it
+was made from, and never with a report about an older one. The values a step or
+a page is given belong together: they are read again as long as another run
+stores one of them, or something that rests on them, meanwhile. A value whose
+version nobody knows is not dropped. A value a step makes replaces what there is
+when it is made, or the one it used. A change that is refused is not made:
+somebody has stored something since. If what is there is then no use to the run,
+the run finds the value missing and looks for it again. One case is made good at
+once. When another run drops the value that a new one was about to replace, the
+new one is stored all the same.
 
 **A page shows one thing.** What a page shows is kept in the vault from just
 before its request is opened until it is closed, apart from the facts. A page
 shown again shows that, whatever has become of the facts. If the vault loses it,
-nobody can tell what the person saw: an answer that has come in is taken, and
-otherwise the request is closed as a lost reply and asked anew.
+nobody can tell what the person saw: an answer that has come in is taken, though
+it drops no value, and otherwise the request is closed as a lost reply and asked
+anew.
 
 **One caller at a time.** Every machine step is journaled with an owner and
 the moment its lease runs out, one minute after it began. Until then the step
