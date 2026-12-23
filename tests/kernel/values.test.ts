@@ -53,11 +53,10 @@ function recording(): {
     values,
     puts,
     vault: {
-      get: inner.get,
-      delete: inner.delete,
-      put: async (key, value) => {
+      ...inner,
+      put: async (key, value, ...rest) => {
         puts.push(`${key}=${JSON.stringify(value)}`);
-        await inner.put(key, value);
+        return inner.put(key, value, ...rest);
       },
     },
   };
@@ -1151,9 +1150,9 @@ function crashing(vault: Vault, journal: Journal, left: number) {
   };
   return {
     vault: {
-      get: (key) => vault.get(key),
-      put: (key, value) => write(() => vault.put(key, value)),
-      delete: (key) => write(() => vault.delete(key)),
+      ...vault,
+      put: (...change) => write(() => vault.put(...change)),
+      delete: (...change) => write(() => vault.delete(...change)),
     } satisfies Vault,
     journal: {
       read: () => journal.read(),

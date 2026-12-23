@@ -558,17 +558,18 @@ test("a caller that comes to finish changes already made does not make them agai
   const secondLooked = signal();
   const cleared = signal();
   void call({
-    delete: async (name) => {
+    delete: async (name, ...rest) => {
       const last = isStage(name) && !values.has("key");
       if (last) {
         firstIsLast.fire();
         await secondLooked.fired;
       }
-      await inner.delete(name);
+      const done = await inner.delete(name, ...rest);
       if (last) {
         cleared.fire();
         await new Promise(() => {});
       }
+      return done;
     },
   });
   await firstIsLast.fired;
@@ -590,12 +591,12 @@ test("a caller that comes to finish changes already made does not make them agai
       }
       return value;
     },
-    delete: async (name) => {
+    delete: async (name, ...rest) => {
       if (name === "key") {
         changing.fire();
         await goOn.fired;
       }
-      await inner.delete(name);
+      return inner.delete(name, ...rest);
     },
   });
   await Promise.race([changing.fired, second]);
