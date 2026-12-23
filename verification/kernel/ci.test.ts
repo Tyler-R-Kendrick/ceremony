@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Instrumenter } from "@stryker-mutator/instrumenter";
 import { parse } from "yaml";
@@ -88,8 +88,13 @@ function mutationJobs(): MutationJob[] {
   );
 }
 
-/** The mutators a part leaves to the others. */
-function excludedBy(part: string | undefined): string[] {
+interface Profile {
+  readonly tap: { readonly testFiles: string[] };
+  readonly mutator: { readonly excludedMutations: string[] };
+}
+
+/** The profile as Stryker reads it when it is given `args`. */
+function profileWith(args: readonly string[], part?: string): Profile {
   const { KERNEL_MUTANTS: _, ...env } = process.env;
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
@@ -97,7 +102,9 @@ function excludedBy(part: string | undefined): string[] {
       "--input-type=module",
       "--eval",
       `const { default: profile } = await import(${JSON.stringify(new URL("stryker.kernel.config.mjs", root))});
-       console.log(JSON.stringify(profile.mutator.excludedMutations));`,
+       console.log(JSON.stringify(profile));`,
+      "stryker",
+      ...args,
     ],
     {
       encoding: "utf8",
@@ -105,8 +112,12 @@ function excludedBy(part: string | undefined): string[] {
     },
   );
   assert.equal(status, 0, stderr);
-  return JSON.parse(stdout) as string[];
+  return JSON.parse(stdout) as Profile;
 }
+
+/** The kernel's test files that Stryker runs when it is given `args`. */
+const testsWith = (args: readonly string[], part?: string): string[] =>
+  globSync(profileWith(args, part).tap.testFiles, { cwd: root }).sort();
 
 const silent = new Proxy({} as ConstructorParameters<typeof Instrumenter>[0], {
   get: () => () => false,
@@ -147,7 +158,8 @@ test("every mutant of the kernel is made in exactly one CI job", async () => {
     const [, file, from, to] =
       command.match(/--mutate "([^":,]+)(?::(\d+)-(\d+))?"$/) ?? [];
     assert.ok(file, command);
-    if (!excluded.has(part)) excluded.set(part, excludedBy(part));
+    if (!excluded.has(part))
+      excluded.set(part, profileWith([], part).mutator.excludedMutations);
     const mutants = await mutantsOf(
       file,
       excluded.get(part) as string[],
@@ -262,4 +274,37 @@ test("the profile keeps its files and its threshold", () => {
   ]) {
     assert.ok(profile.mutate.includes(file), `${file} is no longer mutated`);
   }
+});
+
+test("the tests of summaries run in the jobs that mutate summarize.ts, and in no other", () => {
+  const every = globSync("tests/kernel/*.test.ts", { cwd: root }).sort();
+  const others = every.filter((file) => !file.includes("/model-summar"));
+  assert.ok(every.length > others.length);
+
+  const count = { with: 0, without: 0 };
+  for (const { command, part } of mutationJobs()) {
+    const target = command.match(/--mutate "([^"]+)"$/)?.[1];
+    assert.ok(target, command);
+    const summaries = target.startsWith("src/kernel/summarize.ts");
+    count[summaries ? "with" : "without"] += 1;
+    assert.deepEqual(
+      testsWith(["--mutate", target], part),
+      summaries ? every : others,
+      command,
+    );
+  }
+  assert.ok(count.with > 0 && count.without > 0);
+
+  const [policy, summarize] = ["policy", "summarize"].map(
+    (name) => `src/kernel/${name}.ts`,
+  );
+  for (const args of [
+    [],
+    [`--mutate=${summarize}`],
+    ["-m", `${policy},${summarize}:1-267`],
+    ["--mutate", "src/kernel/*.ts"],
+  ]) {
+    assert.deepEqual(testsWith(args), every, args.join(" "));
+  }
+  assert.deepEqual(testsWith([`--mutate=${policy}`]), others);
 });
