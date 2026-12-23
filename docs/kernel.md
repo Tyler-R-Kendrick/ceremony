@@ -344,7 +344,8 @@ sizes of 44 px, clearance between neighbours, labels that fit their buttons.
 They are proved for every width from 320 to 1280, every text scale from 1 to 2
 and every font whose widest character takes from 0.5 to 1.3 of the font size
 and whose full lines take from 0.2 to 0.8 of it a character,
-for all 25 interfaces the flows derive, in under two seconds each. Without
+for all 34 interfaces the flows derive, in under two seconds each but for the
+link approval of auth.md identity assertion, which takes about ten. Without
 label wrapping the prover returns the phone, text size and font that cut a
 label off.
 
