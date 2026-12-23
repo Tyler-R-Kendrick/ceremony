@@ -101,6 +101,12 @@ function sameToken(a: unknown, b: unknown): boolean {
   return sameData(token(a), token(b));
 }
 
+/** `value` with these scopes, if it is one that states its scopes. */
+const stating = (value: unknown, scopes: readonly string[]): unknown =>
+  stated(value) === undefined
+    ? value
+    : { ...(value as object), scope: scopes.join(" ") };
+
 /** Where values for one audience and tenant are kept. */
 const placeOf = (fact: string, { audience, tenant }: Access): string =>
   `${fact}@${JSON.stringify([audience ?? null, tenant ?? null])}`;
@@ -165,8 +171,8 @@ export function asking<F extends Facts, O extends Operators>(
    * is that of both names it may be kept under.
    */
   const heldIn = (vault: Vault) => {
-    /** What is there for this run, by the name it is kept under. */
-    const found = async (fact: string) => {
+    /** What is there, whether this run has a use for it or not, by its names. */
+    const everything = async (fact: string) => {
       const out: { readonly names: readonly string[]; readonly held: Held }[] =
         [];
       const name = placeOf(fact, asked);
@@ -185,7 +191,58 @@ export function asking<F extends Facts, O extends Operators>(
       if (bare !== undefined && !recorded) {
         out.push({ names: [fact], held: guessed(bare) });
       }
-      return out.filter(({ held }) => fits(fact, held.access));
+      return out;
+    };
+    /** What is there for this run. */
+    const found = async (fact: string) =>
+      (await everything(fact)).filter(({ held }) => fits(fact, held.access));
+    /** What is known of the token in `value`, if the vault has it. */
+    const known = async (
+      fact: string,
+      value: unknown,
+    ): Promise<Held | undefined> =>
+      (await everything(fact)).find(({ held }) => sameToken(held.value, value))
+        ?.held;
+    /**
+     * Take from the token in `value` what `access` lacks, whatever else has been
+     * found out about it, and nothing from any other token. False when there is
+     * nothing to take. A change is refused only when another run has made one,
+     * and then all is read again.
+     */
+    const narrow = async (
+      fact: string,
+      { value, access }: Held,
+    ): Promise<boolean> => {
+      const name = placeOf(fact, asked);
+      for (;;) {
+        // The versions first: a change over them is one of what is read next.
+        const recorded = await vault.version(name);
+        const before = await vault.version(fact);
+        const places = await everything(fact);
+        const place = places.find(({ held }) => sameToken(held.value, value));
+        if (place === undefined) return false;
+        const { held, names } = place;
+        const scopes = held.access.scopes.filter((scope) =>
+          access.scopes.includes(scope),
+        );
+        if (scopes.length === held.access.scopes.length) return false;
+        const left = {
+          value: stating(held.value, scopes),
+          access: withScopes(scopes),
+        };
+        const bare = names.includes(fact);
+        // Where another token has the record, the value itself says what is left:
+        // one without a record has no scopes but those it states.
+        const made =
+          bare && places.length > 1
+            ? await vault.put(fact, left.value, before)
+            : await vault.put(
+                name,
+                bare ? { ...left, from: before } : left,
+                recorded,
+              );
+        if (made) return true;
+      }
     };
     /**
      * The version of what is there for this run. A value without a record counts
@@ -260,42 +317,31 @@ export function asking<F extends Facts, O extends Operators>(
         }
         return done;
       },
-    } satisfies Vault;
+      known,
+      narrow,
+    } satisfies Vault & Record<string, unknown>;
   };
 
   /**
-   * The same vault for a run. A run that comes late with what it found out about
-   * a token does not undo what another has found, but adds to it.
+   * The same vault for a run. What a run finds a token to have lost is taken from
+   * what the vault says of it, also when the token is of no more use to this run.
+   * A run that comes late with what it found out about a token does not undo what
+   * another has found, but adds to it.
    */
-  const heldForRun = (vault: Vault): Vault => {
+  const heldForRun = (vault: Vault) => {
     const held = heldIn(vault);
     return {
       ...held,
       put: async (fact, value, over) => {
-        if (await held.put(fact, value, over)) return true;
-        if (roleOf(fact) !== "token") return false;
-        const name = placeOf(fact, asked);
-        for (;;) {
-          const now = await vault.version(name);
-          const kept = (await vault.get(name)) as Kept | undefined;
-          const mine = value as Held;
-          if (kept === undefined || !sameToken(kept.value, mine.value)) {
-            return false;
-          }
-          const scopes = common([kept, mine]) as readonly string[];
-          if (scopes.length === kept.access.scopes.length) return false;
-          const left = {
-            ...kept,
-            value:
-              stated(kept.value) === undefined
-                ? kept.value
-                : { ...(kept.value as object), scope: scopes.join(" ") },
-            access: withScopes(scopes),
-          };
-          if (await vault.put(name, left, now)) return true;
-        }
+        if (roleOf(fact) === undefined) return held.put(fact, value, over);
+        const mine = value as Held;
+        if (!fits(fact, mine.access)) return held.narrow(fact, mine);
+        if (await held.put(fact, mine, over)) return true;
+        // An approval is only ever added to: one refused here has found nothing
+        // lost, and another run may have had more approved meanwhile.
+        return roleOf(fact) === "token" && held.narrow(fact, mine);
       },
-    };
+    } satisfies Vault & Record<string, unknown>;
   };
 
   const plain = (fact: string, value: unknown): unknown =>
@@ -356,6 +402,7 @@ export function asking<F extends Facts, O extends Operators>(
   };
 
   const probesFor = (
+    known: ReturnType<typeof heldForRun>["known"],
     probes: Record<
       string,
       (context: ProbeContext) => Promise<ProbeResult<unknown>>
@@ -389,22 +436,17 @@ export function asking<F extends Facts, O extends Operators>(
             // A probe that states no scopes says nothing new about a token the
             // vault has, and nothing at all about one it does not have. A
             // proof is worth what the values it was made with are worth.
-            const mine = (await read(fact)) as Held | undefined;
-            const again =
-              role !== "proof" &&
-              mine !== undefined &&
-              sameToken(mine.value, result.value);
-            const known =
-              role === "proof"
-                ? common(seen)
-                : again
-                  ? mine.access.scopes
-                  : undefined;
-            const found = withScopes(stated(result.value) ?? known ?? []);
+            const mine =
+              role === "proof" ? undefined : await known(fact, result.value);
+            const scopes =
+              role === "proof" ? common(seen) : mine?.access.scopes;
+            const found = withScopes(stated(result.value) ?? scopes ?? []);
             const value = { value: result.value, access: found };
             if (covers(found, asked)) return { held: true, value };
             // Another token than the one held is not written anywhere.
-            return again ? { held: false, left: value } : { held: false };
+            return mine === undefined
+              ? { held: false }
+              : { held: false, left: value };
           },
         ];
       }),
@@ -502,7 +544,7 @@ export function asking<F extends Facts, O extends Operators>(
           runId: `${deps.runId}:${await digest(asked)}`,
           vault,
           adapters: {
-            probes: probesFor(deps.adapters.probes as never),
+            probes: probesFor(vault.known, deps.adapters.probes as never),
             operators: operatorsFor(deps.adapters.operators as never),
           } as unknown as Adapters<F, O>,
         },
