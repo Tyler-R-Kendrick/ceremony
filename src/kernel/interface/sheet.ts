@@ -163,7 +163,8 @@ export function wrapThresholds(words: string, most: number): number[] {
 const BODY_FONT = 16;
 const TITLE_FONT = 20;
 const LINE = 1.5;
-const BUTTON_PADDING = 32;
+/** What a button takes beside its label: its padding and its borders. */
+const BUTTON_PADDING = 34;
 
 export function sheetLayout(
   spec: InterfaceSpec,
