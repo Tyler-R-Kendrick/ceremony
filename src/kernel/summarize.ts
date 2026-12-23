@@ -38,7 +38,8 @@
  *   step at once: where it believes them it skips the step, and where it does
  *   not know it asks a probe first. The same is asked for the moment after a
  *   lost reply inside the part, where the part can make those facts twice.
- * - `order`: only where one step of the part builds on another. The checker then
+ * - `order`: only where one step of the part builds on another, or is itself a
+ *   summary of a part in which one does. The checker then
  *   reports "terminates" where the controller runs the part though the plan that
  *   the ranking measure is taken from does without it. The first steps of the
  *   part would not lower the measure, and that they have run is not to be seen
@@ -294,11 +295,21 @@ function insideOf(compiled: Compiled, named: number): InnerEffect[] {
     }));
 }
 
-/** Whether a step of the part builds on another one, and whether it spends what that made. */
+/**
+ * Whether a step of the part builds on another one, and whether it spends what
+ * that made. A step may itself be a summary, with an order inside it.
+ */
 function orderOf({ operators }: Compiled): InnerOrder | null {
   const made = operators.reduce((out, op) => out | op.establishes, 0);
-  if (operators.every((op) => (op.requires & made) === 0)) return null;
-  return { spends: operators.some((op) => (op.consumes & made) !== 0) };
+  const builds = operators.some(
+    (op) => op.order !== null || (op.requires & made) !== 0,
+  );
+  if (!builds) return null;
+  return {
+    spends: operators.some(
+      (op) => op.order?.spends === true || (op.consumes & made) !== 0,
+    ),
+  };
 }
 
 function unused(name: string, taken: readonly string[]): string {
