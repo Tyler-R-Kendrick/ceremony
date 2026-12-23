@@ -322,6 +322,61 @@ for (const [how, first, second] of [
   });
 }
 
+/* -------------------------------------------- a summary inside a summary */
+
+/** The same part once more, with its summary as the only step. */
+const nested = (part: Ceremony, by: { controller?: Controller }): Ceremony =>
+  partOf(part.facts, { inner: summarize(part, by) });
+
+test("a part whose step is a summary keeps the order of the steps inside it", () => {
+  const part = partOf({ "a-first": seen(), "a-seam": found }, twoSteps);
+  const around = (by: { controller?: Controller }): Ceremony =>
+    whole(part, { part: summarize(nested(part, by), by) }, ["a-seam"]);
+  assert.deepEqual(broken(around({}), false), []);
+  assert.deepEqual(broken(whole(part, part.operators, ["a-seam"])), [
+    "terminates",
+  ]);
+  assert.deepEqual(broken(around({ controller })), ["terminates"]);
+});
+
+test("a part whose step is a summary keeps that a step inside spends what another made", () => {
+  const part = partOf(
+    { "a-ticket": found, "a-seam": found },
+    {
+      "a-ticket": make("a-ticket", { cost: 1000 }),
+      "a-trade": make("a-seam", {
+        requires: ["a-ticket"],
+        consumes: ["a-ticket"],
+        cost: 1500,
+        outcomes: {
+          made: established("Made."),
+          gone: invalidates(["a-ticket"], "No ticket."),
+        },
+      }),
+    },
+  );
+  const once = summarize(part);
+  assert.deepEqual(once.order, { spends: true });
+  assert.deepEqual(summarize(nested(part, {})).order, once.order);
+});
+
+for (const [how, first] of [
+  ["loses its replies", { idempotent: true }],
+  ["loses its replies and is not idempotent", { idempotent: false }],
+  ["says it is blocked", { outcomes: givesOut }],
+] as const) {
+  test(`the steps left of a part inside a summary go on after the first one gave up: it ${how}`, () => {
+    const part = registers(first);
+    const around = (by: { controller?: Controller }): Ceremony =>
+      spentAndWanted(part, { part: summarize(nested(part, by), by) });
+    assert.deepEqual(broken(around({}), false), []);
+    const whole = broken(spentAndWanted(part, part.operators));
+    assert.ok(whole.includes("no-duplicate-effect"));
+    const reported = broken(around({ controller }));
+    for (const property of whole) assert.ok(reported.includes(property));
+  });
+}
+
 const refusedFor = (rule: string, declare: () => unknown): void => {
   assert.throws(declare, (error: unknown) => {
     assert.ok(error instanceof CeremonyDefinitionError);
