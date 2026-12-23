@@ -730,7 +730,8 @@ async function openBrowser(
       browser: launched,
       close: async () => {
         try {
-          await launched.close();
+          // Its egress proxy is closed even when the browser does not answer.
+          await within(CLOSE_MS, launched.close());
         } finally {
           await proxy.close();
         }
@@ -741,6 +742,34 @@ async function openBrowser(
     throw error;
   }
 }
+
+/** The browser did not answer in time. The call may still be running. */
+class BrowserStalled extends Error {}
+
+/**
+ * `work`, or `BrowserStalled` after `ms`. Playwright gives `evaluate`, `count`,
+ * `newPage` and `close` no time limit, so a page or a browser that stops
+ * answering would hold its caller for ever. The caller has to close what it
+ * drives when this fails: that ends the call left behind.
+ */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new BrowserStalled()), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const SETUP_MS = 20_000;
+const CLOSE_MS = 5_000;
+/** A drive ends itself at its deadline; past this much more it is stuck. */
+const DRIVE_GRACE_MS = 10_000;
 
 async function loadProviderPage(
   page: Page,
@@ -1587,7 +1616,11 @@ export function createAuthorizationBrowser(
         return { status: "blocked", reason: "popup-undeclared" };
       let opened: Opened & Pick<BrowserOptions, "remoteProxy">;
       try {
-        opened = await openBrowser(options);
+        const browser = await openBrowser(options);
+        opened = {
+          ...browser,
+          close: () => within(CLOSE_MS, browser.close()),
+        };
       } catch (error) {
         return {
           status: "blocked",
@@ -1634,14 +1667,15 @@ export function createAuthorizationBrowser(
       const preparationFailure = await prepareAccount();
       if (preparationFailure) return preparationFailure;
       // Auth pages may reveal codes and personal data. Never record them.
-      const context = await opened.browser
-        .newContext({
+      const context = await within(
+        SETUP_MS,
+        opened.browser.newContext({
           serviceWorkers: "block",
           ...(opened.remoteProxy
             ? { proxy: { ...opened.remoteProxy, bypass: "<-loopback>" } }
             : {}),
-        })
-        .catch(() => undefined);
+        }),
+      ).catch(() => undefined);
       if (!context) {
         await opened.close().catch(() => {});
         return { status: "blocked", reason: "browser-unavailable" };
@@ -1651,7 +1685,7 @@ export function createAuthorizationBrowser(
       let windows: { idle: boolean; stop(): Promise<void> } | undefined;
       const closeContext = async () => {
         // Nothing to stop is the ordinary case, and it closes at once.
-        if (!windows || windows.idle) return context.close();
+        if (!windows || windows.idle) return within(CLOSE_MS, context.close());
         const stopping = windows;
         let bound: ReturnType<typeof setTimeout> | undefined;
         // Bounded: a browser that stopped answering must still be closed.
@@ -1663,7 +1697,7 @@ export function createAuthorizationBrowser(
           }),
         ]);
         clearTimeout(bound);
-        await context.close();
+        await within(CLOSE_MS, context.close());
       };
       const privateValues = new Set<string>();
       let originBlocked = false;
@@ -1671,8 +1705,8 @@ export function createAuthorizationBrowser(
       let submissionUncertain = false;
       const submittedRequests = new Set<string>();
       let stagedAccount: IsolatedAccount | undefined;
-      let page: Page;
-      let hasUnexpectedPage: () => Promise<boolean>;
+      let page!: Page;
+      let hasUnexpectedPage!: () => Promise<boolean>;
       /**
        * Windows the page opened, when this authorization declared any. The
        * rule for adopting one is the login driver's own tracker; what is
@@ -1690,7 +1724,7 @@ export function createAuthorizationBrowser(
       /** Windows whose document guard is in place. */
       const guarded = new Set<Page>();
       let guardWindow: (window: Page) => Promise<boolean> = async () => false;
-      try {
+      const setUp = async () => {
         // Observe an explicit WebAuthn request without reading credentials or replacing its result.
         // Conditional/autofill availability checks are not a request for human takeover.
         await context.addInitScript(() => {
@@ -1714,7 +1748,7 @@ export function createAuthorizationBrowser(
               windowPending = true;
               guards.set(
                 window,
-                guardWindow(window).catch(() => false),
+                within(CLOSE_MS, guardWindow(window)).catch(() => false),
               );
             },
           });
@@ -1944,6 +1978,9 @@ export function createAuthorizationBrowser(
           guarded.add(window);
           return true;
         };
+      };
+      try {
+        await within(SETUP_MS, setUp());
       } catch {
         await closeContext().catch(() => {});
         await opened.close().catch(() => {});
@@ -2022,15 +2059,39 @@ export function createAuthorizationBrowser(
           ...(accountStored && !refused ? { accountStored: true } : {}),
         };
       };
-      const driveOn = async (on: Page, attempt: DriveInput) =>
-        (await driveInferred(on, {
-          ...attempt,
-          ...(options.interpreter ? { interpreter: options.interpreter } : {}),
-        })) ??
-        (await drive(on, {
-          ...attempt,
-          ...(options.interpreter ? { resume: true } : {}),
-        }));
+      const driveOn = async (on: Page, attempt: DriveInput) => {
+        // Each driver keeps its own deadline, and this ends one that cannot.
+        const limit = (attempt.timeoutMs ?? 45_000) + DRIVE_GRACE_MS;
+        return (
+          (await within(
+            limit,
+            driveInferred(on, {
+              ...attempt,
+              ...(options.interpreter
+                ? { interpreter: options.interpreter }
+                : {}),
+            }),
+          )) ??
+          (await within(
+            limit,
+            drive(on, {
+              ...attempt,
+              ...(options.interpreter ? { resume: true } : {}),
+            }),
+          ))
+        );
+      };
+      /** Why a drive that failed is blocked: a refusal first, then a stall. */
+      const failedWith = (error: unknown, otherwise: string) =>
+        originBlocked
+          ? "origin"
+          : popupBlocked
+            ? "popup"
+            : submissionUncertain
+              ? "submission-uncertain"
+              : error instanceof BrowserStalled
+                ? "timeout"
+                : otherwise;
       /**
        * Drive the page, and the declared window it opens when it opens one.
        *
@@ -2150,17 +2211,11 @@ export function createAuthorizationBrowser(
               progress,
             });
             return await finish();
-          } catch {
+          } catch (error) {
             await close();
             return {
               status: "blocked" as const,
-              reason: originBlocked
-                ? "origin"
-                : popupBlocked
-                  ? "popup"
-                  : submissionUncertain
-                    ? "submission-uncertain"
-                    : "session-expired",
+              reason: failedWith(error, "session-expired"),
             };
           } finally {
             held.busy = false;
@@ -2232,19 +2287,16 @@ export function createAuthorizationBrowser(
       try {
         await runAttempts();
         return await finish();
-      } catch {
+      } catch (error) {
         await close();
         return {
           status: "blocked",
-          reason: originBlocked
-            ? "origin"
-            : popupBlocked
-              ? "popup"
-              : submissionUncertain
-                ? "submission-uncertain"
-                : progress.submittedAccount
-                  ? "session-expired"
-                  : "browser-unavailable",
+          reason: failedWith(
+            error,
+            progress.submittedAccount
+              ? "session-expired"
+              : "browser-unavailable",
+          ),
         };
       } finally {
         held.busy = false;
