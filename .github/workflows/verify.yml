@@ -309,6 +309,7 @@ jobs:
           - src/kernel/policy.ts:1-320
           - src/kernel/policy.ts:321-9999
           - src/kernel/plan.ts
+          - src/kernel/flows/access.ts
           - src/kernel/interface/prove.ts
           - src/kernel/interface/algebras.ts
         part: [conditions, blocks, rest]
@@ -366,6 +367,46 @@ jobs:
         if: always()
         with:
           name: kernel-run-mutation-${{ strategy.job-index }}
+          path: artifacts/kernel-mutation/
+  kernel-summary-mutation:
+    name: kernel-summary-mutation (${{ matrix.file }}, ${{ matrix.part }})
+    # The rest of the kernel's mutation test. The tests that cover summarize.ts
+    # check models for three minutes, and each mutant that survives waits for all
+    # of them, so a job has 75 mutants at most. Each range ends with a function,
+    # which stryker.kernel.config.mjs checks, and ci.test.ts checks that no line
+    # is left out.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: src/kernel/summarize.ts:1-267
+            part: all
+          - file: src/kernel/summarize.ts:268-317
+            part: all
+          - file: src/kernel/summarize.ts:318-409
+            part: all
+          - file: src/kernel/summarize.ts:410-535
+            part: conditions
+          - file: src/kernel/summarize.ts:410-535
+            part: blocks
+          - file: src/kernel/summarize.ts:410-535
+            part: rest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test:kernel:mutation -- --mutate "${{ matrix.file }}"
+        env:
+          KERNEL_MUTANTS: ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-summary-mutation-${{ strategy.job-index }}
           path: artifacts/kernel-mutation/
   models:
     # The TLA+ verifications: each area's check.sh compares every config's
