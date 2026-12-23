@@ -81,8 +81,13 @@ const userPart = define({
   goal: ["userToken"],
 });
 
+const { mcpAuthorization, ...flows } = catalog as unknown as Record<
+  string,
+  Ceremony
+>;
+
 const parts: Record<string, Ceremony> = {
-  ...(catalog as unknown as Record<string, Ceremony>),
+  ...flows,
   githubApp: appPart,
   githubUser: userPart,
 };
@@ -179,6 +184,22 @@ test("a part that breaks a property has no summary", () => {
 test("a part that was not explored to the end has no summary", () => {
   assert.equal(check(appPart, { maxStates: 50 }).complete, false);
   assert.throws(() => summarize(appPart, { maxStates: 50 }), SummaryError);
+});
+
+test("MCP authorization, which is too large to explore without a bound, has no summary", () => {
+  assert.ok(mcpAuthorization !== undefined);
+  const few = { maxStates: MAX_STATES };
+  assert.equal(
+    check(mcpAuthorization, { ...few, faultDepth: 1 }).complete,
+    true,
+  );
+  assert.throws(
+    () => summarize(mcpAuthorization, { ...few, faultDepth: 1 } as never),
+    (error: unknown) =>
+      error instanceof SummaryError &&
+      !error.result.complete &&
+      error.result.bounds.faultDepth === null,
+  );
 });
 
 test("a part that cannot reach its goal from what it asks for has no summary", () => {
