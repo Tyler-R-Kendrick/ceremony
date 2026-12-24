@@ -1,10 +1,11 @@
 /**
  * CI runs the kernel's mutation test, whole and with its threshold, in jobs of
- * at most twenty minutes each.
+ * at most twenty minutes each, and the tests of the kernel on a store in a job of
+ * their own.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Instrumenter } from "@stryker-mutator/instrumenter";
 import { parse } from "yaml";
@@ -307,4 +308,69 @@ test("the tests of summaries run in the jobs that mutate summarize.ts, and in no
     assert.deepEqual(testsWith(args), every, args.join(" "));
   }
   assert.deepEqual(testsWith([`--mutate=${policy}`]), others);
+});
+
+/** What a module loads when it runs: not what it imports for its types only. */
+function loads(file: string): string[] {
+  return [
+    ...read(file).matchAll(
+      /^(?:import|export)\s+(?!type\b)(?:[^"';]*?\sfrom\s+)?"([^"]+)"/gm,
+    ),
+  ].map((match) => match[1] as string);
+}
+
+/** The first file on the way from `file` that loads a database, if there is one. */
+function database(file: string, seen = new Set<string>()): string | undefined {
+  if (seen.has(file)) return undefined;
+  seen.add(file);
+  for (const name of loads(file)) {
+    if (/^(?:pg|embedded-postgres|(?:node:)?sqlite)$/.test(name)) return file;
+    if (!name.startsWith(".")) continue;
+    const next = new URL(name.replace(/\.js$/, ".ts"), new URL(file, root));
+    const path = next.href.slice(root.href.length);
+    const found = existsSync(next) ? database(path, seen) : undefined;
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+const storeTests = globSync("tests/kernel-store/*.test.ts", { cwd: root });
+
+test("no test that opens a database runs for every mutant", () => {
+  assert.ok(storeTests.length > 0);
+  for (const file of storeTests) {
+    assert.notEqual(database(file), undefined, `${file} opens no database`);
+  }
+  for (const file of testsWith([])) {
+    assert.equal(database(file), undefined, `${file} opens a database`);
+  }
+});
+
+test("a CI job of its own runs the tests of the kernel on a store", () => {
+  const { jobs } = parse(read(".github/workflows/verify.yml")) as {
+    readonly jobs: Record<string, Job>;
+  };
+  const found = Object.entries(jobs).flatMap(([name, job]) =>
+    (job.steps ?? [])
+      .filter((step) => step.run?.includes("tests/kernel-store/"))
+      .map((step) => ({ name, job, step })),
+  );
+  assert.equal(found.length, 1, "one CI job names tests/kernel-store/");
+  const [{ name, job, step }] = found as [(typeof found)[number]];
+  const limit = job["timeout-minutes"];
+  assert.ok(typeof limit === "number" && limit > 0 && limit <= 20);
+  for (const part of [job, step]) {
+    assert.equal(part.if, undefined, `${name} does not always run`);
+    assert.equal(part["continue-on-error"], undefined, `${name} may fail`);
+  }
+  const command = step.run as string;
+  assert.match(command, /^node .*--test /);
+  assert.doesNotMatch(command, /\|\||--test-(?:name|skip)-pattern|--test-only/);
+  const patterns = [...command.matchAll(/(tests\/[^\s"']+)/g)].map(
+    (match) => match[1] as string,
+  );
+  assert.deepEqual(
+    globSync(patterns, { cwd: root }).sort(),
+    [...storeTests].sort(),
+  );
 });
