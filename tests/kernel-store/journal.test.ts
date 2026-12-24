@@ -7,11 +7,8 @@
  * mutation test runs all of those for every mutant.
  */
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
 import {
   JournalConflict,
   type Journal,
@@ -20,14 +17,10 @@ import {
   type JournalWork,
 } from "../../src/kernel/index.js";
 import { storeJournal } from "../../src/kernel/store/index.js";
-import {
-  PostgresCeremonyStore,
-  SQLiteCeremonyStore,
-  type AsyncCeremonyStore,
-  type AsyncTransaction,
-  type RecordKey,
+import type {
+  AsyncCeremonyStore,
+  RecordKey,
 } from "../../src/server/persistence/index.js";
-import { postgresFixture } from "../fixtures/postgres.js";
 import { options } from "../kernel/support.js";
 import {
   scriptedRuns,
@@ -35,6 +28,7 @@ import {
   unreached,
   type Journals,
 } from "../kernel/world.js";
+import { around, onPostgres, onSqlite } from "./backends.js";
 
 /**
  * Scripted runs of the first property; each other makes three times as many. A
@@ -144,40 +138,6 @@ function fieldsOf(value: object, path = ""): string[] {
   );
 }
 
-const ring = { current: "first", keys: { first: randomBytes(32) } };
-
-interface Backend {
-  readonly name: string;
-  /** Two stores on one database, as two processes have. */
-  readonly stores: readonly [AsyncCeremonyStore, AsyncCeremonyStore];
-  /** One more, closed by who opened it. */
-  readonly another: () => AsyncCeremonyStore;
-}
-
-async function onSqlite(t: TestContext): Promise<Backend> {
-  const directory = await mkdtemp(join(tmpdir(), "ceremony-journal-"));
-  const another = () =>
-    new SQLiteCeremonyStore(join(directory, "store.sqlite"), ring);
-  const stores = [another(), another()] as const;
-  t.after(async () => {
-    await Promise.all(stores.map((store) => store.close()));
-    await rm(directory, { recursive: true, force: true });
-  });
-  return { name: "SQLite", stores, another };
-}
-
-async function onPostgres(t: TestContext): Promise<Backend> {
-  const fixture = await postgresFixture();
-  const another = () => new PostgresCeremonyStore(fixture.config, ring);
-  const stores = [another(), another()] as const;
-  t.after(async () => {
-    await Promise.all(stores.map((store) => store.close()));
-    await fixture.close();
-  });
-  await stores[0].migrate();
-  return { name: "PostgreSQL", stores, another };
-}
-
 const tenant = "tenant";
 const probing = (seq: number, fact = "token"): JournalEntry => ({
   seq,
@@ -188,32 +148,6 @@ const probing = (seq: number, fact = "token"): JournalEntry => ({
 
 async function write(journal: Journal, length: number): Promise<void> {
   for (let seq = 0; seq < length; seq += 1) await journal.append(probing(seq));
-}
-
-/** The store, with `method` in the place of every call made of a transaction. */
-function around(
-  store: AsyncCeremonyStore,
-  method: (
-    name: string,
-    call: () => Promise<unknown>,
-    args: readonly unknown[],
-  ) => Promise<unknown>,
-): AsyncCeremonyStore {
-  return {
-    transaction: (work) =>
-      store.transaction((tx) =>
-        work(
-          new Proxy(tx, {
-            get(target, name: keyof AsyncTransaction & string) {
-              const real = target[name] as (...given: unknown[]) => unknown;
-              return (...args: unknown[]) =>
-                method(name, async () => real.apply(target, args), args);
-            },
-          }),
-        ),
-      ),
-    close: () => store.close(),
-  };
 }
 
 for (const open of [onSqlite, onPostgres]) {
