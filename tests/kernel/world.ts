@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
+import fc from "fast-check";
 import {
   advance,
   bits,
@@ -19,6 +21,15 @@ import {
   type RunStatus,
   type Vault,
 } from "../../src/kernel/index.js";
+import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
+import { options, wellFormedDecl, withStringValues } from "./support.js";
+
+/**
+ * Where scripted runs are journaled. It is asked once for every run, and what it
+ * gives opens that run's journal, anew for every read and every append: as from
+ * another process, with nothing in common but what is stored.
+ */
+export type Journals = () => () => Journal;
 
 class Crash extends Error {}
 
@@ -94,6 +105,7 @@ export class World {
   readonly held = new Set<string>();
   /** Removed by the environment since the interpreter last saw it. */
   readonly stale = new Set<string>();
+  /** Everything the run has journaled, as it was handed over. */
   readonly entries: JournalEntry[] = [];
   readonly values = new Map<string, unknown>();
   readonly orphans = new Set<string>();
@@ -121,6 +133,8 @@ export class World {
     readonly ceremony: Ceremony,
     private readonly script: readonly number[],
     start: readonly string[],
+    /** Without it the run is journaled in `entries` alone. */
+    private readonly open?: () => Journal,
   ) {
     for (const name of start) {
       this.held.add(name);
@@ -367,13 +381,28 @@ export class World {
   }
 
   readonly journal: Journal = {
-    read: async () => this.entries.slice(),
+    read: async () => {
+      if (this.open === undefined) return this.entries.slice();
+      const read = await this.open().read();
+      if (!isDeepStrictEqual(read, this.entries)) {
+        this.problems.push(
+          `journaled ${JSON.stringify(this.entries)} and read ${JSON.stringify(read)}`,
+        );
+      }
+      return read;
+    },
     append: async (entry) => {
       if (entry.seq !== this.entries.length) {
+        // A journal that is not the world's own has to refuse this by itself.
+        await this.open?.().append(entry);
+        if (this.open !== undefined) {
+          this.problems.push(`the journal took entry ${entry.seq} out of turn`);
+        }
         throw new JournalConflict(entry.seq, this.entries.length);
       }
       const dice = this.next(12);
       if (dice === 0) throw new Crash("died before the write");
+      await this.open?.().append(entry);
       this.entries.push(entry);
       if (dice === 1) throw new Crash("died after the write");
     },
@@ -672,9 +701,10 @@ export async function runAndCheck(
   ceremony: Ceremony,
   script: readonly number[],
   start: readonly string[],
+  open?: () => Journal,
 ): Promise<void> {
   const compiled = ceremony.compiled;
-  const world = new World(ceremony, script, start);
+  const world = new World(ceremony, script, start, open);
   const status = await drive(world);
 
   assert.deepEqual(world.problems, []);
@@ -734,3 +764,96 @@ export async function runAndCheck(
     "the journal alone does not reproduce the ending",
   );
 }
+
+const scripts = fc.array(fc.nat({ max: 1_000 }), {
+  minLength: 40,
+  maxLength: 40,
+});
+const deadlines = fc.nat({ max: 5 ** 8 });
+
+/** The GitHub App ceremony. The world makes up string values for it. */
+const app = withStringValues(githubAppAccess as unknown as Ceremony);
+const starts = [
+  [],
+  ["target"],
+  ["target", "appConfig"],
+  ["target", "app"],
+  ["target", "app", "installation"],
+  ["target", "app", "installation", "token"],
+];
+
+/** How scripted runs are made. */
+export interface Scripted {
+  /** Runs of the first property. Each other makes three times as many. */
+  readonly runs: number;
+  readonly seed?: number;
+  readonly journals?: Journals;
+}
+
+const parameters = (
+  { seed = options.seed, journals }: Scripted,
+  numRuns: number,
+) => ({
+  seed,
+  numRuns,
+  includeErrorInReport: true,
+  // The smallest script that fails is often one that only crashes, which ends on
+  // no journal. On another journal the first failure says more about it.
+  endOnFailure: journals !== undefined,
+});
+
+/**
+ * Every property of scripted runs, by name, so that a test which runs them on
+ * another journal runs all of them.
+ */
+export const scriptedRuns = {
+  "any well-formed ceremony": (how: Scripted) =>
+    fc.assert(
+      fc.asyncProperty(wellFormedDecl, scripts, async (decl, choices) => {
+        const ceremony = defineCeremony(decl as never) as unknown as Ceremony;
+        await runAndCheck(ceremony, choices, [], how.journals?.());
+      }),
+      parameters(how, how.runs),
+    ),
+  "any well-formed ceremony with deadlines": (how: Scripted) =>
+    fc.assert(
+      fc.asyncProperty(
+        wellFormedDecl,
+        deadlines,
+        scripts,
+        async (decl, pick, choices) => {
+          const ceremony = withDeadlines(decl, pick);
+          await runAndCheck(ceremony, choices, [], how.journals?.());
+        },
+      ),
+      parameters(how, how.runs * 3),
+    ),
+  "the GitHub App ceremony with deadlines": (how: Scripted) =>
+    fc.assert(
+      fc.asyncProperty(deadlines, scripts, async (pick, choices) => {
+        const ceremony = withDeadlines(app, pick);
+        await runAndCheck(ceremony, choices, [], how.journals?.());
+      }),
+      parameters(how, how.runs * 3),
+    ),
+  "the GitHub App ceremony from any start": (how: Scripted) =>
+    fc.assert(
+      fc.asyncProperty(
+        scripts,
+        fc.constantFrom(...starts),
+        async (choices, start) => {
+          await runAndCheck(app, choices, start, how.journals?.());
+        },
+      ),
+      parameters(how, how.runs * 3),
+    ),
+};
+
+/** Forget what the runs before reached. */
+export function startTally(): void {
+  for (const kind of Object.keys(tally)) tally[kind as keyof typeof tally] = 0;
+}
+
+/** The endings and disturbances no run has reached since `startTally`. */
+export const unreached = (): string[] =>
+  Object.entries(tally).flatMap(([kind, count]) => (count > 0 ? [] : [kind]));
