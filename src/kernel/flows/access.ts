@@ -72,9 +72,15 @@ interface Held {
  * is also kept without a record, under the fact's own name: the version it had
  * there. The record is about that value and is worth nothing once it is changed
  * or gone, so one change under one name ends both.
+ *
+ * `instead` is there when the value replaces one without a record: the version
+ * that one had. From this record on it counts as gone, though deleting it is a
+ * change of its own that comes later, so it is never found where the newer value
+ * is dropped in between. A record that takes this one's place says the same.
  */
 interface Kept extends Held {
   readonly from?: string;
+  readonly instead?: string;
 }
 
 type Values = Readonly<Record<string, unknown>>;
@@ -173,22 +179,26 @@ export function asking<F extends Facts, O extends Operators>(
   const heldIn = (vault: Vault) => {
     /** What is there, whether this run has a use for it or not, by its names. */
     const everything = async (fact: string) => {
-      const out: { readonly names: readonly string[]; readonly held: Held }[] =
-        [];
+      const out: {
+        readonly names: readonly string[];
+        readonly held: Held;
+        readonly instead?: string | undefined;
+      }[] = [];
       const name = placeOf(fact, asked);
       const kept = (await vault.get(name)) as Kept | undefined;
       const bare = unrecorded ? await vault.get(fact) : undefined;
-      const recorded =
-        kept?.from !== undefined && kept.from === (await vault.version(fact));
+      const now = await vault.version(fact);
+      const recorded = kept?.from !== undefined && kept.from === now;
       if (kept !== undefined && (kept.from === undefined || recorded)) {
         const { value, access } = kept;
         out.push({
           // The value without the record goes first: the record goes with it.
           names: recorded ? [fact, name] : [name],
           held: { value, access },
+          instead: kept.instead,
         });
       }
-      if (bare !== undefined && !recorded) {
+      if (bare !== undefined && !recorded && kept?.instead !== now) {
         out.push({ names: [fact], held: guessed(bare) });
       }
       return out;
@@ -221,7 +231,7 @@ export function asking<F extends Facts, O extends Operators>(
         const places = await everything(fact);
         const place = places.find(({ held }) => sameToken(held.value, value));
         if (place === undefined) return false;
-        const { held, names } = place;
+        const { held, names, instead } = place;
         const scopes = held.access.scopes.filter((scope) =>
           access.scopes.includes(scope),
         );
@@ -238,7 +248,7 @@ export function asking<F extends Facts, O extends Operators>(
             ? await vault.put(fact, left.value, before)
             : await vault.put(
                 name,
-                bare ? { ...left, from: before } : left,
+                bare ? { ...left, from: before } : { ...left, instead },
                 recorded,
               );
         if (made) return true;
@@ -280,28 +290,39 @@ export function asking<F extends Facts, O extends Operators>(
         if (roleOf(fact) === undefined) return vault.put(fact, value, over);
         const name = placeOf(fact, asked);
         const held = value as Held;
-        if (over === undefined) return vault.put(name, held);
-        const [recorded, before] = split(over);
-        if (before === null) return vault.put(name, held, recorded);
+        const [recorded, before] =
+          over === undefined ? [undefined, null] : split(over);
+        const kept = (await vault.get(name)) as Kept | undefined;
         const bare = await vault.get(fact);
-        if ((await vault.version(fact)) !== before) return false;
-        if (bare === undefined) return vault.put(name, held, recorded);
-        if (sameToken(bare, held.value)) {
-          return vault.put(name, { ...held, from: before }, recorded);
+        const now = await vault.version(fact);
+        if (before !== null && now !== before) return false;
+        // What the record there now replaces, this one replaces too.
+        let instead = kept?.instead === now ? now : undefined;
+        if (before !== null && bare !== undefined && instead === undefined) {
+          if (sameToken(bare, held.value)) {
+            return vault.put(name, { ...held, from: before }, recorded);
+          }
+          if (fits(fact, guessed(bare).access) && fits(fact, held.access)) {
+            instead = before;
+          }
         }
-        const done = await vault.put(name, held, recorded);
-        // The fact this one replaces. Done last, and also when the first change
-        // was refused: a caller before this one may have got no further.
-        if (fits(fact, guessed(bare).access) && fits(fact, held.access)) {
-          await vault.delete(fact, before);
-        }
+        if (instead === undefined) return vault.put(name, held, recorded);
+        const done = await vault.put(name, { ...held, instead }, recorded);
+        // Done last, and also when the first change was refused: a caller before
+        // this one may have got no further.
+        await vault.delete(fact, instead);
         return done;
       },
       // A value with less access than this run asks for is not the fact that
       // went. It stays for a run that asks for no more than it has.
       delete: async (fact: string, over?: string): Promise<boolean> => {
         if (roleOf(fact) === undefined) return vault.delete(fact, over);
-        const names = (await found(fact)).flatMap((place) => place.names);
+        const places = await found(fact);
+        // What the value replaced goes first, or it would be found again.
+        for (const { instead } of places) {
+          if (instead !== undefined) await vault.delete(fact, instead);
+        }
+        const names = places.flatMap((place) => place.names);
         if (names.length === 0) {
           return over === undefined || over === (await version(fact));
         }
