@@ -587,7 +587,10 @@ values count as its facts.
   until the next probe.
 - A value stored without `asking` has no record of its access. What a run learns
   about it is kept beside it and counts only as long as the value is there
-  unchanged. A run that replaces it drops it.
+  unchanged. A run that replaces it drops it. That takes two changes, so the
+  newer value is stored with the version of the one it replaces, and from then on
+  no run that was asked for an access finds the older one, also when the newer one
+  is dropped or the run dies before it has deleted the older.
 - The scopes of a token are the ones its value states in `scope`. When it states
   none, they are the ones that were approved or, for a refresh, the ones asked
   for. A probe that states none says nothing about a token the vault does not
