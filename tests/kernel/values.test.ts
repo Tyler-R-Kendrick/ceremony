@@ -1346,7 +1346,7 @@ for (const recorded of [true, false]) {
     assert.equal(await seen(vault, "read"), undefined);
   });
 
-  test(`a token found to have lost a scope is dropped, and nothing brings it back, ${kind} a record`, async () => {
+  test(`a token found to have lost a scope is kept for what it has left, and nothing gives the scope back, ${kind} a record`, async () => {
     for (const newer of ["admin read", "read"]) {
       const vault = await holding("admin read write");
       const resume = await pausedAtFinding(
@@ -1356,7 +1356,7 @@ for (const recorded of [true, false]) {
       );
       const deps = {
         runId: "newer",
-        adapters: finds({ ...finding(newer), expiresAt: BAD }),
+        adapters: finds(finding(newer)),
         journal: memoryJournal(),
         vault,
       };
@@ -1366,18 +1366,189 @@ for (const recorded of [true, false]) {
       await resume();
       const { requestId } = open.request;
       await more.advance(deps, { requestId, action: "cancel" });
-      for (const scopes of [["read"], ["read", "write"], ["admin", "read"]])
+      // Each run saw another scope gone, so only what both saw is left.
+      for (const scopes of [["write"], ["admin"]])
         assert.equal(await seen(vault, ...scopes), undefined, scopes.join());
+      assert.deepEqual(await seen(vault, "read"), finding("read"));
       const less = await asking(catalog.oauthAuthorizationCode, reads).advance({
         ...deps,
         runId: "less",
         adapters: codeAdapters(),
         journal: memoryJournal(),
       });
-      assert.equal(less.status, "awaiting");
+      assert.equal(less.status, "success");
     }
   });
+
+  test(`a token found to have lost a scope is kept wherever the run that found it stops, ${kind} a record`, async () => {
+    let crashed = true;
+    let stops = 0;
+    for (; crashed; stops += 1) {
+      const vault = await holding("read write");
+      const journal = memoryJournal();
+      const process = crashing(vault, journal, stops);
+      let now = 0;
+      const deps = {
+        runId: "more",
+        adapters: finds(finding("read")),
+        now: () => now,
+      };
+      const more = asking(catalog.oauthAuthorizationCode, writes);
+      await more
+        .advance({ ...deps, vault: process.vault, journal: process.journal })
+        .catch(() => undefined);
+      crashed = process.crashed();
+      now += 24 * 60 * 60 * 1000;
+      const open = await more.advance({ ...deps, vault, journal });
+      assert.equal(open.status, "awaiting");
+      assert.equal(await seen(vault, "read", "write"), undefined);
+      const less = await asking(catalog.oauthAuthorizationCode, reads).advance({
+        ...deps,
+        runId: "less",
+        adapters: codeAdapters(),
+        journal: memoryJournal(),
+        vault,
+      });
+      assert.equal(less.status, "success", `stopped after ${stops} writes`);
+      assert.deepEqual(await seen(vault, "read"), finding("read"));
+    }
+    assert.ok(stops > 6, `only ${stops} places to stop`);
+  });
+
+  test(`a token its validator rejects is a failed probe, though it has too few scopes, ${kind} a record`, async () => {
+    const vault = await holding("read write");
+    const journal: JournalEntry[] = [];
+    await asking(catalog.oauthAuthorizationCode, writes).advance({
+      runId: "broken",
+      adapters: finds({ ...finding("read"), expiresAt: BAD }),
+      journal: memoryJournal(journal),
+      vault,
+    });
+    const answers = journal.flatMap((entry) =>
+      entry.kind === "end" &&
+      entry.result.kind === "probe" &&
+      entry.result.fact === "accessToken"
+        ? [entry.result.result]
+        : [],
+    );
+    assert.ok(answers.length > 0);
+    assert.ok(answers.every((answer) => answer === "error"));
+    assert.deepEqual(await seen(vault, "read", "write"), finding("read write"));
+  });
 }
+
+/** Every value kept anywhere in a vault, as text. */
+const everything = (values: ReadonlyMap<string, unknown>): string =>
+  JSON.stringify([...values]);
+
+/** A run asked for no scope that starts with a refresh token stored without `asking`. */
+async function refreshing(meanwhile: (vault: Vault) => Promise<unknown>) {
+  const values = new Map<string, unknown>();
+  const vault = memoryVault(values);
+  await vault.put("refreshToken", "used once");
+  const none = asking(catalog.oauthAuthorizationCode, { scopes: [] });
+  const status = await none.advance({
+    runId: "none",
+    adapters: codeAdapters({
+      refresh: async ({
+        values: { refreshToken },
+      }: {
+        values: { refreshToken: string };
+      }) => {
+        assert.equal(refreshToken, "used once");
+        await meanwhile(vault);
+        return {
+          outcome: "refreshed",
+          values: { accessToken: unstated("issued"), refreshToken: "next" },
+        };
+      },
+    }),
+    journal: memoryJournal(),
+    vault,
+  });
+  assert.equal(status.status, "success");
+  return { values, view: none.view(vault) };
+}
+
+test("a refresh token stored with no record of its access is gone once a run has used it for a new one", async () => {
+  const { values, view } = await refreshing(async () => {});
+  assert.equal(await view.get("refreshToken"), "next");
+  assert.ok(!everything(values).includes("used once"));
+});
+
+test("a refresh token stored with no record of its access while a run used the one before stays", async () => {
+  const { values } = await refreshing((vault) =>
+    vault.put("refreshToken", "stored since"),
+  );
+  assert.ok(everything(values).includes("stored since"));
+  assert.ok(!everything(values).includes("used once"));
+});
+
+test("a refresh that gives back the same refresh token keeps it", async () => {
+  for (const recorded of [true, false]) {
+    const vault = memoryVault();
+    const none = asking(catalog.oauthAuthorizationCode, { scopes: [] });
+    await (recorded ? none.view(vault) : vault).put("refreshToken", "lasting");
+    const status = await none.advance({
+      runId: "none",
+      adapters: codeAdapters({
+        refresh: async () => ({
+          outcome: "refreshed",
+          values: {
+            accessToken: unstated("issued"),
+            refreshToken: "lasting",
+          },
+        }),
+      }),
+      journal: memoryJournal(),
+      vault,
+    });
+    assert.equal(status.status, "success");
+    assert.equal(await none.view(vault).get("refreshToken"), "lasting");
+  }
+});
+
+test("a refresh token stored with no record of its access is gone once it is rejected", async () => {
+  const values = new Map<string, unknown>([["refreshToken", "used once"]]);
+  const none = asking(catalog.oauthAuthorizationCode, { scopes: [] });
+  const status = await none.advance({
+    runId: "none",
+    adapters: codeAdapters({
+      refresh: async () => ({ outcome: "refreshRejected" }),
+    }),
+    journal: memoryJournal(),
+    vault: memoryVault(values),
+  });
+  assert.equal(status.status, "awaiting");
+  assert.ok(!everything(values).includes("used once"));
+});
+
+test("an exchanged token is kept for the access its code was approved for, not the access asked for", async () => {
+  const vault = memoryVault();
+  await asking(catalog.oauthAuthorizationCode, writes)
+    .view(vault)
+    .put("authorizationCode", { code: "code", verifier: "verifier" });
+  const less = await asking(catalog.oauthAuthorizationCode, reads).advance({
+    runId: "less",
+    adapters: codeAdapters({
+      exchangeCode: async () => ({
+        outcome: "exchanged",
+        values: { accessToken: unstated("issued"), refreshToken: "refresh" },
+      }),
+    }),
+    journal: memoryJournal(),
+    vault,
+  });
+  assert.equal(less.status, "success");
+  const issued = { accessToken: unstated("issued"), refreshToken: "refresh" };
+  for (const [name, value] of Object.entries(issued)) {
+    const seen = (...scopes: string[]) =>
+      asking(catalog.oauthAuthorizationCode, { scopes }).view(vault).get(name);
+    assert.deepEqual(await seen("read"), value);
+    assert.deepEqual(await seen("read", "write"), value);
+    assert.equal(await seen("read", "write", "admin"), undefined);
+  }
+});
 
 test("another token found with fewer scopes does not take the place of the one held", async () => {
   const vault = memoryVault();
