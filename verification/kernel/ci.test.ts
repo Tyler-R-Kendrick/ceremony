@@ -257,6 +257,8 @@ test("the profile keeps its files and its threshold", () => {
     "src/kernel/run.ts",
     "src/kernel/interface/prove.ts",
     "src/kernel/interface/algebras.ts",
+    "src/kernel/flows/access.ts",
+    "src/kernel/summarize.ts",
   ]) {
     assert.ok(profile.mutate.includes(file), `${file} is no longer mutated`);
   }
