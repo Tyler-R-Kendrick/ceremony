@@ -82,6 +82,10 @@
       "types": "./dist/kernel/flows/index.d.ts",
       "import": "./dist/kernel/flows/index.js"
     },
+    "./kernel/store": {
+      "types": "./dist/kernel/store/index.d.ts",
+      "import": "./dist/kernel/store/index.js"
+    },
     "./connectors.css": "./src/react/connectors.css",
     "./openapi/connectors.json": "./docs/openapi/connectors.openapi.json",
     "./package.json": "./package.json"
