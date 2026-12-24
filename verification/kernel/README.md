@@ -65,7 +65,11 @@ two callers, seven entries and three ticks. A lease lasts one tick.
 **Left out.** Other runs on the same vault, for which `Relook` is there:
 `tests/kernel/store-compare.test.ts` plays two runs in every order. The model
 has one value, so nothing rests on it: `tests/kernel/store-rest.test.ts` plays
-two runs with a value made from another. A person's step, which has no lease and
+two runs with a value made from another. It keeps that value under one name, where
+`asking` may have two (`heldIn` in `src/kernel/flows/access.ts`):
+`tests/kernel/store-three.test.ts` stops or kills a run between the two changes
+while two others use what it stored, and plays three runs in random orders.
+A person's step, which has no lease and
 whose stage is found through the vault; probes, which are leased and committed
 like steps; a vault write that was reported as failed and lands later.
 
