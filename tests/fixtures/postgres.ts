@@ -2,11 +2,29 @@ import { chown, mkdtemp, rm } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import EmbeddedPostgres from "embedded-postgres";
 import { Client, type ClientConfig } from "pg";
+
+/**
+ * `embedded-postgres` ends the process with code 0 when nothing is left to wait
+ * for (async-exit-hook, on `beforeExit`). That comes before node:test reports
+ * the tests that never settled, so a file with a test that hangs would pass.
+ * Without that hook node:test fails them: at once, or, where it goes on waiting
+ * (Node 24), when their time limit is over. A server that runs keeps the process
+ * waiting, so there is none to stop by then, and the hook for `exit`, which
+ * throws when it is the first to run, goes too. Until then it stops the server
+ * of a process that is ended early, as the hooks for signals do.
+ */
+const ownRequire = createRequire(import.meta.url);
+const exitHook = createRequire(ownRequire.resolve("embedded-postgres"))(
+  "async-exit-hook",
+) as { unhookEvent(event: string): void };
+exitHook.unhookEvent("beforeExit");
+process.once("beforeExit", () => exitHook.unhookEvent("exit"));
 
 /**
  * PostgreSQL refuses to run its server as root and drops to an unprivileged
