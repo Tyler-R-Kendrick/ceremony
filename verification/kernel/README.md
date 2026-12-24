@@ -36,6 +36,7 @@ one step makes it, another uses it and may report it bad, which drops it.
 | `Free`                             | `if (released) await deps.vault.delete(releasedKey)`                         |
 | `Decide`, `BeginStep`, `Call`, `Reply` | the main loop: `decide` and the version `inCustody` reads; the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
 | `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
+| `Takes`, `Write`                   | `append` in `src/kernel/store/journal.ts`: one transaction that looks, compares and replaces the record; `memoryJournal` does the same in one turn |
 | `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
 
 | Variable                   | Code                                                       |
@@ -58,6 +59,13 @@ and `BrokenNoLookAgain` take the comparison out as well. The claim is still what
 keeps callers out of the vault at the same moment (`BrokenNoClaimTwoHands`).
 `ReachLeaseRefusedChange` shows that late changes do come and are refused. A
 reply that comes in after its lease is refused by the journal.
+
+**The journal's own refusal.** Every caller but the first of those that race for a
+place in the journal is refused, by the store: an append names the revision its
+caller has read (`Takes`). In `BrokenNoRevision` nothing is compared. Then two
+callers that have read the same journal both begin the step, and `OneStepOut`
+breaks. `tests/kernel-store/journal.test.ts` makes the same races on SQLite and
+PostgreSQL, also with a caller that is shown an old record.
 
 **Bounds.** Three callers, five journal entries and two ticks of the clock, or
 two callers, seven entries and three ticks. A lease lasts one tick.

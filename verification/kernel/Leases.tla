@@ -35,10 +35,13 @@ CONSTANTS
     KeepNeeded      \* a refused caller keeps its stage while the journal
                     \* still names it (`needed` in commit)
 
-\* Another switch, TRUE in the code: a vault change is made only over the version
-\* it names.  It is a definition, so that only a config that puts Ignored in its place
-\* has to mention it.
+\* Two more switches, TRUE in the code.  They are definitions, so that only a config
+\* that puts Ignored in the place of one has to mention it.
+\* A vault change is made only over the version it names.
 Compare == TRUE
+\* An append is made only over the journal its caller has read: `put` over the
+\* revision seen, in storeJournal (src/kernel/store/journal.ts).
+Revision == TRUE
 Ignored == FALSE
 
 VARIABLES
@@ -98,6 +101,9 @@ Changes(result) == result \in {"made", "bad"}
 mem(c) == SubSeq(log, 1, known[c])
 \* The caller's view of the journal is the journal: append succeeds.
 UpToDate(c) == Len(log) = known[c]
+\* The journal takes an entry of this caller.  The look, the comparison and the
+\* write are one transaction of the store, so they are one step.
+Takes(c) == Revision => UpToDate(c)
 \* What the caller that began the work at `at` staged for it (stagedBefore).
 StagedBy(c, at) ==
     {s \in staged : s.at = at /\ s.by = log[at].owner /\ s.by # c}
@@ -134,9 +140,11 @@ Leave(c) ==
     /\ until' = [until EXCEPT ![c] = 0]
     /\ seen' = [seen EXCEPT ![c] = 0]
 
-\* Append an entry and take it into `entries` (write).
+\* Append an entry and take it into `entries` (write).  The store replaces the
+\* whole record with what the caller knows and its entry.  Where the caller is up
+\* to date that is one entry more; where nothing compares, it loses the others.
 Write(c, entry) ==
-    /\ log' = Append(log, entry)
+    /\ log' = Append(mem(c), entry)
     /\ known' = [known EXCEPT ![c] = known[c] + 1]
     /\ until' = [until EXCEPT ![c] = entry.until]
 
@@ -187,7 +195,7 @@ ClaimDue(c) ==
             /\ cur' = mine
             /\ Go(c, next)
             /\ UNCHANGED <<log, known, due, over, seen>>
-       ELSE IF UpToDate(c)
+       ELSE IF Takes(c)
        THEN /\ Len(log) < MaxLog
             /\ Write(c, Claim(c, now + Lease))
             /\ cur' = mine
@@ -308,7 +316,7 @@ Decide(c) ==
 \* The begin entry of that step.
 BeginStep(c) ==
     /\ pc[c] = "found"
-    /\ IF ~UpToDate(c)
+    /\ IF ~Takes(c)
        THEN Leave(c) /\ UNCHANGED log
        ELSE /\ Len(log) < MaxLog
             /\ Write(c, Begin(IF KeyOf(mem(c)) = NoKey THEN "make" ELSE "use",
@@ -371,7 +379,7 @@ Stage(c) ==
 \* commit: the end entry, which is the commit point.
 Commit(c) ==
     /\ pc[c] = "append"
-    /\ IF UpToDate(c)
+    /\ IF Takes(c)
        THEN /\ Len(log) < MaxLog
             /\ IF cur[c].stage = NoStage THEN Write(c, End(cur[c], NoOne, 0))
                ELSE Write(c, End(cur[c], c, now + Lease))

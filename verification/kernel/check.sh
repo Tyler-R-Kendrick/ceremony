@@ -21,6 +21,7 @@ Leases|Leases|holds|the four rules, three callers
 Leases|LeasesLong|holds|the four rules, two callers on longer runs
 Leases|LateVaultWrite|holds|the vault follows the journal, also when a change lands after its lease
 Leases|BrokenNoCompare|VaultFollowsJournal|broken variant: a vault change is made whatever version is there
+Leases|BrokenNoRevision|OneStepOut|broken variant: the journal takes an entry over a revision nobody compares
 Leases|BrokenNoLeaseCheck|OneStepOut|broken variant: a step that is out is taken for a crash
 Leases|BrokenNoStartCheck|OneOwner|broken variant: a caller makes its call after its lease ended
 Leases|BrokenNoClaim|VaultFollowsJournal|broken variant: vault changes are finished without a claim
