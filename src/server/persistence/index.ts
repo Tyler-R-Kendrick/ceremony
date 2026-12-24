@@ -60,6 +60,8 @@ export const recordKinds = [
   // secret and registration access token, so it is a secret like a
   // credential; additive and carries `schemaVersion`.
   "connector-oauth-registration",
+  // The journal of one kernel run (src/kernel/store/journal.ts).
+  "kernel-journal",
 ] as const;
 export type RecordKind = (typeof recordKinds)[number];
 export type RecordKey = { tenant: string; kind: RecordKind; id: string };

@@ -1,4 +1,5 @@
 {
   "extends": "./tsconfig.lib.json",
-  "include": ["src/kernel"]
+  "include": ["src/kernel"],
+  "exclude": ["src/kernel/store"]
 }
