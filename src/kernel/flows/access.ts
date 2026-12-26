@@ -10,8 +10,9 @@
  * for: every scope, at the same audience, in the same tenant. Any other value
  * is not the fact, so the controller plans as if nothing were there. A request
  * that is still to be approved has to match exactly, or a person would be asked
- * for more than the run needs. Values for another audience or tenant have a
- * place of their own in the vault.
+ * for more than the run needs. What a flow learns about the server itself has no
+ * scopes, so only the audience and tenant have to be the same. Values for
+ * another audience or tenant have a place of their own in the vault.
  */
 import {
   checked,
@@ -105,6 +106,8 @@ export function asking<F extends Facts, O extends Operators>(
   const facts: Facts = flow.facts;
   const operators: Operators = flow.operators;
   const roleOf = (fact: string) => facts[fact]?.access;
+  const hasScopes = (fact: string): boolean =>
+    roleOf(fact) !== undefined && roleOf(fact) !== "place";
   if (!Object.keys(facts).some((fact) => roleOf(fact) === "token")) {
     throw new TypeError(
       `"${flow.id}" ends with no token that has scopes, an audience or a tenant`,
@@ -121,7 +124,8 @@ export function asking<F extends Facts, O extends Operators>(
   });
 
   const fits = (fact: string, held: Access): boolean =>
-    covers(held, asked) && (roleOf(fact) !== "request" || covers(asked, held));
+    covers(hasScopes(fact) ? held : { ...held, scopes: asked.scopes }, asked) &&
+    (roleOf(fact) !== "request" || covers(asked, held));
 
   /** The vault as the interpreter uses it: facts with a role are `Held`. */
   const heldIn = (vault: Vault) => {
@@ -188,7 +192,7 @@ export function asking<F extends Facts, O extends Operators>(
     inputs: Values,
     values: Values,
   ): Values | undefined => {
-    const used = op.requires.filter((fact) => roleOf(fact) !== undefined);
+    const used = op.requires.filter(hasScopes);
     const before = common(
       used
         .map((fact) => inputs[fact] as Held | undefined)
@@ -199,9 +203,7 @@ export function asking<F extends Facts, O extends Operators>(
     // section 6). Any other step passes on all of what it was given.
     const renews = used.some((fact) => op.establishes.includes(fact));
     const said = op.establishes
-      .map((fact) =>
-        roleOf(fact) === undefined ? undefined : stated(values[fact]),
-      )
+      .map((fact) => (hasScopes(fact) ? stated(values[fact]) : undefined))
       .find((scopes) => scopes !== undefined);
     const got = said ?? (renews ? undefined : before) ?? asked.scopes;
     if (!covers(withScopes(got), asked)) return undefined;
@@ -212,12 +214,18 @@ export function asking<F extends Facts, O extends Operators>(
       Object.entries(values).map(([fact, value]) => {
         const role = roleOf(fact);
         if (role === undefined || value === undefined) return [fact, value];
-        const scopes = { token: got, proof: got, approval: approved };
+        const scopes = {
+          token: got,
+          proof: got,
+          approval: approved,
+          request: asked.scopes,
+          place: asked.scopes,
+        };
         return [
           fact,
           {
             value,
-            access: role === "request" ? asked : withScopes(scopes[role]),
+            access: withScopes(scopes[role]),
           } satisfies Held,
         ];
       }),
@@ -241,12 +249,18 @@ export function asking<F extends Facts, O extends Operators>(
               read: async (other) => {
                 const value = await read(other);
                 if (roleOf(other) === undefined) return value;
-                if (value !== undefined) seen.push(value as Held);
+                if (value !== undefined && hasScopes(other))
+                  seen.push(value as Held);
                 return plain(other, value);
               },
             });
             if (!result.held || result.value === undefined) return result;
             if (role === undefined) return result;
+            if (role === "place")
+              return {
+                held: true,
+                value: { value: result.value, access: asked },
+              };
             // A probe that states no scopes says nothing new about a token the
             // vault has, and nothing at all about one it does not have. A
             // proof is worth what the values it was made with are worth.

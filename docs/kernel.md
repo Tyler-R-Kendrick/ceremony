@@ -468,23 +468,33 @@ values count as its facts.
 
 - A fact whose value is good only for some access declares `access`: `token`,
   `approval` (a code, a refresh token, a grant), `request` (a device code or a
-  signed assertion, which nobody has approved yet) or `proof`. Its value is kept
-  together with the scopes, audience and tenant it is good for.
+  signed assertion, which nobody has approved yet), `proof` or `place`. Its value
+  is kept together with the scopes, audience and tenant it is good for. A `place`
+  value is what the flow learned about one server (its metadata, the client
+  registered there): the audience and tenant count, the scopes do not. A fact
+  that declares no `access` is the same for every request on the vault.
 - A value counts when it has every scope asked for, at the same audience, in the
   same tenant. A `request` has to match exactly. So asking for more than is held
   goes back to the person, and asking for the same or less asks nobody.
 - Values for different audiences and tenants are kept side by side. For one
   audience and tenant the vault keeps the latest approval only. A value with too
   little is not deleted: it stays for a run that asks for less.
+- A token that a probe finds to have lost some of its scopes is dropped, not kept
+  for the scopes it still has. A later run that asks for less goes to the person,
+  although the token would still do. Rewriting the token instead could undo what
+  another run has just learned about it, since a vault has no compare-and-set.
 - The scopes of a token are the ones its value states in `scope`. When it states
   none, they are the ones that were approved or, for a refresh, the ones asked
   for. A probe that states none says nothing about a token the vault does not
   have, and that token covers no scope. Neither does a value stored by the flow
   without `asking`.
+- What a probe finds is kept for the audience and tenant the run asks for. A
+  probe that finds a token for another one has to answer that it is not held.
 - An answer with less than was asked ends the step as `requestRejected`, or as
   `refreshRejected` for a refresh, which goes back to the person. Nothing of the
   answer is kept, so a token the provider did issue stays live there until it
-  expires.
+  expires. The refresh token that was used is dropped as well, so a later request
+  for less goes to the person too unless a token for it is still held.
 
 Scopes are compared as names. An adapter for a provider that answers with other
 names than it was asked with, or leaves some out (`offline_access` is a common
