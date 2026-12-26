@@ -13,6 +13,7 @@ import { compileLoginPlan, PlanRejected } from "../src/server/login-plan.js";
 import { SQLiteCeremonyStore } from "../src/server/persistence/index.js";
 import { totpCode } from "../src/server/totp.js";
 import type { ActorContext } from "../src/core/operation-contracts.js";
+import { codesFoundIn } from "./doubles/authenticator-codes.js";
 
 /**
  * An authenticator step answered from a held seed, in a real browser.
@@ -194,14 +195,6 @@ async function loginAndCollect(path: string) {
   }
 }
 
-/** The codes that could have been typed during a test that just ran. */
-function recentCodes(): string[] {
-  const now = Date.now();
-  return [-60_000, -30_000, 0, 30_000].map((skew) =>
-    totpCode(SEED, now + skew),
-  );
-}
-
 describe("TOTP-SEED: an authenticator step answered from a held seed", () => {
   test("the provider accepts a code derived at fill time and the account is verified", async () => {
     const run = await loginAndCollect("/signin");
@@ -242,7 +235,7 @@ describe("TOTP-SEED: an authenticator step answered from a held seed", () => {
       "protected-value-exposed",
     );
     assert.deepEqual(run.received, []);
-    for (const code of recentCodes()) assert.ok(!run.surface.includes(code));
+    assert.deepEqual(codesFoundIn(run.surface, SEED), []);
   });
 });
 
