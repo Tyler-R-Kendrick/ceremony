@@ -24,6 +24,7 @@ import {
   type GitHubAppCredentials,
   type GitHubTarget,
 } from "../../src/kernel/flows/github-app.js";
+import { FONT_STACKS, isFontStack, type FontStack } from "./fonts.js";
 
 /** Markers a secret would carry if one ever reached the page. */
 export const SECRET_MARKERS = ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"];
@@ -178,13 +179,18 @@ const isLogin = (login: string): boolean =>
 
 /**
  * The account of a person who names none. Its length changes from run to run
- * and is at times the longest there is, so whoever explores the page sees
- * names of every size without typing one.
+ * and is at times the longest there is, in the widest letters there are, so
+ * whoever explores the page sees names of every size without typing one.
  */
 function unnamed(): string {
   const longest = githubAppAccess.facts.target.longest ?? 0;
-  const lengths = [4, longest, 21, longest - 1];
-  return "octo".padEnd(lengths[(run - 1) % lengths.length] as number, "-cat");
+  const names = [
+    "octo",
+    "W".repeat(longest),
+    "octo".padEnd(21, "-cat"),
+    "octo".padEnd(longest - 1, "-cat"),
+  ];
+  return names[(run - 1) % names.length] as string;
 }
 
 interface PageAnswer {
@@ -290,7 +296,7 @@ function disturb(event: string): void {
   }
 }
 
-const page = `<!doctype html>
+const page = (font: FontStack): string => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -298,15 +304,8 @@ const page = `<!doctype html>
     <title>Ceremony kernel harness</title>
     <style>
       * { box-sizing: border-box; margin: 0; }
-      body { font-family: ui-monospace, "DejaVu Sans Mono", monospace; background: #f6f5f1; color: #1b1b18; }
+      body { font-family: ${FONT_STACKS[font]}; background: #f6f5f1; color: #1b1b18; }
       #stage { position: relative; width: 100%; background: #fff; --scale: 1; font-size: calc(16px * var(--scale)); line-height: 1.5; overflow: hidden; }
-      /*
-       * The layout is proved for characters from 0.6 to 0.62 of the font size,
-       * and "monospace" is any font the system likes: Consolas takes 0.55. The
-       * spacing makes a character take 0.61 in every fixed-width font. Each
-       * element has its own, because an inherited spacing is a fixed length.
-       */
-      #stage * { letter-spacing: calc(0.61em - 1ch); }
       #stage h1 { font-size: calc(20px * var(--scale)); line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
       #stage p { overflow-wrap: anywhere; }
       /* A shown value fills each line, as the layout counts it. */
@@ -355,8 +354,15 @@ export async function start(port: number): Promise<{ close(): void }> {
       });
       response.end(body);
     };
-    if (request.method === "GET" && request.url === "/") {
-      return send(200, "text/html; charset=utf-8", page);
+    const { pathname, searchParams } = new URL(
+      request.url ?? "/",
+      "http://127.0.0.1",
+    );
+    if (request.method === "GET" && pathname === "/") {
+      const font = searchParams.get("font") ?? "fixed";
+      return isFontStack(font)
+        ? send(200, "text/html; charset=utf-8", page(font))
+        : send(404, "text/plain", "no such font stack");
     }
     if (request.method === "GET" && request.url === "/app.js") {
       return send(200, "text/javascript; charset=utf-8", script);

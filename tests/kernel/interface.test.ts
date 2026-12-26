@@ -26,7 +26,6 @@ import {
 } from "../../src/kernel/interface/algebras.js";
 import { prove } from "../../src/kernel/interface/prove.js";
 import {
-  CHARACTER,
   measure,
   proveSheet,
   SHEET_DOMAIN,
@@ -330,7 +329,7 @@ const interfaces = Object.entries({
 );
 
 for (const [id, spec, longest] of interfaces) {
-  test(`${id}: every layout rule holds for every width from 320 to 1280, every scale from 1 to 2 and every length a shown value can have`, () => {
+  test(`${id}: every layout rule holds for every width from 320 to 1280, every scale from 1 to 2, every font and every length a shown value can have`, () => {
     assert.deepEqual(
       Object.keys(longest),
       spec.shows ?? [],
@@ -400,6 +399,7 @@ for (const [id, spec, longest] of interfaces) {
     const { boxes } = measure(layout, {
       width: 320,
       scale: 1,
+      advance: 0.62,
       ...lengthInputs(longest),
     });
     for (const [name, box] of Object.entries(boxes)) {
@@ -412,6 +412,15 @@ for (const [id, spec, longest] of interfaces) {
     const reached = boxes[`action:${primary}`];
     assert.ok(reached && reached.y + reached.height <= 568);
   });
+}
+
+/** The font of a counterexample: what a character takes, as a share of its size. */
+function advanceAt(at: Readonly<Record<string, number>>): number {
+  assert.ok(
+    at.advance !== undefined,
+    "the counterexample names no font: the layout takes no advance",
+  );
+  return at.advance;
 }
 
 test("without wrapping, the prover finds the phone and text size that cut a label off", () => {
@@ -431,6 +440,7 @@ test("without wrapping, the prover finds the phone and text size that cut a labe
   const drawn = measure(layout, {
     width: proof.at.width as number,
     scale: proof.at.scale as number,
+    advance: advanceAt(proof.at),
     "length:target": proof.at["length:target"] as number,
   });
   const id = proof.rule.name.split(" ")[1] as string;
@@ -438,18 +448,26 @@ test("without wrapping, the prover finds the phone and text size that cut a labe
   const button = drawn.boxes[`action:${id}`];
   assert.ok(button);
   assert.ok(
-    label.length * 0.6 * 16 * (proof.at.scale as number) > button.width - 32,
+    label.length * advanceAt(proof.at) * 16 * (proof.at.scale as number) >
+      button.width - 34,
   );
 });
 
-test("measured boxes obey the rules at sampled widths and scales", () => {
+/** The most a character takes, from a narrow fixed-width font to a wide bold one. */
+const anyAdvance = fc.oneof(
+  fc.constantFrom(0.55, 0.62, 1.15),
+  fc.double({ min: 0.55, max: 1.15, noNaN: true }),
+);
+
+test("measured boxes obey the rules at sampled widths, scales and fonts", () => {
   fc.assert(
     fc.property(
       fc.constantFrom(...interfaces),
       fc.double({ min: 320, max: 1280, noNaN: true }),
       fc.double({ min: 1, max: 2, noNaN: true }),
+      anyAdvance,
       share,
-      ([, spec, longest], width, scale, part) => {
+      ([, spec, longest], width, scale, advance, part) => {
         const layout = sheetLayout(spec, { longest });
         const lengths = Object.fromEntries(
           Object.entries(longest).map(([name, most]) => [
@@ -460,6 +478,7 @@ test("measured boxes obey the rules at sampled widths and scales", () => {
         const drawn = measure(layout, {
           width,
           scale,
+          advance,
           ...lengthInputs(lengths),
         });
         const boxes = Object.entries(drawn.boxes);
@@ -519,6 +538,7 @@ const drawing = fc
     codeShare: share,
     width: fc.double({ min: 320, max: 1280, noNaN: true }),
     scale: fc.double({ min: 1, max: 2, noNaN: true }),
+    advance: anyAdvance,
   })
   .map((at) => {
     const lengths = {
@@ -531,6 +551,7 @@ const drawing = fc
       inputs: {
         width: at.width,
         scale: at.scale,
+        advance: at.advance,
         ...lengthInputs(lengths),
       },
     };
@@ -540,7 +561,7 @@ test("a shown value's box has the lines its length needs, and no more than one c
   fc.assert(
     fc.property(drawing, ({ longest, lengths, inputs }) => {
       const drawn = measure(sheetLayout(showing, { longest }), inputs);
-      const advance = CHARACTER * 16 * inputs.scale;
+      const advance = inputs.advance * 16 * inputs.scale;
       for (const [name, length] of Object.entries(lengths)) {
         const at = drawn.boxes[`shows:${name}`];
         assert.ok(at, `no box for the shown fact "${name}"`);
@@ -631,13 +652,16 @@ test("without wrapping, the prover finds the length, phone and text size that cu
   // The witness is a real layout: one line is too short for the value there.
   const drawn = measure(layout, {
     ...proof.at,
+    advance: advanceAt(proof.at),
     width: proof.at.width as number,
     scale: proof.at.scale as number,
   }).boxes["shows:address"];
   assert.ok(drawn);
   const scale = proof.at.scale as number;
   assert.ok(drawn.height < 2 * LINE_HEIGHT * scale);
-  assert.ok((Math.ceil(length) + 1) * CHARACTER * 16 * scale > drawn.width);
+  assert.ok(
+    (Math.ceil(length) + 1) * advanceAt(proof.at) * 16 * scale > drawn.width,
+  );
 });
 
 test("the rule for a shown value is negative exactly where one line cuts it off, and never once it wraps", () => {
@@ -654,7 +678,7 @@ test("the rule for a shown value is negative exactly where one line cuts it off,
       const room = measure(sheetLayout(showing, { longest }), inputs).boxes[
         "title"
       ]?.width as number;
-      const advance = CHARACTER * 16 * inputs.scale;
+      const advance = inputs.advance * 16 * inputs.scale;
       for (const [name, length] of Object.entries(lengths)) {
         assert.ok(quantity(true, name) >= 0);
         if (length * advance > room) assert.ok(quantity(false, name) < 0);

@@ -7,6 +7,8 @@
  * resizes the window. These properties are checked in every state it reaches.
  * The model checker proves the flow and the layout prover proves the
  * geometry; this checks that the pixels and the page obey what was proved.
+ * `scripts/kernel-bombadil.mjs` explores the page in each of the font stacks
+ * in `fonts.ts`, and all of this must hold in every one.
  */
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract } from "@antithesishq/bombadil/browser";
@@ -24,13 +26,18 @@ const page = extract((state) => {
   const step = state.document.querySelector("ceremony-step");
   const html = state.document.documentElement.outerHTML;
   const copy = state.document.querySelector('[data-box="body"]');
-  /** What the first character of an element's text takes, in pixels. */
-  const characterOf = (element: Element | null): number => {
-    if (!element?.firstChild) return 0;
-    const range = state.document.createRange();
-    range.setStart(element.firstChild, 0);
-    range.setEnd(element.firstChild, 1);
-    return range.getBoundingClientRect().width;
+  /** The most any character of an element's text takes, in pixels. */
+  const widestOf = (element: Element): number => {
+    const text = element.firstChild;
+    const words = text?.textContent ?? "";
+    let widest = 0;
+    for (const character of new Set(words)) {
+      const range = state.document.createRange();
+      range.setStart(text as Node, words.indexOf(character));
+      range.setEnd(text as Node, words.indexOf(character) + 1);
+      widest = Math.max(widest, range.getBoundingClientRect().width);
+    }
+    return widest;
   };
   return {
     phase: body.dataset.phase ?? "",
@@ -43,19 +50,22 @@ const page = extract((state) => {
     leaked: ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"].some((marker) =>
       html.includes(marker),
     ),
-    /** Characters of the body's own font that fit on one of its lines. */
+    /**
+     * How many of the body's widest character fit on one of its lines: in a
+     * fixed-width font, how many of any.
+     */
     perLine:
-      copy === null
-        ? 0
-        : copy.getBoundingClientRect().width / characterOf(copy),
-    /** What a character takes in each piece of copy, as a share of its font size. */
+      copy === null ? 0 : copy.getBoundingClientRect().width / widestOf(copy),
+    /** The most the page told the layout a character takes, as a share of its font size. */
+    counted: stage?.getAttribute("data-advance") ?? null,
+    /** The most a character takes in each piece of text, as a share of its font size. */
     advances: Array.from(
       state.document.querySelectorAll(
-        "#stage h1, #stage [data-box=body], #stage button",
+        "#stage h1, #stage p, #stage label, #stage button",
       ),
     ).map(
       (element) =>
-        characterOf(element) /
+        widestOf(element) /
         Number.parseFloat(state.window.getComputedStyle(element).fontSize),
     ),
     /** Where each control of the step is, in the order Tab reaches them. */
@@ -106,7 +116,7 @@ export const drawnWhereProved = always(() =>
   page.current.boxes.every((box) => box.off <= 1),
 );
 
-/** No character of the real font is wider than the layout counts it. */
+/** Every box holds all of its text, whatever the font. */
 export const textIsNeverCutOff = always(() =>
   page.current.boxes.every((box) => !box.spills),
 );
@@ -130,15 +140,23 @@ export const shownValuesAreNeverCutOff = always(() =>
 );
 
 /**
- * The page spaces its letters so a character takes 0.61 of the font size,
- * whatever the font: between the 0.6 and 0.62 the layout was proved for. The
- * margin is tight enough that a font of 0.602 with no spacing fails.
+ * No character of the real font is wider than the bound the page measured and
+ * laid its text out for. That the page states a bound, close to the font's
+ * widest and in the range of the proof, is checked in
+ * `tests/browser/kernel-harness.spec.ts`; with none stated nothing exceeds it.
  */
-export const charactersAreAsWideAsProved = always(() =>
-  page.current.advances.every((advance) => Math.abs(advance - 0.61) < 0.005),
-);
+export const noCharacterIsWiderThanMeasured = always(() => {
+  const { counted, advances } = page.current;
+  return (
+    counted === null ||
+    advances.every((advance) => advance <= Number(counted) + 0.005)
+  );
+});
 
-/** A line of the body holds no more characters than its rule allows. */
+/**
+ * A line of the body holds no more characters than its rule allows, counted
+ * in the font's widest: a fixed-width font has no other.
+ */
 export const bodyLinesAreShortEnoughToFollow = always(
   () => page.current.perLine < 76,
 );
@@ -203,4 +221,6 @@ const typing = extract(
 /** Account names of every length, some of them longer than an interface may show. */
 export const nameAnAccount = actions(() => [
   { TypeText: { text: { Regexp: "[a-zA-Z0-9-]{1,45}" } } },
+  // The widest letters there are, which need the most room.
+  { TypeText: { text: { Regexp: "[MW]{12,39}" } } },
 ]).when(typing);
