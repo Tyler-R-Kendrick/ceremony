@@ -292,3 +292,29 @@ test("with nothing for the environment to take away, no value goes missing", () 
     },
   });
 });
+
+test("a run that ends because a fact kept going does not end believing it", () => {
+  const seat = defineCeremony({
+    id: "seat",
+    title: "seat",
+    facts: {
+      seat: fact({ description: "A seat is held.", observable: true }),
+    },
+    operators: {
+      sit: operator({
+        description: "Take a seat.",
+        establishes: ["seat"],
+        actor: "machine",
+        idempotent: true,
+        outcomes: { taken: established("Taken.") },
+      }),
+    },
+    goal: ["seat"],
+    staleReports: 2,
+  });
+  // The second probe that finds the seat gone is one report too many.
+  const result = check(seat, { invalidations: 2 });
+  assert.equal(result.complete, true);
+  assert.ok(result.endings.some(({ key }) => key.startsWith("unstable")));
+  assert.deepEqual(result.violations, []);
+});
