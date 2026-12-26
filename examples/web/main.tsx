@@ -13,6 +13,7 @@ import {
 } from "../../src/react/index.js";
 import "./style.css";
 import "./connect.css";
+import "../../src/react/kernel.css";
 import { connectorDetails } from "../manifests.js";
 import { Environment } from "./environment.js";
 import {
@@ -35,6 +36,9 @@ import { declarationOf, refusals } from "./declaration.js";
 const ExtensionSetup = lazy(() => import("./extension-setup.js"));
 const WorkflowStudio = lazy(() => import("./workflow-studio.js"));
 const ConnectorWorkspace = lazy(() => import("./connectors.js"));
+const KernelConnection = lazy(async () => ({
+  default: (await import("../../src/react/kernel.js")).KernelConnection,
+}));
 
 // Simulated providers are an explicit test harness, never the default product.
 const entryParams = new URLSearchParams(location.search);
@@ -54,7 +58,8 @@ const openedOnConnector = entryParams.get("connector") || undefined;
  * A provider round-trip returns to the host's configured path — which the
  * server requires to carry no query string of its own — with only
  * `teachingRun` appended. So "Return to connection" arrives here as
- * `/?teachingRun=…` and nothing else. Recognising just `connector` would land
+ * `/?teachingRun=…` and nothing else, or as `/?kernelRun=…` where the host has
+ * the connection on the kernel. Recognising just `connector` would land
  * that person in the directory, which is the one place they were not trying
  * to go.
  */
@@ -65,7 +70,9 @@ const returningToRun = Boolean(
   // it arrived beside. Normalising the parameter above settles it once, for
   // this and for the id below, rather than at each use.
   openedOnConnector ??
-  (entryParams.get("ceremony") || entryParams.get("teachingRun")),
+  (entryParams.get("ceremony") ||
+    entryParams.get("teachingRun") ||
+    entryParams.get("kernelRun")),
 );
 
 const transport = createHttpTransport(
@@ -86,6 +93,8 @@ const configSchema = z.object({
    */
   teachingAuthenticated: z.boolean().default(false),
   teachingConnectors: z.array(z.string()).default(["github"]),
+  /** Those that this host connects on the kernel. */
+  kernelConnectors: z.array(z.string()).default([]),
   agentProviders: z.array(agentProviderSchema).default([]),
 });
 type Config = z.infer<typeof configSchema>;
@@ -177,6 +186,10 @@ function App() {
   const [resuming, setResuming] = useState(returningToRun);
   const [resumeId, setResumeId] = useState(
     entryParams.get("ceremony") ?? undefined,
+  );
+  /** The run of the kernel the person is on, or came back to. */
+  const [kernelRun, setKernelRun] = useState(
+    entryParams.get("kernelRun") ?? undefined,
   );
   /** Bumped when a card is chosen again, so the next attempt is a new one. */
   const [attempt, setAttempt] = useState(0);
@@ -360,6 +373,7 @@ function App() {
     if (next === connectorId && !restart) return;
     setConnectorId(next);
     setResumeId(undefined);
+    setKernelRun(undefined);
     // Picking a card is starting a connection, and React keys on identity: for
     // a *different* service the id alone changes everything downstream, but
     // choosing the same card again changes no key at all, so the drawer stayed
@@ -386,6 +400,15 @@ function App() {
    */
   const unknownConnector = Boolean(config && openedOnConnector && !entry);
   const connector = manifests.find((value) => value.id === connectorId);
+  /**
+   * Whether the host has this connection on the kernel. One that was begun
+   * before it did is still finished where it was begun.
+   */
+  const onKernel = Boolean(
+    liveMode &&
+    config?.kernelConnectors.includes(connectorId) &&
+    (attempt > 0 || !entryParams.get("teachingRun")),
+  );
   const goTo = (section: Section) => {
     if (section === "studio") setStudioOpened(true);
     setTab(section);
@@ -406,6 +429,28 @@ function App() {
      * end up anyway, so the directory is where it is told.
      */
     if (!entry) return null;
+    // Nothing is begun by looking at the directory.
+    if (onKernel)
+      return open ? (
+        <Suspense fallback={<p role="status">Loading the connection…</p>}>
+          <KernelConnection
+            runId={kernelRun}
+            onRun={(id) => {
+              setKernelRun(id);
+              history.replaceState(null, "", `/?kernelRun=${id}`);
+            }}
+            onSignIn={() =>
+              void beginSignIn().catch((error: unknown) =>
+                setLoadError(
+                  error instanceof Error
+                    ? error.message
+                    : "Sign-in is unavailable.",
+                ),
+              )
+            }
+          />
+        </Suspense>
+      ) : null;
     if (!connector || entry.support === "declared")
       return (
         <div className="ceremony">
@@ -831,6 +876,7 @@ function App() {
           entry={entry}
           open={open}
           initialStep={resuming ? 4 : 2}
+          runOnly={onKernel}
           key={`${entry.id}:${attempt}`}
           renderRun={renderRun}
           onClose={() => setOpen(false)}

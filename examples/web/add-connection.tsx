@@ -652,6 +652,11 @@ export interface AddConnectionProps {
    * followed a resume link already did, and should land on the run.
    */
   initialStep?: 2 | 4;
+  /**
+   * There is nothing to set up: the run asks for whatever it needs. The drawer
+   * then holds the run and no steps around it.
+   */
+  runOnly?: boolean;
   onClose(): void;
   onChangeService(): void;
 }
@@ -661,6 +666,7 @@ export function AddConnection({
   open,
   renderRun,
   initialStep = 2,
+  runOnly = false,
   onClose,
   onChangeService,
 }: AddConnectionProps) {
@@ -720,7 +726,7 @@ export function AddConnection({
    * is nothing to gain by asking earlier and a session to lose.
    */
   useEffect(() => {
-    if (!open || backends !== undefined) return;
+    if (!open || runOnly || backends !== undefined) return;
     let live = true;
     void readBackends().then((answer) => {
       if (live) setBackends(answer);
@@ -728,7 +734,7 @@ export function AddConnection({
     return () => {
       live = false;
     };
-  }, [open, backends]);
+  }, [open, runOnly, backends]);
   /** What the host actually registered. Empty until it has answered. */
   const offers = backends?.kind === "offered" ? backends.backends : [];
   /**
@@ -863,6 +869,43 @@ export function AddConnection({
   const described = entry.capabilities.filter(
     (capability) => !isHostSwitchable(capability),
   );
+  // The same drawer as below, so one that turns out to need no steps stays open.
+  if (runOnly)
+    return (
+      <>
+        <button
+          type="button"
+          className="drawer-scrim"
+          aria-label="Close Add Connection"
+          hidden={!open}
+          onClick={onClose}
+        />
+        <div
+          className="connect-drawer"
+          hidden={!open}
+          data-run-only=""
+          data-theme="dark"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add Connection"
+          tabIndex={-1}
+          ref={panel}
+        >
+          <div className="drawer-head">
+            <h2>Add Connection</h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Close"
+              onClick={onClose}
+            >
+              <Glyph name="close" />
+            </button>
+          </div>
+          {renderRun(draft, runEpoch)}
+        </div>
+      </>
+    );
   return (
     <>
       <button
