@@ -141,6 +141,8 @@ test("hosted starts without a GitHub account and then simply does not offer GitH
     environment({
       CEREMONY_TENANT_ID: "tenant",
       CEREMONY_GITHUB_ACCOUNT: "fixture",
+      // The run below is one of the teaching runtime, not of the kernel.
+      CEREMONY_KERNEL_GITHUB: "0",
     }),
   );
   assert.ok(pinned.connectors.includes("github"));

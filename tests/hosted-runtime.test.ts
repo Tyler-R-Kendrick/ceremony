@@ -114,6 +114,8 @@ test("OPS-IDN production factory uses actual PostgreSQL and signed OIDC, no anon
     CEREMONY_OIDC_CLIENT_ID: "client",
     CEREMONY_TENANT_ID: "tenant",
     CEREMONY_GITHUB_ACCOUNT: "fixture",
+    // The runs below are those of the teaching runtime, not of the kernel.
+    CEREMONY_KERNEL_GITHUB: "0",
     CEREMONY_CONFIGURATION_VERSION: "v1",
   };
   const runtime = await createHostedRuntime(env);
