@@ -78,6 +78,8 @@ export const githubApp = fragment({
       description: "The GitHub account the connection is for has been chosen.",
       value: of<GitHubTarget>(targetSchema),
       observable: true,
+      // Shown as its login. GitHub allows 39 characters.
+      longest: 39,
     }),
     appConfig: fact({
       description: "The host configured an existing GitHub App.",
