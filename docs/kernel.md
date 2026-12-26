@@ -656,8 +656,11 @@ choice after approval, auth.md anonymous start, auth.md claim, auth.md
 service_auth, auth.md identity assertion, account registration confirmed by a
 code, by a link or not at all, authenticator (TOTP) enrolment, MCP
 authorization, HTTP request signing, Web Bot Auth, and public access. These are models of the protocols. A
-connector binds one to a provider by supplying adapters for its machine steps;
-none is bound to a live provider yet.
+connector binds one to a provider by supplying adapters for its machine steps.
+`src/server/kernel/github.ts` has those of the two GitHub flows: each step is one
+request with a time limit well under the lease, and
+`tests/contracts/kernel-github.test.ts` has an answer for every outcome a step
+declares. No flow is bound to a live provider yet.
 
 Every family in [the auth catalog](auth-catalog.md) has a declaration.
 `tests/kernel/flows.test.ts` states what each one promises: every ending and the
@@ -736,8 +739,8 @@ models that point at the code, each with a project skill that reruns it. See
 ## Not done
 
 - The existing server does not run on the kernel. The GitHub path is the first
-  to move: its adapters are the calls `src/server/recipes/github.ts` already
-  makes, split by the outcomes the declaration names.
+  to move: the adapters of its machine steps are written, and no host uses them
+  yet.
 - No host makes passes over the outbox for runs of the kernel yet. The harness
   keeps its journal in memory and sets a timer for `wakeAt`. It sets its own
   deadline on the two steps at GitHub.
