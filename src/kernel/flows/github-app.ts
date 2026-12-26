@@ -167,7 +167,7 @@ export const githubApp = fragment({
       outcomes: {
         adopted: established("The configured app answers and matches."),
         mismatch: blocked(
-          "The configured app belongs to another owner or lacks the permission.",
+          "The configured app belongs to another owner, or its permissions are not the ones asked for.",
         ),
         ...github,
       },
@@ -252,7 +252,7 @@ export const githubInstallation = fragment({
   facts: {
     installation: fact({
       description:
-        "The app is installed on the target, not suspended, with read access to contents.",
+        "The app is installed on the target, not suspended, with access to contents and to nothing else.",
       value: of<GitHubInstallation>(installationSchema),
       requires: ["app"],
       volatile: true,
