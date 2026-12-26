@@ -1,0 +1,72 @@
+/*
+ * The GitHub connection on the kernel.
+ *
+ * As in connectors.css, every selector is in :where(), so a host's own rules
+ * win, and the colours are the public --ceremony-* tokens. The sizes of a step
+ * are not here: its layout is proved for them, so they are in its elements.
+ */
+:where([data-kernel-run]) {
+  --_ceremony-bg: var(--ceremony-bg, #ffffff);
+  --_ceremony-fg: var(--ceremony-fg, #0e1621);
+  --_ceremony-border-strong: var(--ceremony-border-strong, #7d8899);
+  --_ceremony-accent: var(--ceremony-accent, #2540d9);
+  --_ceremony-on-accent: var(--ceremony-on-accent, #ffffff);
+  --_ceremony-stop: var(--ceremony-stop, #a93226);
+  color: var(--_ceremony-fg);
+}
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"]) [data-kernel-run]) {
+    --_ceremony-bg: var(--ceremony-bg, #131a24);
+    --_ceremony-fg: var(--ceremony-fg, #e7ecf4);
+    --_ceremony-border-strong: var(--ceremony-border-strong, #6b7889);
+    --_ceremony-accent: var(--ceremony-accent, #8296ff);
+    --_ceremony-on-accent: var(--ceremony-on-accent, #0a0e15);
+    --_ceremony-stop: var(--ceremony-stop, #ff8f85);
+  }
+}
+:where([data-theme="dark"] [data-kernel-run]) {
+  --_ceremony-bg: var(--ceremony-bg, #131a24);
+  --_ceremony-fg: var(--ceremony-fg, #e7ecf4);
+  --_ceremony-border-strong: var(--ceremony-border-strong, #6b7889);
+  --_ceremony-accent: var(--ceremony-accent, #8296ff);
+  --_ceremony-on-accent: var(--ceremony-on-accent, #0a0e15);
+  --_ceremony-stop: var(--ceremony-stop, #ff8f85);
+}
+:where([data-kernel-words]) {
+  padding-inline: 16px;
+  outline: none;
+}
+:where([data-kernel-words] p) {
+  overflow-wrap: anywhere;
+}
+:where([data-kernel-run] [role="alert"]) {
+  color: var(--_ceremony-stop);
+}
+:where([data-kernel-run] button) {
+  min-block-size: 44px;
+  font: inherit;
+  color: var(--_ceremony-fg);
+  background: var(--_ceremony-bg);
+  border: 1px solid var(--_ceremony-border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+:where([data-kernel-run] button.primary) {
+  color: var(--_ceremony-on-accent);
+  background: var(--_ceremony-accent);
+  border-color: var(--_ceremony-accent);
+}
+:where([data-kernel-run] button:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+:where([data-kernel-run] input) {
+  color: var(--_ceremony-fg);
+  background: var(--_ceremony-bg);
+  border-color: var(--_ceremony-border-strong);
+  border-radius: 6px;
+}
+:where([data-kernel-run] :is(button, input):focus-visible) {
+  outline: 2px solid var(--_ceremony-accent);
+  outline-offset: 3px;
+}

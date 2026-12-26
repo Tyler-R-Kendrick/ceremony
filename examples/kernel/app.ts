@@ -4,7 +4,6 @@
  * page knows nothing about GitHub and holds no secret; it shows a request and
  * sends back which action was chosen.
  */
-import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
 import {
   measure,
   MEASURE,
@@ -12,15 +11,14 @@ import {
   sheetLayout,
   type Box,
 } from "../../src/kernel/interface/sheet.js";
+import {
+  defineCeremonyStep,
+  type StepAnswer,
+} from "../../src/react/ceremony-step.js";
 import type { PageRequest } from "./server.js";
-import { ceremonyStep, type StepAnswer } from "./step.js";
 import { wakeAt } from "./wake.js";
 
-createParts(ceremonyStep, {
-  root: { tag: "ceremony-step", api: ["answer", "setField", "isAnswered"] },
-  field: { tag: "ceremony-step-field", target: wrappedChild("input") },
-  action: { tag: "ceremony-step-action", target: wrappedButton },
-});
+defineCeremonyStep();
 
 /** Another caller is on this step, until its lease runs out. */
 type Busy = { readonly status: "busy"; readonly until: number };

@@ -1,9 +1,11 @@
 /**
  * One ceremony step as a UI SDK primitive: the behaviour of an interface the
  * kernel asks for, with no markup and no framework. A step takes one answer;
- * after that its controls are off until the next request replaces it.
+ * after that its controls are off until the next request replaces it, or until
+ * `reopen` says that the answer was not taken. What was typed is kept.
  */
-import { definePrimitive } from "@ui-sdk/core";
+import { definePrimitive, type Primitive } from "@ui-sdk/core";
+import { createParts, wrappedButton } from "@ui-sdk/web";
 
 export interface StepAnswer {
   readonly action: string;
@@ -19,7 +21,7 @@ interface StepState {
   answered: boolean;
 }
 
-export const ceremonyStep = definePrimitive({
+const ceremonyStep = definePrimitive({
   name: "ceremony-step",
   options: { onAnswer: "callback" },
   state: (_options: StepOptions): StepState => ({
@@ -40,6 +42,9 @@ export const ceremonyStep = definePrimitive({
         action,
         fields: context.store.get().fields,
       });
+    },
+    reopen(): void {
+      context.store.set({ answered: false });
     },
     isAnswered: (): boolean => context.store.get().answered,
   }),
@@ -65,3 +70,37 @@ export const ceremonyStep = definePrimitive({
   }),
   agent: { actions: ["answer", "setField"] },
 });
+
+/** The element of a step, which sends an `answer` event with a `StepAnswer`. */
+export type CeremonyStepElement = HTMLElement & {
+  readonly api: {
+    setField(name: string, value: string): void;
+    answer(action: string): void;
+    reopen(): void;
+    isAnswered(): boolean;
+  };
+};
+
+/**
+ * Registers `ceremony-step`, and inside it `ceremony-step-field` for an input in
+ * its label and `ceremony-step-action` for a button. Doing it again, or where
+ * there are no custom elements, changes nothing.
+ */
+export function defineCeremonyStep(): void {
+  // The declarations of the UI SDK are not written for `exactOptionalPropertyTypes`.
+  const step = ceremonyStep as ((
+    ...given: Parameters<typeof ceremonyStep>
+  ) => ReturnType<typeof ceremonyStep>) &
+    Pick<Primitive, "options" | "slots">;
+  createParts(step, {
+    root: {
+      tag: "ceremony-step",
+      api: ["answer", "setField", "reopen", "isAnswered"],
+    },
+    field: {
+      tag: "ceremony-step-field",
+      target: (element) => element.querySelector("input"),
+    },
+    action: { tag: "ceremony-step-action", target: wrappedButton },
+  });
+}

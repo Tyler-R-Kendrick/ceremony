@@ -601,7 +601,8 @@ its styles from them, so the two cannot differ.
 ## In the browser
 
 `examples/kernel` runs the GitHub App ceremony behind a UI SDK primitive
-(`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`). The primitive
+(`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`), which is in
+`src/react/ceremony-step.ts`. The primitive
 holds the behaviour of one step: it takes one answer and then its controls are
 off. The page places every box where the layout program puts it, and puts them
 in the document in the layout's order, which Tab follows. The page
@@ -789,6 +790,37 @@ that address at GitHub for good. Its `state` says which path it is for.
   began it. So the timer that calls `/api/internal/continuations` closes a hand-off
   nobody came back from and ends a rest GitHub asked for.
 
+### The page
+
+`@ceremony/auth/react/kernel` draws the connection. `KernelConnection` begins a
+run or goes on with the one it is given, and shows every `RunStatus`: an open
+request as its interface, and the others in words. It needs the optional peers
+`@ui-sdk/core` and `@ui-sdk/web`, which the other React components do not, so it is
+an entry of its own; its colours are in `@ceremony/auth/kernel.css`. The application
+in `examples/web` shows it for the services that `/api/config` names in
+`kernelConnectors`, and at `/?kernelRun={runId}`, where a person comes back to.
+
+- `KernelStep` places an interface with the layout that was proved. It measures the
+  font, the reader's text size (that of the root element over 16 pixels) and its own
+  width, and again when one of them changes, without losing what was typed. Whatever
+  decides a size is in the style of the element, so a stylesheet of the host cannot
+  change what the layout counts on. The layout is proved from 320 pixels, so on a
+  phone the connection has the whole width of its drawer. In a narrower one the
+  texts still get their lines.
+- The host answers each open request with `longest`, the bound of each value it
+  shows, which the layout needs.
+- The page asks when a person does something and at the moment the host has named
+  (`wakeAt`), and not otherwise. It reckons that moment from the `Date` of the
+  host's answer, so a computer whose clock is wrong does not ask too soon. A run
+  that is busy is asked again after one second, then two, then four and then every
+  five, with the same answer if there was one. A moment that has passed with nothing
+  changed is asked about ever less, down to once a minute.
+- An answer that was lost or refused leaves the request open, with what was typed.
+  An answer that comes back after the person has done something else is dropped.
+
+`tests/browser/kernel-page.spec.ts` holds the page to this in the application, and
+`node --import tsx tests/kernel-bind/page-bombadil.ts` explores it.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
@@ -798,11 +830,8 @@ models that point at the code, each with a project skill that reruns it. See
 ## Not done
 
 - The existing server does not run on the kernel, but for the GitHub connection
-  where `CEREMONY_KERNEL_GITHUB` is `1`. It is off by default, and nothing in the
-  package draws its interfaces yet.
+  where `CEREMONY_KERNEL_GITHUB` is `1`. It is off by default.
 - The journal of a run, its record and the `state` of its hand-offs stay in the
   store after the run is over. Nothing deletes them.
 - The harness keeps its journal in memory and sets a timer for `wakeAt`. It sets
   its own deadline on the two steps at GitHub.
-- The UI SDK primitive lives in the example. It moves into the package with
-  the first host that renders kernel interfaces.
