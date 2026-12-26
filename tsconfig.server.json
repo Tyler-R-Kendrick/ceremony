@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.lib.json",
-  "include": ["src/server"],
+  "include": ["src/server", "src/kernel/store"],
   "exclude": [
     "src/server/connectors",
     "src/server/persistence",
@@ -31,6 +31,7 @@
   ],
   "references": [
     { "path": "./tsconfig.core.json" },
+    { "path": "./tsconfig.kernel.json" },
     { "path": "./tsconfig.connectors.json" }
   ]
 }
