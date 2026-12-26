@@ -124,6 +124,91 @@ test("a code that GitHub asked to wait with is not traded once another run has a
   assert.equal(github.conversions, 1);
 });
 
+test("a waiting code is not traded while GitHub does not say whether the app of another run is there", async (t) => {
+  // GitHub is silent on one look at the app after another, once or for long.
+  for (const silences of [1, 99]) {
+    let silent = 0;
+    for (let at = 0; ; at += 1) {
+      const host = open(t);
+      const { github } = host;
+      const runs = await twoApps(host);
+      const [a, b] = runs;
+      github.instead.push({
+        path: /\/conversions$/,
+        say: () =>
+          new Response("{}", { status: 429, headers: { "retry-after": "60" } }),
+      });
+      assertTaken(await a.browser.get(a.back), a.runId);
+      assert.equal((await a.browser.state(a.runId)).status, "waiting");
+      assertTaken(await b.browser.get(b.back), b.runId);
+      await finish(host, b.browser);
+      let looks = 0;
+      const look = {
+        path: /^\/app$/,
+        say: async (request: Request) => {
+          const answer =
+            looks < at
+              ? await github.fetch(request)
+              : new Response(null, { status: 503 });
+          looks += 1;
+          if (looks < at + silences) github.instead.push(look);
+          return answer;
+        },
+      };
+      github.instead.push(look);
+      host.later(2 * MINUTE);
+      await host.pass();
+      github.instead.length = 0;
+      if (looks <= at) break;
+      silent += 1;
+      assert.equal(trades(host).length, 2, `at ${at}`);
+      assert.equal(github.conversions, 1, `at ${at}`);
+      await bothConnected(host, runs);
+      assert.equal(github.conversions, 1, `at ${at}`);
+    }
+    assert.ok(silent > 0);
+  }
+});
+
+test("wherever the store fails once after a trade, the app that was made is used", async (t) => {
+  // The failure is of a transaction that did nothing, or of one that is done.
+  for (const done of [false, true]) {
+    for (let at = 0; ; at += 1) {
+      const host = open(t);
+      const { github } = host;
+      const store = host.store as { transaction: Host["store"]["transaction"] };
+      const { transaction } = store;
+      const browser = host.as();
+      const { runId } = await browser.begin();
+      const back = github.create(await browser.page(runId));
+      let left = at;
+      github.instead.push({
+        path: /\/conversions$/,
+        say: async (request) => {
+          const reply = await github.fetch(request);
+          store.transaction = async (work) => {
+            if (left-- !== 0) return transaction(work);
+            if (done) await transaction(work);
+            throw new Error("the store is away");
+          };
+          return reply;
+        },
+      });
+      await browser.get(back);
+      store.transaction = transaction;
+      if (left >= 0) {
+        assert.ok(at > 5, String(at));
+        break;
+      }
+      // The failure may be of what ends the lease.
+      await givenUpOn(host);
+      await finish(host, browser);
+      assert.equal(github.apps.length, 1, `at ${at}, done: ${done}`);
+      assert.equal(github.conversions, 1, `at ${at}, done: ${done}`);
+    }
+  }
+});
+
 test("a trade whose caller is gone keeps no other run waiting, and its late reply replaces no app", async (t) => {
   const host = open(t);
   const { github } = host;
