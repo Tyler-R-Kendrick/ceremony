@@ -7,9 +7,17 @@
  * 92-second end-to-end file that happened to come first. That, not the number
  * of mutants, was most of a 143-minute `schema` job.
  *
- * Only the order changes. Every mutant still runs, a mutant survives only
- * after every file that covers it has passed, and the score is the same.
+ * A mutant that loops for ever hangs the first file that reaches it. Stryker
+ * allows it one and a half times what all files that cover it take together:
+ * three minutes for src/kernel/run.ts, where the file that hangs is done in
+ * seconds without the mutant. So each file also has a limit of its own.
+ *
+ * Every mutant still runs, and a mutant survives only after every file that
+ * covers it has passed.
  */
+import childProcess from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   createTapTestRunnerFactory,
   strykerPlugins as tapPlugins,
@@ -54,37 +62,122 @@ export class KillOrder {
   }
 }
 
+/** Workers share their working directory, and only one makes the dry run. */
+const TIMES = ".stryker-file-times.json";
+
+/** Other mutants run beside a file, which they did not in the dry run. */
+const TIMES_AS_LONG = 4;
+const SLACK_MS = 10_000;
+
 /**
- * Make a tap runner choose its order from what it has seen so far.
+ * How long a file may take on a mutant, by what it took without one. A file
+ * nobody has timed has no limit but Stryker's.
+ */
+export function fileLimit(ms, slackMs = SLACK_MS) {
+  return ms === undefined ? undefined : TIMES_AS_LONG * ms + slackMs;
+}
+
+/**
+ * Make a tap runner choose its order from what it has seen so far, and stop a
+ * file that hangs.
  *
  * The profile's first entry keeps its place. It is the file that ends a mutant
- * which loops for ever by a deadline of its own, within a second. Any other
- * file hangs on such a mutant until Stryker's timeout, which also restarts the
- * runner and so forgets everything it had learned.
+ * which loops for ever by a deadline of its own, within seconds, and it is not
+ * stopped here: it runs its work in a process that would outlive it.
  */
-export function fastFirst(runner, order = new KillOrder()) {
+export function fastFirst(
+  runner,
+  order = new KillOrder(),
+  { directory = process.cwd(), slackMs = SLACK_MS } = {},
+) {
   const pinned = runner.options?.tap?.testFiles?.[0];
   const runFile = runner.runFile.bind(runner);
   const mutantRun = runner.mutantRun.bind(runner);
+  const dryRun = runner.dryRun?.bind(runner);
+  /** By file, the milliseconds of the dry run. */
+  let times;
+  let measured;
+  let hung;
+
+  /** Start a file, and kill its process when its limit is over. */
+  const runWithin = (file, options) => {
+    const limit =
+      file === pinned ? undefined : fileLimit(times?.[file], slackMs);
+    if (limit === undefined) return runFile(file, options);
+    const { spawn } = childProcess;
+    let child;
+    childProcess.spawn = (...args) => (child = spawn(...args));
+    let running;
+    try {
+      // The process is started before this returns.
+      running = runFile(file, options);
+    } finally {
+      childProcess.spawn = spawn;
+    }
+    const timer = setTimeout(() => {
+      hung = `${file} was not done after ${limit} ms`;
+      child?.kill("SIGKILL");
+    }, limit);
+    return running.finally(() => clearTimeout(timer));
+  };
+
   runner.runFile = async (file, options) => {
     const started = performance.now();
-    const ran = await runFile(file, options);
+    let ran;
+    try {
+      ran = await (measured
+        ? runFile(file, options)
+        : runWithin(file, options));
+    } catch (error) {
+      // The next mutant may well loop in the same place.
+      if (hung !== undefined) order.tried(file, true);
+      throw error;
+    }
     const killed = ran.testResult.failureMessage !== undefined;
-    if (!killed) order.timed(file, performance.now() - started);
+    const ms = performance.now() - started;
+    if (measured) measured[file] = Math.ceil(ms);
+    if (!killed) order.timed(file, ms);
     if (!options.dryRun) order.tried(file, killed);
     return ran;
   };
-  runner.mutantRun = (options) => {
+  if (dryRun)
+    runner.dryRun = async (options) => {
+      measured = {};
+      try {
+        const result = await dryRun(options);
+        writeFileSync(join(directory, TIMES), JSON.stringify(measured));
+        return result;
+      } finally {
+        measured = undefined;
+      }
+    };
+  runner.mutantRun = async (options) => {
+    if (times === undefined) {
+      times = readTimes(directory);
+      for (const [file, ms] of Object.entries(times)) order.timed(file, ms);
+    }
     const files = order.order(options.testFilter ?? runner.testFiles);
-    return mutantRun({
+    hung = undefined;
+    const result = await mutantRun({
       ...options,
       testFilter: [
         ...files.filter((file) => file === pinned),
         ...files.filter((file) => file !== pinned),
       ],
     });
+    // A killed process leaves no result, which the tap runner calls an error.
+    return hung === undefined ? result : { status: "timeout", reason: hung };
   };
   return runner;
+}
+
+function readTimes(directory) {
+  try {
+    return JSON.parse(readFileSync(join(directory, TIMES), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
 }
 
 const createTapTestRunner = createTapTestRunnerFactory();
