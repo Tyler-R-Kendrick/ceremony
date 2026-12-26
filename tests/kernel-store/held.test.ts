@@ -12,11 +12,49 @@ import {
 import type { AsyncCeremonyStore } from "../../src/server/persistence/index.js";
 import { handOverAtEveryWrite } from "../kernel/world.js";
 import { onPostgres, onSqlite } from "./backends.js";
-import { leasesEnd, running } from "./lease-driving.js";
-import { journalOf, vaultOf } from "./lease-run.js";
+import {
+  assertBusy,
+  counter,
+  gate,
+  leasesEnd,
+  running,
+  success,
+  until,
+} from "./lease-driving.js";
+import { call, journalOf, vaultOf } from "./lease-run.js";
 
 const entry = (seq: number) =>
   ({ seq, kind: "claim", lease: { owner: "one", until: 0 } }) as const;
+
+/**
+ * The store, which may be out. `next` ends once the next transaction asked of it
+ * has ended, whichever way.
+ */
+function failing(store: AsyncCeremonyStore) {
+  const is = { out: false, asked: 0 };
+  let told: (() => void)[] = [];
+  return {
+    is,
+    next: () => new Promise<void>((resolve) => told.push(resolve)),
+    store: {
+      transaction: async (work) => {
+        is.asked += 1;
+        try {
+          if (is.out) throw new Error("Persistence connection unavailable");
+          return await store.transaction(work);
+        } finally {
+          const now = told;
+          told = [];
+          for (const tell of now) tell();
+        }
+      },
+      close: () => store.close(),
+    } satisfies AsyncCeremonyStore,
+  };
+}
+
+/** How often a holder renews its lease. */
+const BEAT_MS = LEASE_MS / 3;
 
 for (const open of [onSqlite, onPostgres]) {
   test(`a run held on ${open === onSqlite ? "SQLite" : "PostgreSQL"}`, async (t) => {
@@ -101,6 +139,69 @@ for (const open of [onSqlite, onPostgres]) {
       out = false;
       assert.equal(await running(backend), 1);
       await leasesEnd(backend);
+    });
+
+    /* Time passes for the timer of the holder and for the leases in the store. */
+    await t.test("goes on renewing after a renewal that failed", async (t) => {
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const { store, is, next } = failing(one);
+      const shop = counter();
+      const placing = gate();
+      const living = call(store, "beats", shop.seenBy({ placing }));
+      try {
+        await until(placing.reached.fired, living, "it was not held");
+        // Every other renewal fails, for three times as long as a lease lasts.
+        for (let beat = 1; beat <= 9; beat += 1) {
+          await backend.run(
+            `UPDATE ceremony_claims SET expires=expires-${BEAT_MS}`,
+          );
+          is.out = beat % 2 === 1;
+          const beaten = next();
+          const asked = is.asked;
+          t.mock.timers.tick(BEAT_MS);
+          // The renewal is asked for by now, or in the turns that follow.
+          await new Promise(setImmediate);
+          assert.equal(
+            is.asked,
+            asked + 1,
+            `renewal ${beat} was not asked for`,
+          );
+          await beaten;
+          assertBusy(await call(two, "beats", shop.seenBy()), Date.now);
+        }
+      } finally {
+        is.out = false;
+        placing.go.fire();
+        await living.catch(() => undefined);
+      }
+      assert.deepEqual(await living, success);
+      assert.deepEqual(shop.placed, ["order-1"]);
+      assert.equal(await running(backend), 0);
+    });
+
+    await t.test("is renewed no more once it is over", async (t) => {
+      t.mock.timers.enable({ apis: ["setInterval"] });
+      const { store, is, next } = failing(one);
+      const askedAfter = async (): Promise<number> => {
+        const asked = is.asked;
+        t.mock.timers.tick(BEAT_MS);
+        await new Promise(setImmediate);
+        return is.asked - asked;
+      };
+      const given = await journalOf(store, "given-up").hold!("one");
+      assert.ok(given);
+      await given.release();
+      assert.equal(await askedAfter(), 0, "it was given up");
+
+      const lost = await journalOf(store, "taken").hold!("one");
+      assert.ok(lost);
+      await leasesEnd(backend);
+      const refused = next();
+      assert.equal(await askedAfter(), 1);
+      await refused;
+      await new Promise(setImmediate);
+      assert.equal(await askedAfter(), 0, "it was lost");
+      await lost.release();
     });
 
     /* The answer that the lease was renewed may come once it is over again. */
