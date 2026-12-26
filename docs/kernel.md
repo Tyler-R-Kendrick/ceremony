@@ -736,8 +736,13 @@ client credentials, token exchange, JWT assertion and MCP authorization.
 ## The GitHub routes
 
 A deployment with `CEREMONY_KERNEL_GITHUB=1` serves GitHub App access on the
-kernel under `/api/v1/kernel/github/`, beside the path that was there before,
-which does not change. An embedded host passes `kernelGitHub: true` to
+kernel under `/api/v1/kernel/github/`, in place of the path that was there
+before, `AsyncGitHubChildren`. No run begins on that path while the flag is on: a
+connection, a recipe with a step at GitHub and an agent's `ceremony_connect` are
+refused before there is a run. A run that was begun there goes on and ends there,
+and connecting again in its session goes on with it. With the flag off the old
+path is as it was, and the runs of the kernel are kept for when it is on again. An
+embedded host passes `kernelGitHub: true` to
 `createGitHubRuntime`. The routes are in `src/server/kernel/routes.ts`, and
 `hostedHttp` mounts them:
 

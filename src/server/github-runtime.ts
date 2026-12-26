@@ -107,9 +107,10 @@ export interface GitHubRuntimeOptions {
    */
   githubEnabled?: boolean;
   /**
-   * Offer the GitHub connection on the kernel too, under
-   * `/api/v1/kernel/github/`, beside the one above. Default false. It needs
-   * GitHub to be offered at all.
+   * Offer the GitHub connection on the kernel, under `/api/v1/kernel/github/`,
+   * in place of the one above. No run begins on the one above any more, and one
+   * that was begun there goes on and ends there. Default false. It needs GitHub
+   * to be offered at all.
    */
   kernelGitHub?: boolean;
   modelConfiguration?: ModelConfiguration;
@@ -651,6 +652,12 @@ export function createGitHubRuntime(
       }
     },
     authorize,
+    ...(kernelGitHub
+      ? {
+          begins: ({ provider, profile }) =>
+            provider !== "github" || profile !== "github-app",
+        }
+      : {}),
     ...(jiraSetup
       ? {
           ownerSetup: async (actor: ActorContext, request: Request) => {
