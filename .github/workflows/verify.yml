@@ -305,7 +305,9 @@ jobs:
       fail-fast: false
       matrix:
         file:
-          - src/kernel/policy.ts
+          # In halves: whole, its last part came close to the twenty minutes.
+          - src/kernel/policy.ts:1-320
+          - src/kernel/policy.ts:321-9999
           - src/kernel/plan.ts
           - src/kernel/interface/prove.ts
           - src/kernel/interface/algebras.ts
