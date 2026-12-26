@@ -73,6 +73,20 @@ the `JournalConflict`. Any other failure of the store is passed on as it is. A
 `runId` has to be one the store takes as an id: letters, digits and `_.:@/-`, at
 most 200 of them.
 
+`storeVault(store, { tenant, vault })` from the same entry keeps values there.
+Each value has a record of its own, of kind `kernel-vault`, encrypted with the
+host's keys. Its id is a digest of the vault's name and the value's, so both may
+be any text. The names are not secret and the digest has no key. A change names
+the revision of the record it replaces, or that there is none, and the database
+makes that comparison. A name that keeps nothing has no record. A value is kept
+as JSON: one that JSON would change, such as a date or a number that is not
+finite, is refused with an error that does not say the value, and a field that is
+`undefined` is left out. The version of a value is kept with it, so sealing the
+records again under a new key changes no version. Every name whose value was
+deleted leaves its last revision in the store, without the value. A run leaves
+one for each thing it staged, and `encryptedBackup` refuses a store that has more
+than 50,000 of them.
+
 **What a vault must promise.** Any number of runs may share one vault, and each
 of them changes it. So a vault says which version of a value it has, and changes
 the value only over the version it is told:
@@ -641,8 +655,6 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel. The GitHub path is the first
   to move: its adapters are the calls `src/server/recipes/github.ts` already
   makes, split by the outcomes the declaration names.
-- The vault has an in-memory implementation only, so a run's values do not
-  outlive the process that holds them, though its journal can.
 - Only the harness schedules a wake-up at `wakeAt`, and it sets its own deadline
   on the two steps at GitHub. Under any other host a request that nobody answers
   closes at the next call after its deadline.
