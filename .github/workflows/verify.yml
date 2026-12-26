@@ -384,13 +384,13 @@ jobs:
             part: all
           - file: src/kernel/summarize.ts:268-317
             part: all
-          - file: src/kernel/summarize.ts:318-409
+          - file: src/kernel/summarize.ts:318-402
             part: all
-          - file: src/kernel/summarize.ts:410-535
+          - file: src/kernel/summarize.ts:403-9999
             part: conditions
-          - file: src/kernel/summarize.ts:410-535
+          - file: src/kernel/summarize.ts:403-9999
             part: blocks
-          - file: src/kernel/summarize.ts:410-535
+          - file: src/kernel/summarize.ts:403-9999
             part: rest
     steps:
       - uses: actions/checkout@v4

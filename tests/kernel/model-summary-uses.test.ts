@@ -535,6 +535,5 @@ test("the step that makes an input reads no value of the part", () => {
  * `interface` where the compiled step is a person's.
  * - `description`, `actor: "machine"` and `idempotent: true`: not read.
  * - `establishes: [name]` emptied: not read.
- * - `outcomes` emptied, and each mutant of the names and descriptions in it:
- *   not read.
+ * - `outcomes` emptied, and the description in it emptied: not read.
  */
