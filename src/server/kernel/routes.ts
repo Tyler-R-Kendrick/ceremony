@@ -219,8 +219,36 @@ const requirePerson = (actor: ActorContext): void => {
   requireCapability(actor, "executor");
 };
 
+/** The most characters each shown value takes, for the layout of the page. */
+const longestOf = (
+  shows: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, number>> => {
+  const facts: Readonly<Record<string, { readonly longest?: number }>> =
+    githubAppAccess.facts;
+  return Object.fromEntries(
+    Object.keys(shows).flatMap((name) => {
+      const longest = facts[name]?.longest;
+      return longest === undefined ? [] : [[name, longest]];
+    }),
+  );
+};
+
 const json = (runId: string, status: RunStatus): Response =>
-  Response.json({ ...status, runId }, { headers: PRIVATE_HEADERS });
+  Response.json(
+    {
+      ...status,
+      ...(status.status === "awaiting"
+        ? {
+            request: {
+              ...status.request,
+              longest: longestOf(status.request.shows),
+            },
+          }
+        : {}),
+      runId,
+    },
+    { headers: PRIVATE_HEADERS },
+  );
 
 const unavailable = (status: 404 | 405): Response =>
   Response.json({ error: "unavailable" }, { status, headers: PRIVATE_HEADERS });
