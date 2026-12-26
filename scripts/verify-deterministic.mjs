@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   requiredStages,
+  selectStages,
   summarizeStage,
   coverageTotals,
   failedTestFiles,
@@ -15,7 +16,10 @@ import {
 } from "./verification-metadata.js";
 
 // Store only allowlisted statistics/test inventory names, never raw diagnostics.
-const commands = requiredStages;
+// `npm run verify -- test:e2e` runs that stage alone, as CI does to run parts
+// side by side. The record of a part says INCOMPLETE: only a run of every stage
+// passes.
+const commands = selectStages(process.argv.slice(2));
 const startedAt = new Date().toISOString();
 const profilePath =
   process.env.CEREMONY_RELEASE_PROFILE ??
@@ -54,7 +58,7 @@ function persist(complete = false, coverageValid = false) {
   const verdict =
     results.some((item) => item.exitCode !== 0) || (complete && !coverageValid)
       ? "FAIL"
-      : complete && results.length === commands.length
+      : complete && results.length === requiredStages.length
         ? "PASS"
         : "INCOMPLETE";
   writeFileSync(
@@ -234,7 +238,11 @@ for (const command of commands) {
     break;
   }
 }
-if (!process.exitCode) {
+if (!process.exitCode && commands.length < requiredStages.length) {
+  console.log(
+    `These stages passed: ${commands.join(", ")}. Not a full verification: ${directory}/commands.json`,
+  );
+} else if (!process.exitCode) {
   try {
     const path = "artifacts/coverage/coverage-summary.json";
     if (statSync(path).mtimeMs < Date.parse(startedAt))

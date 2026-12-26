@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   summarizeStage,
   requiredStages,
+  selectStages,
   coverageTotals,
   failedTestFiles,
   failedTestNames,
@@ -15,6 +16,7 @@ import {
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { parse } from "yaml";
 import { basename, dirname, join, resolve } from "node:path";
 
 test("OPS: failed test diagnostics retain only known inventory names", () => {
@@ -365,6 +367,27 @@ test("OPS: runtime metadata fingerprints actual profile and never substitutes un
     }),
   );
   assert.equal(closed, 5);
+});
+
+test("OPS: a part of the stages keeps their order and refuses a name it does not know", () => {
+  assert.deepEqual(selectStages([]), requiredStages);
+  assert.deepEqual(selectStages(["test:e2e", "check"]), ["check", "test:e2e"]);
+  assert.throws(() => selectStages(["check", "test:e2"]), /test:e2/);
+});
+
+test("OPS: CI's jobs together run every stage once, with the build before the tests that need it", async () => {
+  const { jobs } = parse(
+    await readFile(".github/workflows/verify.yml", "utf8"),
+  ) as { jobs: Record<string, { steps: { run?: string }[] }> };
+  const runs = Object.values(jobs)
+    .flatMap((job) => job.steps.map((step) => step.run ?? ""))
+    .filter((run) => /^npm run verify( |$)/.test(run))
+    .map((run) => run.split(" ").slice(4));
+  // A run that names nothing would run all of them.
+  assert.ok(runs.every((stages) => stages.length > 0));
+  assert.deepEqual(runs.flat().sort(), [...requiredStages].sort());
+  const node = runs.find((stages) => stages.includes("test:coverage"));
+  assert.ok(node?.includes("build"));
 });
 
 test("OPS: deterministic stages preserve required gates and fail closed on empty, missing or skipped summaries", () => {

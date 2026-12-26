@@ -28,6 +28,17 @@ export const requiredStages = [
 ] as const;
 export type VerificationStage = (typeof requiredStages)[number];
 
+/** The stages named, in their order; all of them when none is named. */
+export function selectStages(names: readonly string[]) {
+  const unknown = names.filter(
+    (name) => !(requiredStages as readonly string[]).includes(name),
+  );
+  if (unknown.length) throw new Error(`No such stage: ${unknown.join(", ")}`);
+  return requiredStages.filter(
+    (stage) => names.length === 0 || names.includes(stage),
+  );
+}
+
 /** Retain known test files only, never diagnostic messages or absolute prefixes. */
 export function failedTestFiles(output: string, inventory: readonly string[]) {
   const locations = [
