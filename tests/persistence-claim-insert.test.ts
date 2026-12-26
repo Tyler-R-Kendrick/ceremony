@@ -45,7 +45,13 @@ test("rule 6: a claim of a free key whose insert waited on an insert that rolled
     );
     await untilInserted;
     const claimed = outcomeOf(
-      b.transaction((tx) => tx.claim(key(id), "late", 1_000)),
+      b.transaction(async (tx) => {
+        const fence = await tx.claim(key(id), "late", 1_000);
+        // Asked here and not in a transaction of its own: on a busy machine
+        // the second before that one starts can outlast the lease.
+        const held = await outcomeOf(tx.assertFence(fence));
+        return { held };
+      }),
     );
     await delay(1_500);
     release();
@@ -58,8 +64,8 @@ test("rule 6: a claim of a free key whose insert waited on an insert that rolled
         `the late claim failed with ${String(late.error)}, not PersistenceConflict`,
       );
     else
-      await assert.doesNotReject(
-        b.transaction((tx) => tx.assertFence(late.value)),
+      assert.ok(
+        !("error" in late.value.held),
         "claim returned a fence whose lease had already run out",
       );
   } finally {
