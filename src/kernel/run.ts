@@ -211,7 +211,8 @@ export interface Journal {
 }
 
 /**
- * Where values are kept, by name. Any number of runs may share one.
+ * Where values are kept, by name. Any number of runs may share one. What `get`
+ * gives is what was put, but for fields without a value, which may be left out.
  *
  * Every change of what is kept under a name gives that name a version it never
  * had before, a deletion included. Deleting nothing is no change. A change that
@@ -296,24 +297,47 @@ export function memoryVault(values = new Map<string, unknown>()): Vault {
   };
 }
 
-/** The same plain data. Anything else is only the same as itself. */
-export function sameData(a: unknown, b: unknown): boolean {
+function same(
+  a: unknown,
+  b: unknown,
+  fieldsOf: (value: object) => readonly string[],
+): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
   const kind = Object.getPrototypeOf(a) as unknown;
   if (kind !== Object.getPrototypeOf(b)) return false;
   if (kind !== Object.prototype && kind !== Array.prototype) return false;
-  const names = Object.keys(a);
+  const names = fieldsOf(a);
   return (
-    names.length === Object.keys(b).length &&
+    names.length === fieldsOf(b).length &&
     names.every(
       (name) =>
         Object.hasOwn(b, name) &&
-        sameData(
+        same(
           (a as Record<string, unknown>)[name],
           (b as Record<string, unknown>)[name],
+          fieldsOf,
         ),
     )
+  );
+}
+
+/** The same plain data. Anything else is only the same as itself. */
+export function sameData(a: unknown, b: unknown): boolean {
+  return same(a, b, Object.keys);
+}
+
+/**
+ * The same data to a vault, which may leave out a field that has no value.
+ * One of the two may come from there and the other not.
+ */
+export function sameKept(a: unknown, b: unknown): boolean {
+  return same(a, b, (value) =>
+    Array.isArray(value)
+      ? Object.keys(value)
+      : Object.entries(value).flatMap(([name, field]) =>
+          field === undefined ? [] : [name],
+        ),
   );
 }
 
@@ -978,7 +1002,7 @@ export async function advance<F extends Facts, O extends Operators>(
           if (value.ok) {
             // Storing again what is there would only change its version, and
             // refuse a run that has found out more about it.
-            if (!sameData(before, value.value)) {
+            if (!sameKept(before, value.value)) {
               values = { [name]: value.value };
             }
             result = seen.held ? "held" : "absent";
