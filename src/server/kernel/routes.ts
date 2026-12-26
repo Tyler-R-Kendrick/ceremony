@@ -12,6 +12,8 @@
  * their own, so their next run finds it. A run that is there already has looked
  * before. One that would have the person make an app where there is one by now
  * hands over to a new run, and whoever asks for the old one gets the new one.
+ * Only one of a person's runs trades a code at a time, and it does so only where
+ * there is no app: a run that comes to that step later takes the app there is.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,8 +27,10 @@ import {
 import {
   advance,
   JournalConflict,
+  LEASE_MS,
   type HumanAnswer,
   type RunStatus,
+  type Vault,
 } from "../../kernel/index.js";
 import {
   storeJournal,
@@ -52,7 +56,11 @@ import {
   type AsyncCeremonyStore,
   type RecordKey,
 } from "../persistence/index.js";
-import { githubOperators, type GitHubCalls } from "./github.js";
+import {
+  githubOperators,
+  type GitHubCalls,
+  type GitHubOperators,
+} from "./github.js";
 import { attention, manifestPage, PRIVATE_HEADERS, redirect } from "./pages.js";
 import { githubFacts, LOGIN, sameLogin } from "./probes.js";
 
@@ -123,6 +131,13 @@ interface Run {
   /** The run that goes on in place of this one. */
   readonly next?: string;
 }
+
+/** Kept with what the person has made, while one of their runs trades a code. */
+interface Trade {
+  readonly runId: string;
+  readonly id: string;
+}
+const TRADE = "#trade";
 
 type Place = "registerApp" | "installApp";
 
@@ -201,8 +216,13 @@ const waitsFor = (status: RunStatus, requestId: string): status is Awaiting =>
 export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   const { store, origin, account } = options;
 
-  const vaultOf = ({ actor, run }: Admitted) =>
-    storeVault(store, {
+  /**
+   * What the person has made, for all their runs. Only the code of a new app is
+   * kept for each session, whose runs come one after the other: the return of
+   * one session does not replace the code that another one is about to trade.
+   */
+  const vaultOf = ({ actor, run }: Admitted): Vault => {
+    const shared = storeVault(store, {
       tenant: actor.tenantId,
       vault: JSON.stringify([
         githubAppAccess.id,
@@ -211,6 +231,15 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         account?.toLowerCase() ?? null,
       ]),
     });
+    const own = (name: string): string =>
+      name === "manifestCode" ? `${name}:${digest(run.sessionId)}` : name;
+    return {
+      get: (name) => shared.get(own(name)),
+      version: (name) => shared.version(own(name)),
+      put: (name, value, over) => shared.put(own(name), value, over),
+      delete: (name, over) => shared.delete(own(name), over),
+    };
+  };
   const targetOf = async (admitted: Admitted) =>
     (await vaultOf(admitted).get("target")) as GitHubTarget | undefined;
   const factsOf = ({ actor, app }: Admitted) =>
@@ -279,11 +308,125 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     return admitted;
   };
 
+  /**
+   * Whether the person has an app that GitHub knows and the connection can use,
+   * whichever run made it. Rejects where GitHub does not say.
+   */
+  const holdsApp = async (admitted: Admitted): Promise<boolean> => {
+    const vault = vaultOf(admitted);
+    if ((await vault.get("app")) === undefined) return false;
+    const { app } = factsOf(admitted).probes;
+    return (await app({ read: (fact) => vault.get(fact) })).held;
+  };
+
+  /**
+   * The version `TRADE` has while no other run of the person trades a code, or
+   * nothing where one still does after a while. A caller trades under the lease
+   * of its run, so a trade whose run is free to take has lost its caller.
+   */
+  const noTrade = async (
+    { actor, run }: Admitted,
+    vault: Vault,
+  ): Promise<string | undefined> => {
+    const until = performance.now() + PATIENCE_MS;
+    for (;;) {
+      const over = await vault.version(TRADE);
+      const trade = (await vault.get(TRADE)) as Trade | undefined;
+      if (trade === undefined || trade.runId === run.id) return over;
+      const other = storeJournal(store, {
+        tenant: actor.tenantId,
+        runId: trade.runId,
+      });
+      const free = await other.hold?.(randomUUID());
+      if (free !== undefined) {
+        await free.release();
+        return over;
+      }
+      if (performance.now() >= until) return undefined;
+      await delay(AGAIN_MS);
+    }
+  };
+
+  /**
+   * Does `work` as the only trade of the person, or answers nothing where
+   * another one is out for long.
+   */
+  const alone = async <T>(
+    admitted: Admitted,
+    work: () => Promise<T>,
+  ): Promise<T | undefined> => {
+    const vault = vaultOf(admitted);
+    const mine: Trade = { runId: admitted.run.id, id: randomUUID() };
+    for (;;) {
+      const over = await noTrade(admitted, vault);
+      if (over === undefined) return undefined;
+      if (await vault.put(TRADE, mine, over)) break;
+    }
+    try {
+      return await work();
+    } finally {
+      const end = async (): Promise<void> => {
+        const over = await vault.version(TRADE);
+        const trade = (await vault.get(TRADE)) as Trade | undefined;
+        if (trade?.id === mine.id) await vault.delete(TRADE, over);
+      };
+      // One that is left is over once its run is free.
+      await end().catch(() => undefined);
+    }
+  };
+
+  /** Those whose code was not traded, as the person had an app by then. */
+  const spared = new WeakSet<Admitted>();
+
+  /**
+   * Trades the code where the person has no app, and otherwise takes the app
+   * there is. The app is kept before another run may trade, so the look,
+   * the trade and the keeping are one step to all runs of the person.
+   */
+  const convertManifest =
+    (
+      admitted: Admitted,
+      trade: GitHubOperators["convertManifest"],
+    ): GitHubOperators["convertManifest"] =>
+    async (context) => {
+      const vault = vaultOf(admitted);
+      const existing = async () => ({
+        outcome: "converted" as const,
+        values: { app: (await vault.get("app")) as GitHubAppCredentials },
+      });
+      const done = await alone(admitted, async () => {
+        const over = await vault.version("app");
+        let exists: boolean;
+        try {
+          exists = await holdsApp(admitted);
+        } catch {
+          return { outcome: "unavailable" as const };
+        }
+        if (exists) {
+          spared.add(admitted);
+          return existing();
+        }
+        const traded = await trade(context);
+        if (traded.outcome !== "converted") return traded;
+        // A caller that was given up on may find another app here by now. If
+        // the store fails, the run is still to keep the app itself.
+        const kept = await vault
+          .put("app", traded.values.app, over)
+          .catch(() => true);
+        return kept || (await vault.get("app")) === undefined
+          ? traded
+          : existing();
+      });
+      // Nothing was asked of GitHub. By then the other trade is over.
+      return done ?? { outcome: "unavailable", retryAfter: LEASE_MS };
+    };
+
   const goOn = async (
     admitted: Admitted,
     answer?: HumanAnswer,
   ): Promise<RunStatus> => {
     const { actor, run } = admitted;
+    const operators = githubOperators(options.calls);
     try {
       return await advance(
         githubAppAccess,
@@ -297,7 +440,13 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
           vault: vaultOf(admitted),
           adapters: {
             probes: factsOf(admitted).probes,
-            operators: githubOperators(options.calls),
+            operators: {
+              ...operators,
+              convertManifest: convertManifest(
+                admitted,
+                operators.convertManifest,
+              ),
+            },
           },
         },
         answer,
@@ -491,17 +640,6 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       options.returnUrl(runId),
     );
 
-  /**
-   * Whether the person has an app that GitHub knows and the connection can use,
-   * whichever run made it. Rejects where GitHub does not say.
-   */
-  const holdsApp = async (admitted: Admitted): Promise<boolean> => {
-    const vault = vaultOf(admitted);
-    if ((await vault.get("app")) === undefined) return false;
-    const { app } = factsOf(admitted).probes;
-    return (await app({ read: (fact) => vault.get(fact) })).held;
-  };
-
   const silent = (runId: string): Response =>
     attention(
       "GitHub did not answer. Load this page again in a moment.",
@@ -632,17 +770,34 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     ) {
       throw denied();
     }
-    return returned(actor, handOff, async (admitted) => {
+    const notUsed = (runId: string): Response =>
+      attention(
+        "This connection has a GitHub App already and goes on with that one. The app you have just created is not used, and you can delete it at GitHub.",
+        options.returnUrl(runId),
+      );
+    let taken: Admitted | undefined;
+    const response = await returned(actor, handOff, async (admitted) => {
+      const { run } = admitted;
+      // While another run trades its code, this one is kept for later.
+      const vault = vaultOf(admitted);
+      if ((await noTrade(admitted, vault)) === undefined) {
+        return inUse(run.id);
+      }
       if (!(await holdsApp(admitted))) {
+        taken = admitted;
         return { outcome: "created", values: { manifestCode: code } };
       }
+      // This return may have come twice, and the app be the one it was for.
+      if (!waitsFor(await goOnSoon(admitted), handOff.requestId)) {
+        return redirect(options.returnUrl(run.id));
+      }
       // The app another run has made is in use, and this one would replace it.
-      const { id } = await handOver(admitted);
-      return attention(
-        "This connection has a GitHub App already and goes on with that one. The app you have just created is not used, and you can delete it at GitHub.",
-        options.returnUrl(id),
-      );
+      return notUsed((await handOver(admitted)).id);
     });
+    // Another run may have made its app since the look above.
+    return taken !== undefined && spared.has(taken)
+      ? notUsed(taken.run.id)
+      : response;
   };
 
   const installationReturn: KernelGitHub["installationReturn"] = async (
