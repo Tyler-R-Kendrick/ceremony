@@ -754,6 +754,13 @@ that address at GitHub for good. Its `state` says which path it is for.
 
 - A run belongs to the browser session that began it. Another session of the same
   person begins a run of its own, and finds what the person has made before.
+- Where the host names no account, the person names one, and an app, its
+  installation and its token are kept for each account. The name is for the runs
+  of one session, so two sessions may connect two accounts. The first run of a
+  session goes on with the account the person last connected. When a run ends
+  because the person declined, GitHub made the app under another account, or the
+  person cannot create apps there, the next run asks for the account again. So it
+  does when the host no longer allows the account.
 - Two runs of one person share one app. A run that would have the person create an
   app where another run has made one by now hands over to a new run, which finds
   that app. The address of the old run then answers for the new one, `runId`
