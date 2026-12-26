@@ -96,7 +96,8 @@ Several processes on one run whose journal has a lease of its own, as
 `storeJournal` has. The store's claim says who may go on, and the entries only
 name whose work each piece was. There is no clock: a lease may end at any moment,
 whether its holder is dead or held up. So nothing here rests on a renewal that
-comes in time, or on what a caller's clock says.
+comes in time. Only the lease renewed right before a step's call is taken to last:
+until its caller's own clock says that a whole lease has passed since it asked.
 
 | Rule                  | What it says                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------- |
@@ -111,7 +112,8 @@ comes in time, or on what a caller's clock says.
 | `Read`                              | the first `journal.read()` in `proceed`, in `run.ts`                                       |
 | `Start`                             | `due`, `if (mind.pending !== null)` with `stagedBefore`, and the main loop                 |
 | `Claim`, `Again`, `Begin`, `End`    | `write` in `proceed`, and `append` with a fence in `journal.ts`                            |
-| `Call`, `Reply`                     | `held.renew()` and the adapter's call; its reply                                          |
+| `Renew`, `Age`                      | `beat` in `renew` in `journal.ts`: `tx.heartbeat`; the time its answer takes                |
+| `Call`, `Reply`                     | the `performance.now()` check in `renew` and the adapter's call after it; its reply       |
 | `StillLast`, `Stage`, `Look`, `Drop` | `commit` and its `catch`                                                                 |
 | `Sweep`, `Apply`, `Unstage`         | `sweep` and `apply`                                                                       |
 | `Release`, `Fail`, `Die`            | the `finally` in `advance` and `release` in `journal.ts`; a rejected call; a process that stops |
@@ -121,6 +123,9 @@ the rest is as in `Leases.tla`. Each `Broken` variant takes one check out:
 
 - `FenceAppend`: `assertFence` in the transaction of an append.
 - `RenewFirst`: `held.renew()` between a step's begin entry and its call.
+- `RenewWhole`: `tx.heartbeat` in that renewal, where `assertFence` alone would
+  leave a lease that may be over before its caller hears of it.
+- `AgeCheck`: the comparison of `performance.now()` before and after it.
 - `ReleaseOwn`: `assertFence` before `cancel`, which would end any lease.
 - `KeepAdopted`: a caller refused with `LeaseLost` keeps the stage of its step
   while the journal has nothing in that place. The next holder may have read the
@@ -133,8 +138,8 @@ call `advance` any number of times.
 **Left out.** That the claim is given to one caller at a time, and what `cancel`
 and `heartbeat` do: `verification/persistence/Fence.tla`. That a lease is renewed
 in time while its holder lives: `tests/kernel-store/lease-minutes.test.ts` waits
-for it. How `renew` compares its caller's clock before and after, which is why
-`Call` is one step: `tests/kernel-store/held.test.ts`. Work staged without a
+for it, and `tests/kernel-store/held.test.ts` checks that a renewal that fails or is
+never answered keeps no later one from being asked for. Work staged without a
 lease in the journal, which is found through a list: `tests/kernel/store-held.test.ts`
 drops what was staged for a missing value by a caller that lost the run.
 
@@ -273,6 +278,9 @@ description is in both.
 PostgreSQL and wakes callers whose lease is over, at the places of `Held.tla`.
 `tests/kernel/store-held.test.ts` drives the real `advance` through the same with a
 lease in memory, through the race of `BrokenHeldDropsStage` too.
+`tests/kernel-store/held.test.ts` lets time pass for the leases in the store between
+a begin entry, the renewal and its answer, as `BrokenHeldRenewsNothing` and
+`BrokenHeldNoAgeCheck` do.
 
 `tests/kernel/model-two-controllers.test.ts` drives the real `advance` with a
 journal that takes its time, on either side of a lease, and ties `OneOwner` to the

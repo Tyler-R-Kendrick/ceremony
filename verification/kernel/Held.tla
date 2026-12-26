@@ -11,6 +11,8 @@
 (* There is no clock.  A lease may end at any moment (Expire), whether its *)
 (* holder is dead or only held up: no caller can tell.  A holder that      *)
 (* keeps its lease by renewing it is one for which Expire does not happen. *)
+(* Only a lease renewed for a step's call lasts, until as much time as a   *)
+(* whole lease has passed since the renewal was asked for (Age).           *)
 (*                                                                         *)
 (* One step here is one transaction of the store, one call on the vault or *)
 (* one on the adapter.  README.md in this folder maps actions and          *)
@@ -25,6 +27,8 @@ CONSTANTS
     \* Each switch below is TRUE in the code.  FALSE takes one check out.
     FenceAppend,  \* `assertFence` in the transaction of an append
     RenewFirst,   \* `held.renew()` between a step's begin entry and its call
+    RenewWhole,   \* that renewal gives a whole lease again (`tx.heartbeat`)
+    AgeCheck,     \* `renew` rejects when its answer took a whole lease
     ReleaseOwn,   \* `assertFence` before `cancel` in release
     KeepAdopted   \* a caller refused with LeaseLost keeps the stage of its step
                   \* while the journal has no entry in its place
@@ -86,9 +90,11 @@ Take(c) ==
     /\ Go(c, "read")
     /\ UNCHANGED <<log, staged, key, ver, known, cur>>
 
-\* The database's clock has passed the end of the lease.
+\* The database's clock has passed the end of the lease.  A lease given anew does
+\* not end while its caller is "renewed": less time than it lasts has passed.
 Expire ==
     /\ holder # NoOne
+    /\ RenewWhole => pc[holder] # "renewed"
     /\ late' = late \cup {holder}
     /\ holder' = NoOne
     /\ UNCHANGED <<log, staged, key, ver, pc, known, cur>>
@@ -148,12 +154,23 @@ Begin(c) ==
     /\ Append1(c, Entry("begin", c, NoStage), "begun", "release")
     /\ UNCHANGED <<holder, late, staged, key, ver, cur>>
 
-\* `held.renew()` and the adapter's call.  They are one step: the lease was given
-\* anew after the caller read its own clock, and right before the call, with
-\* nothing awaited in between, that clock says that no whole lease has passed.
-Call(c) ==
+\* `held.renew()`: the store is asked whether the lease runs, and gives it anew.
+Renew(c) ==
     /\ pc[c] = "begun"
-    /\ Go(c, IF RenewFirst => Holds(c) THEN "out" ELSE "release")
+    /\ Go(c, IF RenewFirst => Holds(c) THEN "renewed" ELSE "release")
+    /\ UNCHANGED <<shared, known, cur>>
+
+\* As much time as a whole lease has passed on the caller's clock since it asked.
+Age(c) ==
+    /\ pc[c] = "renewed"
+    /\ Go(c, "stale")
+    /\ UNCHANGED <<shared, known, cur>>
+
+\* The caller compares its clock with when it asked, and calls the adapter.
+\* Nothing is awaited in between.
+Call(c) ==
+    /\ pc[c] \in {"renewed", "stale"}
+    /\ Go(c, IF AgeCheck => pc[c] = "renewed" THEN "out" ELSE "release")
     /\ UNCHANGED <<shared, known, cur>>
 
 \* The adapter answers with a key, or its reply is lost.
@@ -248,7 +265,7 @@ Die(c) ==
 
 Step(c) ==
     \/ Take(c) \/ Read(c) \/ Start(c) \/ Claim(c) \/ Again(c) \/ Begin(c)
-    \/ Call(c) \/ Reply(c) \/ StillLast(c) \/ Stage(c) \/ End(c) \/ Look(c)
+    \/ Renew(c) \/ Age(c) \/ Call(c) \/ Reply(c) \/ StillLast(c) \/ Stage(c) \/ End(c) \/ Look(c)
     \/ Drop(c) \/ Sweep(c) \/ Apply(c) \/ Unstage(c) \/ Release(c) \/ Fail(c)
     \/ Die(c)
 
@@ -286,4 +303,7 @@ NeverRefusedUnmoved ==
 \* A late caller comes to its `finally` while the next one's step is out.
 NeverReleasedLate ==
     ~\E c, d \in Callers : c # d /\ pc[c] = "release" /\ Holds(d) /\ pc[d] = "out"
+\* The answer to a renewal comes when another caller has the run.
+NeverAnsweredLate ==
+    ~\E c, d \in Callers : c # d /\ pc[c] = "stale" /\ Holds(d)
 =============================================================================
