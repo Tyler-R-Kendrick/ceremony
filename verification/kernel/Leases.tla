@@ -21,9 +21,8 @@ CONSTANTS
     Lease,        \* LEASE_MS, in clock ticks
     MaxNow,       \* bound: the clock runs from 0 to MaxNow
     MaxLog,       \* bound: entries in the journal
-    VaultInTime,  \* assumption: a caller that is alive makes its vault
-                  \* changes within its lease.  docs/kernel.md states the
-                  \* limit; FALSE shows what happens without it
+    VaultInTime,  \* TRUE: a caller that is alive makes its vault changes
+                  \* within its lease.  FALSE: it may take any time
 
     \* Each switch below is TRUE in the code.  FALSE takes one check out.
     CheckLease,     \* `!takesOver(out, now())`: a live lease makes a caller
@@ -36,11 +35,19 @@ CONSTANTS
     KeepNeeded      \* a refused caller keeps its stage while the journal
                     \* still names it (`needed` in commit)
 
+\* Another switch, TRUE in the code: a vault change is made only over the version
+\* it names.  It is a definition, so that only a config that puts Ignored in its place
+\* has to mention it.
+Compare == TRUE
+Ignored == FALSE
+
 VARIABLES
     now,       \* RunDeps.now
     log,       \* the journal
     staged,    \* the vault's "#staged:" keys, with what they hold
     key,       \* the vault's value of the key
+    ver,       \* the version of that value: every change gives the next number,
+               \* so none comes back.  Dropping nothing is no change
     released,  \* the vault's "#released:" key: owners whose lease is void
     \* ---- each caller ----
     pc,
@@ -49,10 +56,11 @@ VARIABLES
     due,       \* `due`: changes of the last result not all made yet
     over,      \* `out.owner` when `released` is true, else NoOne
     cur,       \* the ending being committed: its result, value and stage
-    until      \* the end of the last lease this caller wrote
+    until,     \* the end of the last lease this caller wrote
+    seen       \* the version of the key this caller will name in a change
 
-shared == <<now, log, staged, key, released>>
-local  == <<pc, known, due, over, cur, until>>
+shared == <<now, log, staged, key, ver, released>>
+local  == <<pc, known, due, over, cur, until, seen>>
 vars   == <<shared, local>>
 
 Symmetry == Permutations(Callers)
@@ -60,7 +68,8 @@ Symmetry == Permutations(Callers)
 NoOne   == "-"
 NoKey   == 0
 OldKey  == 100                  \* a new key is named after its begin entry
-NoStage == [at |-> 0, by |-> NoOne, result |-> "-", value |-> NoKey]
+NoStage == [at |-> 0, by |-> NoOne, result |-> "-", value |-> NoKey,
+            over |-> 0]
 NoCur   == [result |-> "-", value |-> NoKey, stage |-> NoStage]
 
 Begin(work, o, u) == [kind |-> "begin", work |-> work, result |-> "-",
@@ -102,6 +111,7 @@ Init ==
     /\ log = <<>>
     /\ staged = {}
     /\ key = OldKey
+    /\ ver = 1
     /\ released = {}
     /\ pc = [c \in Callers |-> "new"]
     /\ known = [c \in Callers |-> 0]
@@ -109,6 +119,7 @@ Init ==
     /\ over = [c \in Callers |-> NoOne]
     /\ cur = [c \in Callers |-> NoCur]
     /\ until = [c \in Callers |-> 0]
+    /\ seen = [c \in Callers |-> 0]
 
 Go(c, where) == pc' = [pc EXCEPT ![c] = where]
 
@@ -121,6 +132,7 @@ Leave(c) ==
     /\ over' = [over EXCEPT ![c] = NoOne]
     /\ cur' = [cur EXCEPT ![c] = NoCur]
     /\ until' = [until EXCEPT ![c] = 0]
+    /\ seen' = [seen EXCEPT ![c] = 0]
 
 \* Append an entry and take it into `entries` (write).
 Write(c, entry) ==
@@ -134,7 +146,7 @@ Read(c) ==
     /\ pc[c] = "new"
     /\ known' = [known EXCEPT ![c] = Len(log)]
     /\ Go(c, "look")
-    /\ UNCHANGED <<shared, due, over, cur, until>>
+    /\ UNCHANGED <<shared, due, over, cur, until, seen>>
 
 \* `due = await stagedAt(last.stage)`.
 LookForDue(c) ==
@@ -144,7 +156,7 @@ LookForDue(c) ==
            IF at # 0 /\ log[at].stage # NoStage /\ log[at].stage \in staged
            THEN log[at].stage ELSE NoStage]
     /\ Go(c, "lease")
-    /\ UNCHANGED <<shared, known, over, cur, until>>
+    /\ UNCHANGED <<shared, known, over, cur, until, seen>>
 
 \* The lease check, with the read of "#released:".  A caller told to wait has
 \* written nothing, so it may as well be the same one that calls again.
@@ -162,7 +174,7 @@ LeaseCheck(c) ==
           ELSE /\ over' = [over EXCEPT ![c] = IF live THEN tail.owner ELSE NoOne]
                /\ Go(c, IF due[c] # NoStage THEN "claim" ELSE "tidy")
                /\ UNCHANGED <<known, due>>
-    /\ UNCHANGED <<shared, cur, until>>
+    /\ UNCHANGED <<shared, cur, until, seen>>
 
 \* `write({ kind: "claim" })` before `apply(due)`.
 ClaimDue(c) ==
@@ -174,16 +186,16 @@ ClaimDue(c) ==
        THEN /\ until' = [until EXCEPT ![c] = now + Lease]
             /\ cur' = mine
             /\ Go(c, next)
-            /\ UNCHANGED <<log, known, due, over>>
+            /\ UNCHANGED <<log, known, due, over, seen>>
        ELSE IF UpToDate(c)
        THEN /\ Len(log) < MaxLog
             /\ Write(c, Claim(c, now + Lease))
             /\ cur' = mine
             /\ Go(c, next)
-            /\ UNCHANGED <<due, over>>
+            /\ UNCHANGED <<due, over, seen>>
        ELSE /\ Leave(c)
             /\ UNCHANGED log
-    /\ UNCHANGED <<now, staged, key, released>>
+    /\ UNCHANGED <<now, staged, key, ver, released>>
 
 \* The stage is read again under the claim.  It may be gone: the caller before
 \* made its last change after this one first looked.  Then no lease holds
@@ -196,13 +208,48 @@ Again(c) ==
             /\ due' = [due EXCEPT ![c] = NoStage]
             /\ cur' = [cur EXCEPT ![c] = NoCur]
             /\ until' = [until EXCEPT ![c] = 0]
-    /\ UNCHANGED <<shared, known, over>>
+    /\ UNCHANGED <<shared, known, over, seen>>
 
-\* apply: the one value the result stores or drops.
+\* apply: the one value the result stores or drops, over the version its stage
+\* names.  A caller refused with a value it has just made (`made`) looks once more:
+\* another run on the vault may have dropped what the value replaces.
+JustMade(c) == /\ cur[c].result = "made"
+               /\ due[c] = NoStage
+               /\ cur[c].stage.by = c
 Apply(c) ==
     /\ pc[c] = "apply"
-    /\ key' = IF cur[c].result = "made" THEN cur[c].value ELSE NoKey
-    /\ Go(c, "unstage")
+    /\ IF Compare => cur[c].stage.over = ver
+       THEN /\ key' = IF cur[c].result = "made" THEN cur[c].value ELSE NoKey
+            /\ ver' = IF key' = NoKey /\ key = NoKey THEN ver ELSE ver + 1
+            /\ Go(c, "unstage")
+       ELSE /\ Go(c, IF JustMade(c) THEN "relook" ELSE "unstage")
+            /\ UNCHANGED <<key, ver>>
+    /\ UNCHANGED <<now, log, staged, released, known, due, over, cur, until, seen>>
+
+\* apply: `version(name)` and `get(name)`.  They are one step: a change between
+\* them has the put refused, and this is done again.
+Relook(c) ==
+    /\ pc[c] = "relook"
+    /\ IF key = NoKey
+       THEN Go(c, "confirm") /\ seen' = [seen EXCEPT ![c] = ver]
+       ELSE Go(c, "unstage") /\ UNCHANGED seen
+    /\ UNCHANGED <<shared, known, due, over, cur, until>>
+
+\* apply: the journal is read.  A run that has gone on may have dropped the value.
+Confirm(c) ==
+    /\ pc[c] = "confirm"
+    /\ IF UpToDate(c)
+       THEN Go(c, "store") /\ UNCHANGED seen
+       ELSE Go(c, "unstage") /\ seen' = [seen EXCEPT ![c] = 0]
+    /\ UNCHANGED <<shared, known, due, over, cur, until>>
+
+\* apply: the put over the version just seen.
+Store(c) ==
+    /\ pc[c] = "store"
+    /\ IF Compare => seen[c] = ver
+       THEN key' = cur[c].value /\ ver' = ver + 1 /\ Go(c, "unstage")
+       ELSE UNCHANGED <<key, ver>> /\ Go(c, "relook")
+    /\ seen' = [seen EXCEPT ![c] = 0]
     /\ UNCHANGED <<now, log, staged, released, known, due, over, cur, until>>
 
 \* apply: `deps.vault.delete(key)` of the stage.
@@ -213,7 +260,7 @@ Unstage(c) ==
     /\ due' = [due EXCEPT ![c] = NoStage]
     /\ cur' = [cur EXCEPT ![c] = NoCur]
     /\ until' = [until EXCEPT ![c] = 0]
-    /\ UNCHANGED <<now, log, key, released, known, over>>
+    /\ UNCHANGED <<now, log, key, ver, released, known, over, seen>>
 
 \* After a restart: drop what the last work's caller staged for an ending that
 \* is not the one journaled (sweep).  The read and the delete are one step: a
@@ -226,7 +273,7 @@ Tidy(c) ==
                  ELSE staged
     /\ Go(c, IF known[c] # 0 /\ log[known[c]].kind = "begin"
              THEN "recover" ELSE Onwards(c))
-    /\ UNCHANGED <<now, log, key, released, known, due, over, cur, until>>
+    /\ UNCHANGED <<now, log, key, ver, released, known, due, over, cur, until, seen>>
 
 \* `mind.pending`: the work was begun and its caller is gone.  Its stage, when
 \* there is one, says how it ended; otherwise nobody knows (DEFECT_TAG).
@@ -238,7 +285,7 @@ Recover(c) ==
            ELSE LET s == CHOOSE s \in found : TRUE IN
                 [result |-> s.result, value |-> s.value, stage |-> s]]
     /\ Go(c, "check")
-    /\ UNCHANGED <<shared, known, due, over, until>>
+    /\ UNCHANGED <<shared, known, due, over, until, seen>>
 
 \* `if (released) await deps.vault.delete(releasedKey)`.
 Free(c) ==
@@ -246,19 +293,29 @@ Free(c) ==
     /\ released' = {}
     /\ over' = [over EXCEPT ![c] = NoOne]
     /\ Go(c, "decide")
-    /\ UNCHANGED <<now, log, staged, key, known, due, cur, until>>
+    /\ UNCHANGED <<now, log, staged, key, ver, known, due, cur, until, seen>>
 
-\* decide, and the begin entry of the step it asks for.
-BeginStep(c) ==
+\* decide, and `inCustody` before the step it asks for: the version of the key is
+\* read with its value.  A step that makes the key reads it later, in commit.
+Decide(c) ==
     /\ pc[c] = "decide"
-    /\ IF Sent(mem(c)) \/ ~UpToDate(c)
+    /\ IF Sent(mem(c)) THEN Leave(c)
+       ELSE /\ Go(c, "found")
+            /\ seen' = [seen EXCEPT ![c] = IF KeyOf(mem(c)) = NoKey THEN 0 ELSE ver]
+            /\ UNCHANGED <<known, due, over, cur, until>>
+    /\ UNCHANGED shared
+
+\* The begin entry of that step.
+BeginStep(c) ==
+    /\ pc[c] = "found"
+    /\ IF ~UpToDate(c)
        THEN Leave(c) /\ UNCHANGED log
        ELSE /\ Len(log) < MaxLog
             /\ Write(c, Begin(IF KeyOf(mem(c)) = NoKey THEN "make" ELSE "use",
                               c, now + Lease))
             /\ Go(c, "begun")
-            /\ UNCHANGED <<due, over, cur>>
-    /\ UNCHANGED <<now, staged, key, released>>
+            /\ UNCHANGED <<due, over, cur, seen>>
+    /\ UNCHANGED <<now, staged, key, ver, released>>
 
 \* The begin entry is confirmed, however long that took.  The clock is read and
 \* the adapter called with nothing awaited in between, so they are one step.  A
@@ -269,7 +326,8 @@ Call(c) ==
        THEN /\ Go(c, "check")
             /\ cur' = [cur EXCEPT ![c] = [NoCur EXCEPT !.result = "lost"]]
             /\ until' = [until EXCEPT ![c] = 0]
-       ELSE Go(c, "out") /\ UNCHANGED <<cur, until>>
+            /\ seen' = [seen EXCEPT ![c] = 0]
+       ELSE Go(c, "out") /\ UNCHANGED <<cur, until, seen>>
     /\ UNCHANGED <<shared, known, due, over>>
 
 \* The adapter answers, or throws ("lost").
@@ -280,6 +338,7 @@ Reply(c) ==
          cur' = [cur EXCEPT ![c] =
              [NoCur EXCEPT !.result = r,
                            !.value = IF r = "made" THEN known[c] ELSE NoKey]]
+         /\ seen' = [seen EXCEPT ![c] = IF r = "bad" THEN @ ELSE 0]
     /\ Go(c, "check")
     /\ until' = [until EXCEPT ![c] = 0]
     /\ UNCHANGED <<shared, known, due, over>>
@@ -290,18 +349,24 @@ LengthCheck(c) ==
     /\ IF ~UpToDate(c) THEN Leave(c)
        ELSE /\ Go(c, IF Changes(cur[c].result) /\ cur[c].stage = NoStage
                      THEN "stage" ELSE "append")
-            /\ UNCHANGED <<known, due, over, cur, until>>
+            /\ UNCHANGED <<known, due, over, cur, until, seen>>
     /\ UNCHANGED shared
 
-\* commit: `deps.vault.put(mine.key, mine.stage)`.
+\* commit: `deps.vault.put(mine.key, mine.stage)`.  A key reported bad is dropped
+\* over the version it was used at; a new one replaces the version of now.  That
+\* version is read just before.  The two are one step: another caller of the run
+\* changes the key only once the journal has moved on, and then this stage is
+\* never journaled.
 Stage(c) ==
     /\ pc[c] = "stage"
     /\ LET s == [at |-> known[c], by |-> c,
-                 result |-> cur[c].result, value |-> cur[c].value] IN
+                 result |-> cur[c].result, value |-> cur[c].value,
+                 over |-> IF cur[c].result = "bad" THEN seen[c] ELSE ver] IN
        /\ staged' = staged \cup {s}
        /\ cur' = [cur EXCEPT ![c].stage = s]
     /\ Go(c, "append")
-    /\ UNCHANGED <<now, log, key, released, known, due, over, until>>
+    /\ seen' = [seen EXCEPT ![c] = 0]
+    /\ UNCHANGED <<now, log, key, ver, released, known, due, over, until>>
 
 \* commit: the end entry, which is the commit point.
 Commit(c) ==
@@ -316,12 +381,12 @@ Commit(c) ==
                ELSE IF cur[c].stage # NoStage
                THEN Go(c, "apply") /\ UNCHANGED cur
                ELSE Go(c, Onwards(c)) /\ cur' = [cur EXCEPT ![c] = NoCur]
-            /\ UNCHANGED <<due, over>>
+            /\ UNCHANGED <<due, over, seen>>
        ELSE /\ UNCHANGED log
             /\ IF cur[c].stage.by = c
-               THEN Go(c, "conflict") /\ UNCHANGED <<known, due, over, cur, until>>
+               THEN Go(c, "conflict") /\ UNCHANGED <<known, due, over, cur, until, seen>>
                ELSE Leave(c)
-    /\ UNCHANGED <<now, staged, key, released>>
+    /\ UNCHANGED <<now, staged, key, ver, released>>
 
 \* commit: refused after staging.  The stage goes unless the entry in this
 \* caller's place names it and nothing but claims came after.  The read and the
@@ -335,7 +400,7 @@ Conflict(c) ==
        IN staged' = IF KeepNeeded /\ needed THEN staged
                     ELSE staged \ {cur[c].stage}
     /\ Leave(c)
-    /\ UNCHANGED <<now, log, key, released>>
+    /\ UNCHANGED <<now, log, key, ver, released>>
 
 \* commit: sweep what the caller that began the work staged for another ending.
 Sweep(c) ==
@@ -344,14 +409,14 @@ Sweep(c) ==
     /\ IF cur[c].stage # NoStage
        THEN Go(c, "apply") /\ UNCHANGED cur
        ELSE Go(c, Onwards(c)) /\ cur' = [cur EXCEPT ![c] = NoCur]
-    /\ UNCHANGED <<now, log, key, released, known, due, over, until>>
+    /\ UNCHANGED <<now, log, key, ver, released, known, due, over, until, seen>>
 
 ----------------------------------------------------------------------------
-Changing == {"again", "sweep", "apply", "unstage"}
+Changing == {"again", "sweep", "apply", "relook", "confirm", "store", "unstage"}
 \* Between calls that may reject and leave the caller a lease to give up.  An
 \* adapter that throws is a "lost" reply instead.  At "begun" the begin entry
 \* was written and the call that wrote it rejected all the same.
-Calling == Changing \cup {"claim", "tidy", "recover", "free", "decide", "begun",
+Calling == Changing \cup {"claim", "tidy", "recover", "free", "decide", "found", "begun",
                           "check", "stage", "append", "conflict"}
 
 \* The process dies: nothing more of this caller happens.  Elsewhere a caller
@@ -370,7 +435,7 @@ Fail(c) ==
     /\ pc[c] \in Calling \cup {"failing"}
     /\ released' = GivenUp(c)
     /\ Leave(c)
-    /\ UNCHANGED <<now, log, staged, key>>
+    /\ UNCHANGED <<now, log, staged, key, ver>>
 
 \* The entry was written and the call rejected all the same.
 FailAfterCommit(c) ==
@@ -378,19 +443,20 @@ FailAfterCommit(c) ==
     /\ log' = Append(log, IF cur[c].stage = NoStage THEN End(cur[c], NoOne, 0)
                           ELSE End(cur[c], c, now + Lease))
     /\ Go(c, "failing")
-    /\ UNCHANGED <<now, staged, key, released, known, due, over, cur, until>>
+    /\ UNCHANGED <<now, staged, key, ver, released, known, due, over, cur, until, seen>>
 
 Tick ==
     /\ now < MaxNow
     /\ VaultInTime => \A c \in Callers :
            pc[c] \in Changing /\ cur[c].stage # NoStage => now + 1 < until[c]
     /\ now' = now + 1
-    /\ UNCHANGED <<log, staged, key, released, local>>
+    /\ UNCHANGED <<log, staged, key, ver, released, local>>
 
 Step(c) ==
     \/ Read(c) \/ LookForDue(c) \/ LeaseCheck(c) \/ ClaimDue(c) \/ Again(c)
     \/ Apply(c)
-    \/ Unstage(c) \/ Tidy(c) \/ Recover(c) \/ Free(c) \/ BeginStep(c)
+    \/ Relook(c) \/ Confirm(c) \/ Store(c)
+    \/ Unstage(c) \/ Tidy(c) \/ Recover(c) \/ Free(c) \/ Decide(c) \/ BeginStep(c)
     \/ Call(c) \/ Reply(c) \/ LengthCheck(c) \/ Stage(c) \/ Commit(c) \/ Conflict(c)
     \/ Sweep(c) \/ Die(c) \/ Fail(c) \/ FailAfterCommit(c)
 
@@ -413,9 +479,9 @@ OneOwner ==
             => ~(pc[d] = "out" /\ now < until[d])]_vars
 
 \* Rule 2.  One caller at a time changes values in the vault.
+InVault == {"apply", "relook", "confirm", "store", "unstage"}
 OneHandInVault ==
-    \A c, d \in Callers :
-        c # d => ~(pc[c] \in {"apply", "unstage"} /\ pc[d] \in {"apply", "unstage"})
+    \A c, d \in Callers : c # d => ~(pc[c] \in InVault /\ pc[d] \in InVault)
 
 \* Rule 3.  The vault holds the key the journal says there is, or the changes
 \* that will make it so are still staged where the journal says they are.
@@ -434,5 +500,7 @@ NeverAdopted    == ~\E i \in 1..Len(log) :
 NeverRefusedLate == ~\E c \in Callers :
                        pc[c] = "check" /\ ~UpToDate(c) /\ cur[c].result = "made"
 NeverDoneAlready == ~\E c \in Callers : pc[c] = "again" /\ cur[c].stage \notin staged
+NeverRefusedChange == ~\E c \in Callers :
+                       pc[c] = "apply" /\ now >= until[c] /\ cur[c].stage.over # ver
 NeverReplaced   == KeyOf(log) \in {OldKey, NoKey} \/ ~Sent(log)
 =============================================================================
