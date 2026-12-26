@@ -2,8 +2,13 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { MAX_RESPONSE_BYTES } from "../../src/server/connectors/auth/response-bound.js";
-import { githubOperators } from "../../src/server/kernel/github.js";
+import {
+  type GitHubCalls,
+  githubOperators,
+  type GitHubOperators,
+} from "../../src/server/kernel/github.js";
 import {
   assertReadUnder,
   endlessFetch,
@@ -128,4 +133,164 @@ test("a step ends in its time although the fetch does not heed the signal", asyn
     }),
     { outcome: "timedOut" },
   );
+});
+
+const userApp = { ...app, clientId: "client", clientSecret: "canarySecret" };
+const target = { login: "octo-org", kind: "Organization" as const };
+
+/** Each step, asked once with a fetch and a clock of the test's own. */
+const steps: Readonly<
+  Record<
+    keyof GitHubOperators,
+    (calls: GitHubCalls) => Promise<{ readonly outcome: string }>
+  >
+> = {
+  adoptConfiguredApp: (calls) =>
+    githubOperators(calls).adoptConfiguredApp({
+      ...context,
+      values: { target, appConfig: userApp },
+    }),
+  convertManifest: (calls) =>
+    githubOperators(calls).convertManifest({
+      ...context,
+      values: { target, manifestCode: "canaryCode" },
+    }),
+  mintToken: (calls) =>
+    githubOperators(calls).mintToken({
+      ...context,
+      values: { app: userApp, installation: { installationId: 7 } },
+    }),
+  exchangeUserGrant: (calls) =>
+    githubOperators(calls).exchangeUserGrant({
+      ...context,
+      values: { app: userApp, userGrant: "canaryGrant" },
+    }),
+  refreshUserToken: (calls) =>
+    githubOperators(calls).refreshUserToken({
+      ...context,
+      values: { app: userApp, userRefresh: "canaryRefresh" },
+    }),
+};
+
+/** One body that has the shape every step takes for success. */
+const success = {
+  id: userApp.appId,
+  slug: userApp.slug,
+  owner: { login: target.login },
+  permissions: { contents: "read" },
+  pem: privateKey,
+  client_id: userApp.clientId,
+  client_secret: userApp.clientSecret,
+  token: "canaryToken",
+  expires_at: "2030-01-01T00:00:00Z",
+  access_token: "canaryAccess",
+  expires_in: 28_800,
+  refresh_token: "canaryNextRefresh",
+};
+const succeeded = {
+  adoptConfiguredApp: "adopted",
+  convertManifest: "converted",
+  mintToken: "minted",
+  exchangeUserGrant: "exchanged",
+  refreshUserToken: "refreshed",
+};
+
+for (const step of Object.keys(steps) as (keyof typeof steps)[]) {
+  const ask = steps[step];
+  const now = () => 1_900_000_000_000;
+  const forbidden = (headers: Record<string, string>) =>
+    ask({
+      now,
+      fetch: async () =>
+        Response.json({ message: "Forbidden" }, { status: 403, headers }),
+    });
+
+  test(`${step}: a used-up budget is a rate limit, whatever the message says`, async () => {
+    assert.deepEqual(
+      await forbidden({
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(now() / 1000 + 90),
+      }),
+      { outcome: "rateLimited", retryAfter: 90_000 },
+    );
+  });
+
+  test(`${step}: seconds to wait are a rate limit, whatever the message says`, async () => {
+    assert.deepEqual(
+      await forbidden({ "x-ratelimit-remaining": "4990", "retry-after": "60" }),
+      { outcome: "rateLimited", retryAfter: 60_000 },
+    );
+  });
+
+  test(`${step}: a rest that is over is not handed on`, async () => {
+    for (const headers of [
+      { "retry-after": "0" },
+      {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(now() / 1000 - 5),
+      },
+    ]) {
+      assert.deepEqual(await forbidden(headers), { outcome: "rateLimited" });
+    }
+  });
+
+  test(`${step}: a body that looks like success is none under a failing status`, async () => {
+    const answer = (status: number) =>
+      ask({ now, fetch: async () => Response.json(success, { status }) });
+    assert.equal((await answer(200)).outcome, succeeded[step]);
+    await assert.rejects(answer(400), new RegExp(`${step}: .*400`));
+  });
+
+  test(`${step}: a failed connection is told without what it carried`, async () => {
+    const leak = failure("ECONNRESET canaryLeak", "read");
+    await assert.rejects(ask({ now, fetch: failing(leak) }), (error) => {
+      assert.match(String(error), /the connection to GitHub failed/);
+      assert.doesNotMatch(inspect(error, { depth: null }), /canary/);
+      return true;
+    });
+  });
+}
+
+test("a code that is a way out of the path is refused and never sent", async () => {
+  let asked = 0;
+  const operators = githubOperators({
+    fetch: async () => {
+      asked += 1;
+      return Response.json(success);
+    },
+  });
+  for (const manifestCode of [".", ".."]) {
+    assert.deepEqual(
+      await operators.convertManifest({
+        ...context,
+        values: { target, manifestCode },
+      }),
+      { outcome: "codeRejected" },
+    );
+  }
+  assert.equal(asked, 0);
+});
+
+test("a token pair's life is counted from before it was asked for", async () => {
+  const began = 1_900_000_000_000;
+  for (const step of ["exchangeUserGrant", "refreshUserToken"] as const) {
+    let clock = began;
+    const result = await steps[step]({
+      now: () => clock,
+      fetch: async () => {
+        clock += 9_000;
+        return Response.json(success);
+      },
+    });
+    assert.deepEqual(result, {
+      outcome: succeeded[step],
+      values: {
+        userToken: {
+          token: success.access_token,
+          expiresAt: new Date(began + 28_800_000).toISOString(),
+        },
+        userRefresh: success.refresh_token,
+      },
+    });
+  }
 });
