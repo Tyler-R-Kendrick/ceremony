@@ -26,7 +26,10 @@ CONSTANTS
                   \* limit; FALSE shows what happens without it
 
     \* Each switch below is TRUE in the code.  FALSE takes one check out.
-    CheckLease,     \* `now() < out.until`: a live lease makes a caller wait
+    CheckLease,     \* `!takesOver(out, now())`: a live lease makes a caller
+                    \* wait
+    CheckStart,     \* `starts(mine, now())`: a caller makes its call only
+                    \* while its own lease runs
     ClaimFirst,     \* the "claim" entry before `apply(due)`
     LookAgain,      \* after its claim a caller reads the stage again, and
                     \* applies it only if it is still there
@@ -253,9 +256,21 @@ BeginStep(c) ==
        ELSE /\ Len(log) < MaxLog
             /\ Write(c, Begin(IF KeyOf(mem(c)) = NoKey THEN "make" ELSE "use",
                               c, now + Lease))
-            /\ Go(c, "out")
+            /\ Go(c, "begun")
             /\ UNCHANGED <<due, over, cur>>
     /\ UNCHANGED <<now, staged, key, released>>
+
+\* The begin entry is confirmed, however long that took.  The clock is read and
+\* the adapter called with nothing awaited in between, so they are one step.  A
+\* caller that is too late makes no call and goes on to record a lost reply.
+Call(c) ==
+    /\ pc[c] = "begun"
+    /\ IF CheckStart /\ now >= until[c]
+       THEN /\ Go(c, "check")
+            /\ cur' = [cur EXCEPT ![c] = [NoCur EXCEPT !.result = "lost"]]
+            /\ until' = [until EXCEPT ![c] = 0]
+       ELSE Go(c, "out") /\ UNCHANGED <<cur, until>>
+    /\ UNCHANGED <<shared, known, due, over>>
 
 \* The adapter answers, or throws ("lost").
 Reply(c) ==
@@ -334,9 +349,10 @@ Sweep(c) ==
 ----------------------------------------------------------------------------
 Changing == {"again", "sweep", "apply", "unstage"}
 \* Between calls that may reject and leave the caller a lease to give up.  An
-\* adapter that throws is a "lost" reply instead.
-Calling == Changing \cup {"claim", "tidy", "recover", "free", "decide", "check",
-                          "stage", "append", "conflict"}
+\* adapter that throws is a "lost" reply instead.  At "begun" the begin entry
+\* was written and the call that wrote it rejected all the same.
+Calling == Changing \cup {"claim", "tidy", "recover", "free", "decide", "begun",
+                          "check", "stage", "append", "conflict"}
 
 \* The process dies: nothing more of this caller happens.  Elsewhere a caller
 \* that dies is one that takes no further step, which every run may contain; a
@@ -375,7 +391,7 @@ Step(c) ==
     \/ Read(c) \/ LookForDue(c) \/ LeaseCheck(c) \/ ClaimDue(c) \/ Again(c)
     \/ Apply(c)
     \/ Unstage(c) \/ Tidy(c) \/ Recover(c) \/ Free(c) \/ BeginStep(c)
-    \/ Reply(c) \/ LengthCheck(c) \/ Stage(c) \/ Commit(c) \/ Conflict(c)
+    \/ Call(c) \/ Reply(c) \/ LengthCheck(c) \/ Stage(c) \/ Commit(c) \/ Conflict(c)
     \/ Sweep(c) \/ Die(c) \/ Fail(c) \/ FailAfterCommit(c)
 
 Next == Tick \/ \E c \in Callers : Step(c)
@@ -387,6 +403,14 @@ OneStepOut ==
     \A c, d \in Callers :
         c # d /\ pc[c] = "out" /\ pc[d] = "out"
             => now >= until[c] \/ now >= until[d]
+
+\* Rule 1 again, at the moment a call is made: no other call is out under a
+\* lease that runs.  OneStepOut cannot see this where the caller that calls is
+\* the one whose lease has ended.
+OneOwner ==
+    [][\A c, d \in Callers :
+        c # d /\ pc[c] # "out" /\ pc'[c] = "out"
+            => ~(pc[d] = "out" /\ now < until[d])]_vars
 
 \* Rule 2.  One caller at a time changes values in the vault.
 OneHandInVault ==
@@ -404,6 +428,7 @@ VaultFollowsJournal ==
 \* checked on runs that get this far.
 NeverTakenOver  == ~\E i \in 1..Len(log) : log[i].kind = "claim"
 NeverReleased   == ~\E c \in Callers : over[c] # NoOne
+NeverCalledLate == ~\E c \in Callers : pc[c] = "begun" /\ now >= until[c]
 NeverAdopted    == ~\E i \in 1..Len(log) :
                        log[i].stage # NoStage /\ log[i].stage.by # log[i].owner
 NeverRefusedLate == ~\E c \in Callers :
