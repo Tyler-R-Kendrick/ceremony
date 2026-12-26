@@ -176,7 +176,8 @@ person's answer in its hand should call again sooner.
 
 A holder renews its lease three times a minute for as long as it lives, so a
 step may take longer than a minute. One that is killed keeps the run for what is
-left of its last minute. A holder that was held up may have lost its lease
+left of its last minute. A renewal that fails or is never answered does not keep
+the next one from being asked for. A holder that was held up may have lost its lease
 without knowing. So every entry is appended in the transaction that finds the
 lease still running, and no machine step is called before the store has said
 once more, after the step's begin entry, that the run is still this caller's. A

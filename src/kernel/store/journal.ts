@@ -99,11 +99,12 @@ export function storeJournal(
       if (error instanceof PersistenceConflict) return undefined;
       throw error;
     }
-    const beat = (): Promise<void> =>
+    const beat = async (): Promise<void> =>
       store.transaction((tx) => tx.heartbeat(fence, LEASE_MS));
-    let beats: Promise<void> = Promise.resolve();
+    // Each is asked for by the clock alone. One that is never answered, as on a
+    // connection that is gone, keeps neither the next nor `release` waiting.
     const timer = setInterval(() => {
-      beats = beats.then(beat).catch((error: unknown) => {
+      beat().catch((error: unknown) => {
         // A store that is out may be back before the lease is over.
         if (error instanceof PersistenceConflict) clearInterval(timer);
       });
@@ -123,7 +124,6 @@ export function storeJournal(
       },
       release: async () => {
         clearInterval(timer);
-        await beats;
         try {
           // A cancel asks for no fence: it would end the next caller's lease.
           await store.transaction(async (tx) => {
