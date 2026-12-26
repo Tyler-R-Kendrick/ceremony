@@ -531,6 +531,9 @@ test("with a part summarized, a step that cannot say the part's result is gone i
 
 const bounds = { invalidations: 2 };
 
+/** The checks with a goal used and lost need more than the default limit. */
+const partBounds = { ...bounds, maxStates: 400_000 };
+
 /** Runs with few faults in the whole ceremony, to compare endings with. */
 const bounded = (): CheckResult =>
   check(githubUserAccess as unknown as Ceremony, { ...bounds, faultDepth: 2 });
@@ -562,7 +565,7 @@ test("GitHub user access holds under any number of faults, with getting the app 
         ...githubUser.facts,
       },
       operators: {
-        getApp: summarize(appPart, bounds),
+        getApp: summarize(appPart, partBounds),
         ...githubUser.operators,
       },
       goal: ["userToken"],
@@ -578,7 +581,7 @@ test("GitHub user access holds under any number of faults, with authorizing the 
       facts: { ...githubApp.facts, userToken: githubUser.facts.userToken },
       operators: {
         ...githubApp.operators,
-        authorize: summarize(userPart, bounds),
+        authorize: summarize(userPart, partBounds),
       },
       goal: ["userToken"],
     }),
