@@ -64,6 +64,15 @@ vault is the controller's durable memory: a run starts believing the facts it
 has custody of that no probe can check, and the operators that use them are
 the ones that report them stale.
 
+`storeJournal(store, { tenant, runId })` from `@ceremony/auth/kernel/store` keeps
+the journal in an `AsyncCeremonyStore`, on SQLite or PostgreSQL, encrypted like
+the rest of the store. A run has one record, of kind `kernel-journal`, and an
+append replaces it over the revision it has read. So when two callers race for a
+place in the journal the store itself refuses one of them, and that refusal is
+the `JournalConflict`. Any other failure of the store is passed on as it is. A
+`runId` has to be one the store takes as an id: letters, digits and `_.:@/-`, at
+most 200 of them.
+
 **What a vault must promise.** Any number of runs may share one vault, and each
 of them changes it. So a vault says which version of a value it has, and changes
 the value only over the version it is told:
@@ -525,6 +534,8 @@ assumptions the proofs rest on.
 
 ```sh
 npm run test:kernel      # declarations, controller, checker, interpreter, layouts
+# The journal on SQLite and PostgreSQL; the CI job kernel-store runs it
+node --no-experimental-webstorage --import tsx --test "tests/kernel-store/*.test.ts"
 npm run kernel:harness   # http://127.0.0.1:4180
 npm run test:bombadil    # needs Chromium; not part of npm test, a CI job of its own
 ```
@@ -623,8 +634,8 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel. The GitHub path is the first
   to move: its adapters are the calls `src/server/recipes/github.ts` already
   makes, split by the outcomes the declaration names.
-- Journal and vault have in-memory implementations only. `AsyncCeremonyStore`
-  already has the revision check the journal needs.
+- The vault has an in-memory implementation only, so a run's values do not
+  outlive the process that holds them, though its journal can.
 - Only the harness schedules a wake-up at `wakeAt`, and it sets its own deadline
   on the two steps at GitHub. Under any other host a request that nobody answers
   closes at the next call after its deadline.
