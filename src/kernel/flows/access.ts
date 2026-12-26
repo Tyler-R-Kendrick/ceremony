@@ -29,7 +29,7 @@ import {
 } from "../ceremony.js";
 import {
   advance,
-  sameData,
+  sameKept,
   type Adapters,
   type HumanAnswer,
   type ProbeContext,
@@ -104,7 +104,7 @@ function stated(value: unknown): string[] | undefined {
 function sameToken(a: unknown, b: unknown): boolean {
   const token = (value: unknown): unknown =>
     (value as { readonly token?: unknown } | null | undefined)?.token ?? value;
-  return sameData(token(a), token(b));
+  return sameKept(token(a), token(b));
 }
 
 /** `value` with these scopes, if it is one that states its scopes. */
