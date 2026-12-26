@@ -27,6 +27,7 @@ import {
 } from "../src/server/browser-interpreter.js";
 import { totpCode, totpSeedSpellings } from "../src/server/totp.js";
 import { startAuthProvider } from "./doubles/auth-provider/server.js";
+import { codesFoundIn } from "./doubles/authenticator-codes.js";
 import { createHttpCeremonyPage } from "./doubles/http-page.js";
 import { createScriptedInterpreter } from "./doubles/scripted-interpreter.js";
 
@@ -75,13 +76,7 @@ function recentCodes(): string[] {
   );
 }
 
-const canaries = () => [
-  USERNAME,
-  EMAIL,
-  PASSWORD,
-  ...totpSeedSpellings(SEED),
-  ...recentCodes(),
-];
+const canaries = () => [USERNAME, EMAIL, PASSWORD, ...totpSeedSpellings(SEED)];
 
 function assertNoCanary(surface: unknown, where: string) {
   const text = JSON.stringify(surface).toLowerCase();
@@ -90,6 +85,11 @@ function assertNoCanary(surface: unknown, where: string) {
       !text.includes(canary.toLowerCase()),
       `${where} carries a protected value`,
     );
+  assert.deepEqual(
+    codesFoundIn(text, SEED),
+    [],
+    `${where} carries an authenticator code`,
+  );
 }
 
 /** Values a caller holds, resolved by role; the code derived at fill time. */
