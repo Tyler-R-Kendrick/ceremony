@@ -128,7 +128,15 @@ test("AC-43: real static worker update and account switch preserve pending autho
         )
       ).status(),
     ).toBe(403);
+    // No link is there while the page still loads either, so the page has to have
+    // asked for the run and been refused before its absence says anything.
+    const refused = page.waitForResponse(
+      (response) =>
+        decodeURIComponent(new URL(response.url()).pathname) ===
+        `/api/v1/teaching/runs/${runId}`,
+    );
     await page.reload();
+    expect((await refused).status()).toBe(403);
     await expect(
       page.getByRole("link", { name: "Continue with GitHub", exact: true }),
     ).toHaveCount(0);
