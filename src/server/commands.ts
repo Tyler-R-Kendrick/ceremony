@@ -1309,7 +1309,13 @@ async function reconciliationOf(
   return { reconciliation: { commandId, status: entry.value.status } };
 }
 
-/** Delivery handlers must use the stable ID to deduplicate/reconcile their own external effect. */
+/**
+ * Delivery handlers must use the stable ID to deduplicate/reconcile their own external effect.
+ *
+ * An entry with `dueAt` is left alone until the store's clock reads that. A
+ * delivery that fails leaves its entry pending and does not keep the entries after
+ * it waiting. The first failure is thrown once every entry has had its turn.
+ */
 export async function deliverContinuations(
   store: AsyncCeremonyStore,
   actor: ActorContext,
@@ -1319,6 +1325,7 @@ export async function deliverContinuations(
   >,
 ) {
   let after = "";
+  const failures: unknown[] = [];
   for (;;) {
     const entries = await store.transaction((tx) =>
       tx.list<{
@@ -1337,10 +1344,17 @@ export async function deliverContinuations(
       if (!handler) continue;
       const fence = await store
         .transaction(async (tx) => {
-          const current = await tx.get<{ status: string }>(
+          const current = await tx.get<{ status: string; dueAt?: number }>(
             key(actor, "outbox", entry.id),
           );
-          if (!current || current.value.status !== "pending") return undefined;
+          // A changed entry is not the one that was listed: a later pass has it.
+          if (
+            current?.revision !== entry.revision ||
+            current.value.status !== "pending"
+          )
+            return undefined;
+          const { dueAt } = current.value;
+          if (dueAt !== undefined && (await tx.now()) < dueAt) return undefined;
           return tx.claim(
             key(actor, "outbox", entry.id),
             `delivery-${randomUUID()}`,
@@ -1372,10 +1386,11 @@ export async function deliverContinuations(
             await tx.cancel(key(actor, "outbox", entry.id));
           })
           .catch(() => {});
-        throw error;
+        failures.push(error);
       }
     }
     if (entries.length < 100) break;
     after = entries.at(-1)!.id;
   }
+  if (failures.length > 0) throw failures[0];
 }
