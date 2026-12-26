@@ -62,8 +62,8 @@ const test = base.extend<{ harness: string; handOffMs: number | undefined }>({
 const LONGEST = "JtbrONVWXdskzTIvWT3weDIfyq8us69uYb5abcd";
 
 /**
- * Wait until the page has drawn its boxes for its present size: a new height
- * makes it replace them all, fields included, once more in the next frame.
+ * Wait until the page has laid its boxes out for its present size: a new height
+ * makes it move them once more in the next frame.
  */
 const settled = (page: Page): Promise<void> =>
   page.evaluate(
@@ -267,6 +267,72 @@ for (const font of FONTS) {
     expect(given).toBeLessThanOrEqual(lines(1));
   });
 }
+
+test("what a person has typed stays when the page is laid out again", async ({
+  page,
+  harness,
+}) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.goto(harness);
+  await settled(page);
+  const field = page.getByRole("textbox");
+  await field.pressSequentially("octocat");
+  await field.press("ArrowLeft");
+  const place = (): Promise<string | null> =>
+    page.locator('[data-box="field:login"]').getAttribute("data-model");
+
+  const wide = await place();
+  await resize(page, 320, 900);
+  await settled(page);
+  expect(await place(), "the page was not laid out again").not.toBe(wide);
+  await expect(field).toHaveValue("octocat");
+  await expect(field).toBeFocused();
+  // The next letter goes where the person was, not at the end.
+  await page.keyboard.type("-");
+  await expect(field).toHaveValue("octoca-t");
+
+  await page.getByRole("button", { name: "Larger text" }).click();
+  await settled(page);
+  await expect(field).toHaveValue("octoca-t");
+  await page.locator('[data-box="action:continue"] button').click();
+  await expect(page.locator('[data-box="shows:target"]')).toHaveText(
+    "octoca-t",
+  );
+});
+
+test("an answered step stays answered when the page is laid out again", async ({
+  page,
+  harness,
+}) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.goto(harness);
+  await settled(page);
+  await page.getByRole("textbox").fill("octocat");
+  const sent: unknown[] = [];
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/advance", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await held;
+    await route.continue();
+  });
+  const place = (): Promise<string | null> =>
+    page.locator('[data-box="field:login"]').getAttribute("data-model");
+
+  const wide = await place();
+  const go = page.locator('[data-box="action:continue"] button');
+  await go.click();
+  const step = page.locator("ceremony-step");
+  await expect(step).toHaveAttribute("data-answered");
+  await page.setViewportSize({ width: 320, height: 900 });
+  await expect.poll(place, "the page was not laid out again").not.toBe(wide);
+  await expect(step).toHaveAttribute("data-answered");
+  await go.click({ force: true });
+
+  release();
+  await expect(page.locator('[data-box="shows:target"]')).toHaveText("octocat");
+  expect(sent).toHaveLength(1);
+});
 
 test("a page that finds the run busy asks again with the same answer", async ({
   page,
