@@ -100,7 +100,7 @@ for (const [font, account] of FONTS.flatMap((font) =>
     for (const scale of ["1", "1.5", "2"]) {
       await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
       await settled(page);
-      // Found and measured in one go: a redraw replaces the box, and one that
+      // Found and measured in one go: a new step replaces the box, and one that
       // is off the page measures nothing.
       const box = await page.evaluate(() => {
         const el = document.querySelector('[data-box="shows:target"]');
@@ -255,9 +255,12 @@ for (const font of FONTS) {
     expect(advance).toBeLessThanOrEqual(most);
 
     // The layout used it: a shown value has the lines it needs at that advance.
-    const value = await page
-      .locator('[data-box="shows:target"]')
-      .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }));
+    // Found and measured in one go: a box that a new step has replaced has no size.
+    const value = await page.evaluate(() => {
+      const el = document.querySelector('[data-box="shows:target"]');
+      if (el === null) throw new Error("the name is not on the page");
+      return { width: el.clientWidth, height: el.clientHeight };
+    });
     const lines = (spare: number): number =>
       Math.ceil(
         WIDEST.length / (Math.floor(value.width / (advance * 16)) - spare),
@@ -387,7 +390,7 @@ test("a page does not repeat an event in the world while the run is busy", async
 
 /**
  * Resize the page and wait until its boxes are drawn for the new width. The
- * title is found and read in one go: a redraw replaces it, and a poll does not
+ * title is found and read in one go: a new step replaces it, and a poll does not
  * try again after an element is lost between the two.
  */
 async function resize(page: Page, width: number, height: number) {
@@ -428,7 +431,7 @@ async function registerApp(
     "data-operator",
     "registerApp",
   );
-  // The page redraws its boxes once more, over whatever a test writes in them.
+  // The page places its boxes once more, over whatever a test sets on them.
   await settled(page);
 }
 
@@ -636,7 +639,7 @@ for (const font of FONTS) {
     /** Draw the body as one line of `count` characters, most of them narrow. */
     const line = (count: number): Promise<number> =>
       page.evaluate((length) => {
-        // Found and measured in one go: a redraw replaces the box, and one that
+        // Found and measured in one go: a new step replaces the box, and one that
         // is off the page has no lines.
         const body = document.querySelector<HTMLElement>('[data-box="body"]');
         if (body === null) throw new Error("the page has no body text");
@@ -757,7 +760,7 @@ test("a button's padding and border take exactly what the layout keeps for them"
   await registerApp(page, harness);
   for (const scale of ["1", "1.5", "2"]) {
     await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    // Found and measured in one go: a redraw in between replaces the buttons.
+    // Found and measured in one go: a new step in between replaces the buttons.
     const buttons = await page.locator("#stage").evaluate((stage) =>
       Array.from(stage.querySelectorAll("button"), (element) => {
         const style = getComputedStyle(element);
@@ -892,7 +895,7 @@ test("the labels of buttons in a row sit on one line at every text size", async 
   await registerApp(page, harness);
   for (const scale of ["1", "1.5"]) {
     await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    // Found and measured in one go: a redraw in between replaces the buttons.
+    // Found and measured in one go: a new step in between replaces the buttons.
     const labels = await page.locator("#stage").evaluate((stage) =>
       Array.from(stage.querySelectorAll("button"), (button) => {
         const range = document.createRange();
