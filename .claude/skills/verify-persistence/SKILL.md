@@ -47,7 +47,7 @@ Yes, if it changes any of these:
 To see what changed since the model was last confirmed, compare the covered files with the sync commit at the end of this skill:
 
 ```sh
-git diff b904b9b73fd69c7a014c4d7cf068aedd3c9f8e2b -- src/server/persistence
+git diff b72e15170e1d34899ae45e63da0f92c41f511a7d -- src/server/persistence
 ```
 
 Changes only to sealing, key validation, list paging, record kinds or error text do not touch the model. Of backup and restore the model has only what they do to claim rows and the lease base (rule 7); what they do to records and retired revisions is outside it (see Not covered). Decide this from the map in the README, not from a commit message.
@@ -113,8 +113,8 @@ Then run `verification/persistence/check.sh` and `node --no-warnings --import ts
 | --- | --- | --- |
 | `Fence.cfg` | `StaleFenceNeverCommits`, `LiveLeaseNeverTakenOver`, `ExpiredFenceNeverPasses`, `HeartbeatExtendsOnlyOwnLease` | `src/server/persistence/index.ts`: `now`, `fenceRow`, `assertFence`, `claim`, `heartbeat`, `cancel`, the `lock` suffix, `SQLiteCeremonyStore.transaction`, `PostgresCeremonyStore.transaction`, `PersistenceConflict`, `Fence`, the `ceremony_claims` table |
 | `RevisionNoDelete.cfg`, `FindingRevisionReused.cfg` | `StaleRevisionNeverWrites` | `src/server/persistence/index.ts`: `get`, `list`, `put`, `retired`, `create`, `delete`, `rotateRecords`, the `ceremony_records` and `ceremony_retired` tables. As writers with no lease: `rotateTenant` and `retainWithoutDemonstration` in `src/server/persistence/maintenance.ts`; `collect`, `complete` and `purgeExpired` in `src/server/persistence/collections.ts` |
-| `FindingHeartbeatWithoutRowLock.cfg`, `FindingClaimReturnsExpired.cfg`, `FindingRestoreReusesGeneration.cfg` | `HeartbeatExtendsOnlyOwnLease`, `ClaimNeverReturnsExpiredFence`, `RestoredStoreRefusesOldFences` | `heartbeat` (`index.ts:443-458`), `claim` (`:401-442`), `cancel` (`:460-467`), the lease base (`:110-131`, `:213-216`), the claim rows and lease base of `encryptedBackup` and `restoreEncryptedBackup` (`:575-711`). Findings F2, F3, F4, closed. |
-| `Broken*.cfg` | One rule each, expected to break | The line each switch names: `index.ts:243`, `:260`, `:262`, `:357`, `:416`; `:266-317` and `:373-378` (`BrokenNoRetiredRevision.cfg`); `:448-457` (`BrokenHeartbeatAnyGeneration.cfg`), `:415-418` and `:430-440` (`BrokenClaimReturnsExpired.cfg`), `:430-440` (`BrokenClaimLeaseNotAfterUpsert.cfg`), `:659-697` (`BrokenRestoreKeepsGeneration.cfg`), `:664-681` (`BrokenRestoreEpochNotFromClock.cfg`) |
+| `FindingHeartbeatWithoutRowLock.cfg`, `FindingClaimReturnsExpired.cfg`, `FindingRestoreReusesGeneration.cfg` | `HeartbeatExtendsOnlyOwnLease`, `ClaimNeverReturnsExpiredFence`, `RestoredStoreRefusesOldFences` | `heartbeat` (`index.ts:445-460`), `claim` (`:403-444`), `cancel` (`:462-469`), the lease base (`:112-133`, `:215-218`), the claim rows and lease base of `encryptedBackup` and `restoreEncryptedBackup` (`:577-713`). Findings F2, F3, F4, closed. |
+| `Broken*.cfg` | One rule each, expected to break | The line each switch names: `index.ts:245`, `:262`, `:264`, `:359`, `:418`; `:268-319` and `:375-380` (`BrokenNoRetiredRevision.cfg`); `:450-459` (`BrokenHeartbeatAnyGeneration.cfg`), `:417-420` and `:432-442` (`BrokenClaimReturnsExpired.cfg`), `:432-442` (`BrokenClaimLeaseNotAfterUpsert.cfg`), `:661-699` (`BrokenRestoreKeepsGeneration.cfg`), `:666-683` (`BrokenRestoreEpochNotFromClock.cfg`) |
 | `Chart.cfg` | All four | The same code, as a small model for `chart.mmd` |
 | `replay.mts` | Not a model check. Replays the recorded paths against the real stores. | `SQLiteCeremonyStore`, `PostgresCeremonyStore`, and the text of the first five lines above. The paths of rules 5, 6 and 7 are not yet blocks of it; `tests/persistence-revision.test.ts` runs them. |
 
@@ -124,7 +124,7 @@ Not covered: what a worker does between transactions; what `encryptedBackup` and
 
 ## Sync commit
 
-`b904b9b73fd69c7a014c4d7cf068aedd3c9f8e2b`
+`b72e15170e1d34899ae45e63da0f92c41f511a7d`
 
 At this commit the model was confirmed, line by line, to describe the covered code, `check.sh` gave the recorded results, and `replay.mts` printed `same` on every line. The covered files last changed in that commit.
 

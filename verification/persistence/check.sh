@@ -20,18 +20,18 @@ FindingRevisionReused|holds|rule 4 on the code as written, records deleted and c
 FindingHeartbeatWithoutRowLock|holds|rule 5 without the row lock: the heartbeat UPDATE keeps to its own lease
 FindingClaimReturnsExpired|holds|rule 6 on the code as written: a slow claim returns no expired fence
 FindingRestoreReusesGeneration|holds|rule 7 on the code as written: a restore reuses no generation an old fence names
-BrokenHeartbeatAnyGeneration|HeartbeatExtendsOnlyOwnLease|broken variant, index.ts:448-457
-BrokenClaimReturnsExpired|ClaimNeverReturnsExpiredFence|broken variant, index.ts:415-418 and :430-440
-BrokenClaimLeaseNotAfterUpsert|ClaimNeverReturnsExpiredFence|broken variant, index.ts:430-440
-BrokenRestoreKeepsGeneration|RestoredStoreRefusesOldFences|broken variant, index.ts:659-697
-BrokenRestoreEpochNotFromClock|RestoredStoreRefusesOldFences|broken variant, index.ts:664-681
-BrokenNoGenerationCheck|StaleFenceNeverCommits|broken variant, index.ts:260
-BrokenNoRowLock|StaleFenceNeverCommits|broken variant, index.ts:243
-BrokenNoGenerationBump|StaleFenceNeverCommits|broken variant, index.ts:416
-BrokenClaimLiveLease|LiveLeaseNeverTakenOver|broken variant, index.ts:416
-BrokenNoExpiryCheck|ExpiredFenceNeverPasses|broken variant, index.ts:262
-BrokenNoRevisionCheck|StaleRevisionNeverWrites|broken variant, index.ts:357
-BrokenNoRetiredRevision|StaleRevisionNeverWrites|broken variant, index.ts:373-378 and :266-317 (F1)
+BrokenHeartbeatAnyGeneration|HeartbeatExtendsOnlyOwnLease|broken variant, index.ts:450-459
+BrokenClaimReturnsExpired|ClaimNeverReturnsExpiredFence|broken variant, index.ts:417-420 and :432-442
+BrokenClaimLeaseNotAfterUpsert|ClaimNeverReturnsExpiredFence|broken variant, index.ts:432-442
+BrokenRestoreKeepsGeneration|RestoredStoreRefusesOldFences|broken variant, index.ts:661-699
+BrokenRestoreEpochNotFromClock|RestoredStoreRefusesOldFences|broken variant, index.ts:666-683
+BrokenNoGenerationCheck|StaleFenceNeverCommits|broken variant, index.ts:262
+BrokenNoRowLock|StaleFenceNeverCommits|broken variant, index.ts:245
+BrokenNoGenerationBump|StaleFenceNeverCommits|broken variant, index.ts:418
+BrokenClaimLiveLease|LiveLeaseNeverTakenOver|broken variant, index.ts:418
+BrokenNoExpiryCheck|ExpiredFenceNeverPasses|broken variant, index.ts:264
+BrokenNoRevisionCheck|StaleRevisionNeverWrites|broken variant, index.ts:359
+BrokenNoRetiredRevision|StaleRevisionNeverWrites|broken variant, index.ts:375-380 and :268-319 (F1)
 '
 
 configs=$(printf '%s\n' "$table" | cut -d'|' -f1)

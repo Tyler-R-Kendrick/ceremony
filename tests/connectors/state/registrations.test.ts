@@ -39,7 +39,10 @@ test("the registration kind is additive to the persistence kinds", () => {
   // Appended, never reordered: the kinds before it keep their positions.
   const at = recordKinds.indexOf("connector-oauth-registration");
   assert.equal(at, 34);
-  assert.deepEqual(recordKinds.slice(at + 1), ["kernel-journal"]);
+  assert.deepEqual(recordKinds.slice(at + 1), [
+    "kernel-journal",
+    "kernel-vault",
+  ]);
 });
 
 test("registrations are insert-only, tenant-scoped and encrypted at rest", async (t) => {

@@ -7,8 +7,8 @@
 (* that no other transaction can come between.  The PostgreSQL backend     *)
 (* runs at READ COMMITTED, so two transactions do interleave there; what   *)
 (* keeps a fenced transaction whole is the row lock that assertFence       *)
-(* takes with SELECT ... FOR UPDATE (index.ts:243, :252).  The SQLite      *)
-(* backend runs each transaction under BEGIN IMMEDIATE (index.ts:492), so  *)
+(* takes with SELECT ... FOR UPDATE (index.ts:245, :254).  The SQLite      *)
+(* backend runs each transaction under BEGIN IMMEDIATE (index.ts:494), so  *)
 (* its runs are the runs of this model in which a transaction's steps      *)
 (* come one right after the other.                                         *)
 (*                                                                         *)
@@ -29,39 +29,39 @@ CONSTANTS
                      \* hold no lease; FALSE only for the small chart model
     Restores,        \* scope: TRUE adds one encryptedBackup of the store and
                      \* two restoreEncryptedBackup of it, each into a fresh
-                     \* database (index.ts:575-640, :642-711), while the
+                     \* database (index.ts:577-642, :644-713), while the
                      \* workers keep the fences they hold
 
     \* Each switch below is TRUE in the code as written.  FALSE removes one
     \* check, to show that a rule can fail (the Broken*.cfg files).
-    CheckGeneration,      \* index.ts:260  Number(row.generation) !== fence.generation
-    CheckExpiry,          \* index.ts:262  Number(row.expires) <= (await now())
-    LockFenceRow,         \* index.ts:243  " FOR UPDATE" on the claim row read
-    ClaimOnlyExpired,     \* index.ts:416  WHERE ceremony_claims.expires<=$6
-    ClaimBumpsGeneration, \* index.ts:416  generation=ceremony_claims.generation+1
-    CheckRevision,        \* index.ts:357  AND revision=$6   (and :367 for delete)
-    KeepRetired,          \* index.ts:373-378  delete keeps the last revision in
+    CheckGeneration,      \* index.ts:262  Number(row.generation) !== fence.generation
+    CheckExpiry,          \* index.ts:264  Number(row.expires) <= (await now())
+    LockFenceRow,         \* index.ts:245  " FOR UPDATE" on the claim row read
+    ClaimOnlyExpired,     \* index.ts:418  WHERE ceremony_claims.expires<=$6
+    ClaimBumpsGeneration, \* index.ts:418  generation=ceremony_claims.generation+1
+    CheckRevision,        \* index.ts:359  AND revision=$6   (and :369 for delete)
+    KeepRetired,          \* index.ts:375-380  delete keeps the last revision in
                           \* ceremony_retired, and create starts above it
-                          \* (index.ts:266-317)
-    HeartbeatMatchesFence, \* index.ts:448-457  the heartbeat UPDATE changes
+                          \* (index.ts:268-319)
+    HeartbeatMatchesFence, \* index.ts:450-459  the heartbeat UPDATE changes
                            \* the row only where generation and worker are the
                            \* fence's (AND generation=$5 AND worker=$6), and a
                            \* heartbeat that changes no row is a
                            \* PersistenceConflict
-    ClaimLeaseFromUpsert,  \* index.ts:415-418  the lease the upsert's UPDATE
+    ClaimLeaseFromUpsert,  \* index.ts:417-420  the lease the upsert's UPDATE
                            \* writes runs from the database clock when the
                            \* row is written (${clock}+$5), not from `time`
-    ClaimLeaseAfterUpsert, \* index.ts:430-440  once the upsert holds the row,
+    ClaimLeaseAfterUpsert, \* index.ts:432-442  once the upsert holds the row,
                            \* claim() sets the lease again from the database
                            \* clock (UPDATE ... SET expires=${clock}+$4), so
                            \* an INSERT that computed its expiry before it
                            \* waited does not decide the lease
-    RestoreBumpsGeneration, \* index.ts:659-697  the restored store's lease
+    RestoreBumpsGeneration, \* index.ts:661-699  the restored store's lease
                            \* base is above every generation of the store the
                            \* backup came from, and every generation it hands
-                           \* out is that base plus a count (index.ts:216,
-                           \* :416, :464, :697)
-    RestoreEpochFromClock  \* index.ts:664-681  the restored store's lease
+                           \* out is that base plus a count (index.ts:218,
+                           \* :418, :466, :699)
+    RestoreEpochFromClock  \* index.ts:666-683  the restored store's lease
                            \* epoch is the second of the database clock the
                            \* restore runs in, once that is above the epoch of
                            \* the store the backup came from; not the
@@ -70,23 +70,23 @@ CONSTANTS
 
 VARIABLES
     \* ---- the database ----
-    now,      \* the database clock, read by now() (index.ts:244-248)
-    claim,    \* the ceremony_claims row of the key (index.ts:206-209)
+    now,      \* the database clock, read by now() (index.ts:246-250)
+    claim,    \* the ceremony_claims row of the key (index.ts:208-211)
     lock,     \* which process's open transaction holds the row lock on `claim`
-    rec,      \* the ceremony_records row of the key (index.ts:203-205)
+    rec,      \* the ceremony_records row of the key (index.ts:205-207)
     retired,  \* the ceremony_retired row of the key: the revision its record
-              \* had when it was deleted (index.ts:210-212)
+              \* had when it was deleted (index.ts:212-214)
     life,     \* 0: the store the workers started on; 1 and 2: the fresh
               \* databases that the first and the second
-              \* restoreEncryptedBackup filled (index.ts:642-711)
+              \* restoreEncryptedBackup filled (index.ts:644-713)
     leaseEpoch, \* the lease epoch of the store in use: the row of
-                \* ceremony_lease_base over leaseSpan, or 0 (index.ts:216)
-    backedUp, \* TRUE once encryptedBackup ran (index.ts:575-640)
+                \* ceremony_lease_base over leaseSpan, or 0 (index.ts:218)
+    backedUp, \* TRUE once encryptedBackup ran (index.ts:577-642)
     backup,   \* the ceremony_claims row of the key in that backup
     \* ---- each worker process ----
     pc,        \* where the process is (see PcValues)
-    fence,     \* the Fence that claim() returned to it (index.ts:69, :441)
-    clockRead, \* `time` in claim(): the clock value it read (index.ts:405)
+    fence,     \* the Fence that claim() returned to it (index.ts:71, :443)
+    clockRead, \* `time` in claim(): the clock value it read (index.ts:407)
     seen,      \* the StoredRecord it last read; its expectedRevision
     \* ---- ghosts: history the rules are stated on; no code stores these ----
     epoch,      \* how many times the lease changed hands (claim or cancel)
@@ -130,18 +130,18 @@ PcValues == {
 \* The `worker` argument of claim().
 WorkerOf(p) == IF SharedIdentity THEN "same-workload" ELSE p
 
-\* The store's lease base: its lease epoch times leaseSpan (index.ts:126,
-\* :216).  In the code a generation is the base plus a count of the key's
+\* The store's lease base: its lease epoch times leaseSpan (index.ts:128,
+\* :218).  In the code a generation is the base plus a count of the key's
 \* claims and cancels below leaseSpan, and a claim that would reach it is
-\* refused (index.ts:416, :419-428); here the count of a store stays at most
+\* refused (index.ts:418, :421-430); here the count of a store stays at most
 \* MaxEpoch, so Span = MaxEpoch + 1 stands for leaseSpan and that refusal
 \* never comes up.
 Span == MaxEpoch + 1
 LeaseBase == leaseEpoch * Span
-\* The lease epoch a restore gives the fresh store (index.ts:659-681).  A
+\* The lease epoch a restore gives the fresh store (index.ts:661-683).  A
 \* store that was never restored has epoch 0, and the backup here is always
 \* of that store.  The restore reads the second of the database clock, here
-\* `now`, and waits until it is above the source's epoch (index.ts:673-680).
+\* `now`, and waits until it is above the source's epoch (index.ts:675-682).
 \* With RestoreEpochFromClock FALSE the epoch is the source's epoch + 1, the
 \* same for both restores; with RestoreBumpsGeneration FALSE the restored
 \* store keeps epoch 0.
@@ -151,8 +151,8 @@ RestoredEpoch == IF ~RestoreBumpsGeneration THEN 0
 \* Every generation a row can hold.
 Generations == 0..((MaxNow + 1) * Span)
 
-\* The row that cancel() leaves (index.ts:460-467): a key with no row gets
-\* the base + 1 (index.ts:464).
+\* The row that cancel() leaves (index.ts:462-469): a key with no row gets
+\* the base + 1 (index.ts:466).
 Cancelled == [generation |-> IF claim = NoClaim THEN LeaseBase + 1
                              ELSE claim.generation + 1,
               worker     |-> "cancelled",
@@ -160,17 +160,17 @@ Cancelled == [generation |-> IF claim = NoClaim THEN LeaseBase + 1
 
 Unlock(p) == IF lock = p THEN NoLock ELSE lock
 
-\* put(key, value, null) (index.ts:266-317): the new record starts one
+\* put(key, value, null) (index.ts:268-319): the new record starts one
 \* above the revision the key's record had when it was deleted, and the
 \* ceremony_retired row goes.  The statements of create are one step: the
 \* INSERT waits for a transaction that is deleting the key, and once it
 \* holds the new row no other transaction can delete the key, so the second
-\* read of ceremony_retired (index.ts:298) sees every delete of the key that
+\* read of ceremony_retired (index.ts:300) sees every delete of the key that
 \* committed before the record exists.
 CreatedRevision == IF KeepRetired THEN retired + 1 ELSE 1
 RetiredAfterCreate == 0
-\* delete(key, revision) (index.ts:363-379): the row goes, and its revision
-\* stays in ceremony_retired.  The upsert at index.ts:375-378 keeps the higher
+\* delete(key, revision) (index.ts:365-381): the row goes, and its revision
+\* stays in ceremony_retired.  The upsert at index.ts:377-380 keeps the higher
 \* of two revisions, but a key with a record has no retired row, because
 \* create removes it, so the delete always writes the record's revision.
 RetiredAfterDelete == IF KeepRetired THEN rec.revision ELSE 0
@@ -240,7 +240,7 @@ ClockTicks ==
     /\ UNCHANGED <<claim, lock, rec, retired, store, local, ghosts>>
 
 \* tx.get / tx.list in a transaction of their own, or early in a longer one
-\* (index.ts:328-346, :380-400).  The process keeps the revision it read and
+\* (index.ts:330-348, :382-402).  The process keeps the revision it read and
 \* passes it to a later put/delete, as src/server/agent/workflow-api.ts does
 \* with row.revision (:31-38 read, :70 write).
 ReadRecord(p) ==
@@ -249,7 +249,7 @@ ReadRecord(p) ==
     /\ seen' = [seen EXCEPT ![p] = rec]
     /\ UNCHANGED <<db, pc, fence, clockRead, ghosts>>
 
-\* claim(), first statement: `const time = await now()` (index.ts:405).
+\* claim(), first statement: `const time = await now()` (index.ts:407).
 ClaimReadsClock(p) ==
     /\ pc[p] = "idle"
     /\ epoch < MaxEpoch
@@ -259,8 +259,8 @@ ClaimReadsClock(p) ==
 
 \* claim(), second and third statements, and the COMMIT of its transaction:
 \* the upsert INSERT ... ON CONFLICT DO UPDATE ... WHERE expires<=$6
-\* RETURNING generation (index.ts:415-418), then the UPDATE that sets the
-\* lease from the clock (index.ts:430-440).  The upsert waits while another
+\* RETURNING generation (index.ts:417-420), then the UPDATE that sets the
+\* lease from the clock (index.ts:432-442).  The upsert waits while another
 \* transaction holds the row, then decides on the row as committed.  From
 \* the upsert to the COMMIT this transaction holds the row, and an
 \* uncommitted upsert is not visible to anyone, so upsert, UPDATE and COMMIT
@@ -315,14 +315,14 @@ ClaimUpsert(p) ==
                               staleFenceCommitted, expiredFencePassed,
                               staleRevisionWrote, foreignLeaseExtended,
                               oldFencePassedRestore, restoreEpoch, restoredAt>>
-          ELSE \* no row returned: PersistenceConflict (index.ts:428)
+          ELSE \* no row returned: PersistenceConflict (index.ts:430)
                /\ pc' = [pc EXCEPT ![p] = "idle"]
                /\ clockRead' = [clockRead EXCEPT ![p] = 0]
                /\ UNCHANGED <<db, fence, seen, ghosts>>
 
 \* assertFence(): read the claim row and take its row lock, then compare it
-\* with the fence and the clock (index.ts:256-265).  It opens the fenced
-\* transaction of heartbeat() (index.ts:445) and of every fenced commit
+\* with the fence and the clock (index.ts:258-267).  It opens the fenced
+\* transaction of heartbeat() (index.ts:447) and of every fenced commit
 \* (workflow-api.ts:69, connectors/state/effects.ts:252, hosted/a2h.ts:66, :81).
 \* The lock stays until that transaction ends.
 AssertFence(p) ==
@@ -345,7 +345,7 @@ AssertFence(p) ==
                               staleFenceCommitted, liveLeaseTakenOver,
                               staleRevisionWrote, foreignLeaseExtended,
                               expiredFenceReturned, restoreEpoch, restoredAt>>
-          ELSE \* PersistenceConflict (index.ts:264): the lease is lost, the
+          ELSE \* PersistenceConflict (index.ts:266): the lease is lost, the
                \* transaction rolls back, the process stops using the fence
                /\ pc' = [pc EXCEPT ![p] = "idle"]
                /\ fence' = [fence EXCEPT ![p] = NoFence]
@@ -354,11 +354,11 @@ AssertFence(p) ==
                               restoreEpoch, restoredAt>>
 
 \* heartbeat(), after its assertFence: UPDATE ceremony_claims SET expires
-\* ... AND generation=$5 AND worker=$6 (index.ts:448-457), then COMMIT.  The
+\* ... AND generation=$5 AND worker=$6 (index.ts:450-459), then COMMIT.  The
 \* UPDATE changes the row only where it is still the fence's lease, so it
 \* keeps to the fence's own lease also where no row lock keeps the row still
 \* (rule 5); a heartbeat that changes no row is a PersistenceConflict
-\* (index.ts:457).  With HeartbeatMatchesFence FALSE the UPDATE names the key
+\* (index.ts:459).  With HeartbeatMatchesFence FALSE the UPDATE names the key
 \* only, and only the row lock of assertFence keeps that row the fence's own.
 HeartbeatExtends(p) ==
     /\ pc[p] = "asserted"
@@ -387,9 +387,9 @@ HeartbeatExtends(p) ==
                               epoch, nextWrite, flags, restoreEpoch, restoredAt>>
 
 \* The rest of a fenced commit, after its assertFence, up to COMMIT:
-\*   write   - tx.put (index.ts:347-362) or tx.delete (index.ts:363-379) with
+\*   write   - tx.put (index.ts:349-364) or tx.delete (index.ts:365-381) with
 \*             the revision the process read, or nothing;
-\*   release - tx.cancel on the same key (index.ts:460-467), or not.
+\*   release - tx.cancel on the same key (index.ts:462-469), or not.
 \* workflow-api.ts:68-73 is put-or-nothing with release; a2h.ts:80-84 is put
 \* without release; a2h.ts:65-68 is release alone.  An uncommitted write is
 \* not visible to anyone and holds its row, so the statements and the COMMIT
@@ -402,8 +402,8 @@ FencedCommit(p, write, release) ==
     /\ write = "put" => nextWrite < MaxWrites
     /\ release => epoch < MaxEpoch
     /\ LET expected == seen[p].revision     \* 0 is expectedRevision = null
-           \* INSERT ... ON CONFLICT DO NOTHING (index.ts:288) when null,
-           \* UPDATE/DELETE ... AND revision=$n (index.ts:357, :367) otherwise
+           \* INSERT ... ON CONFLICT DO NOTHING (index.ts:290) when null,
+           \* UPDATE/DELETE ... AND revision=$n (index.ts:359, :369) otherwise
            rowMatches ==
                IF expected = 0 THEN rec = NoRecord
                ELSE /\ rec # NoRecord
@@ -435,15 +435,15 @@ FencedCommit(p, write, release) ==
                       (staleRevisionWrote \/ (write # "nothing" /\ seen[p] # rec))
                /\ UNCHANGED <<now, store, clockRead, liveLeaseTakenOver,
                               expiredFencePassed, newFlags, restoreEpoch, restoredAt>>
-          ELSE \* PersistenceConflict (index.ts:297, :360, :372), then ROLLBACK
-               \* (index.ts:523, :758): nothing is written, the lease stays
+          ELSE \* PersistenceConflict (index.ts:299, :362, :374), then ROLLBACK
+               \* (index.ts:525, :760): nothing is written, the lease stays
                /\ pc' = [pc EXCEPT ![p] = "working"]
                /\ lock' = Unlock(p)
                /\ UNCHANGED <<now, claim, rec, retired, store, fence, clockRead,
                               seen, ghosts>>
 
 \* tx.cancel(key) by a caller that holds no fence, such as a person
-\* cancelling the run (src/server/commands.ts:436).  One upsert (index.ts:464).
+\* cancelling the run (src/server/commands.ts:436).  One upsert (index.ts:466).
 CancelKey ==
     /\ lock = NoLock
     /\ epoch < MaxEpoch
@@ -455,7 +455,7 @@ CancelKey ==
                    restoreEpoch, restoredAt>>
 
 \* The process stops or restarts: its open transaction rolls back
-\* (index.ts:523, :758) and what it held in memory is gone.  The claim row
+\* (index.ts:525, :760) and what it held in memory is gone.  The claim row
 \* stays as it is until it expires.
 ProcessRestarts(p) ==
     /\ WithEnvironment
@@ -473,7 +473,7 @@ ProcessRestarts(p) ==
 \* always carry the current revision.  They make what a process read stale.
 \*   create  - tx.put(key, value, null), e.g. collections.ts:134
 \*   rewrite - rotateRecords: tx.list then tx.put(record.revision)
-\*             (index.ts:778-786, maintenance.ts:47-56)
+\*             (index.ts:780-788, maintenance.ts:47-56)
 \*   delete  - tx.get/list then tx.delete(record.revision)
 \*             (maintenance.ts:71-100, collections.ts:214-232, :248-268)
 OtherWriterCreates ==
@@ -507,10 +507,10 @@ OtherWriterDeletes ==
     /\ retired' = RetiredAfterDelete
     /\ UNCHANGED <<now, claim, lock, store, local, ghosts>>
 
-\* encryptedBackup() (index.ts:575-640): one transaction that locks every
-\* table (index.ts:723), so no transaction of a worker is open, and that
-\* refuses a live lease (index.ts:577-580).  It copies the claim row's
-\* generation (index.ts:597-606) and the store's lease base (index.ts:618-634).
+\* encryptedBackup() (index.ts:577-642): one transaction that locks every
+\* table (index.ts:725), so no transaction of a worker is open, and that
+\* refuses a live lease (index.ts:579-582).  It copies the claim row's
+\* generation (index.ts:599-608) and the store's lease base (index.ts:620-636).
 TakeBackup ==
     /\ Restores
     /\ ~backedUp
@@ -522,14 +522,14 @@ TakeBackup ==
     /\ UNCHANGED <<now, claim, lock, rec, retired, life, leaseEpoch, local, ghosts>>
 
 \* restoreEncryptedBackup() of the one backup into a fresh database
-\* (index.ts:642-711), which the workers then use with the fences they still
+\* (index.ts:644-713), which the workers then use with the fences they still
 \* hold.  It runs twice at most: the first restored store can be lost before
 \* anyone backs it up, and the same backup restored again, while workers
 \* still hold fences of the first restored store.  The workers can go on
 \* claiming on a store after the backup, so their fences can name
 \* generations the backup never saw.  The restore writes the new lease base
-\* (index.ts:659-688) and each claim row of the backup with the base + 1,
-\* worker 'restored' and expires 0 (index.ts:694-697); a key with no row in
+\* (index.ts:661-690) and each claim row of the backup with the base + 1,
+\* worker 'restored' and expires 0 (index.ts:696-699); a key with no row in
 \* the backup has none, and its first claim or cancel starts at the base + 1.
 \* With RestoreBumpsGeneration FALSE the row is at the backup's generation + 1
 \* and the base stays 0.  Records are left as they are: rule 7 is about the
@@ -542,7 +542,7 @@ RestoreBackup ==
     \* restore runs in a later second of the clock than the first.
     /\ life = 1 => now > restoredAt
     \* The restore waits until the second of the clock is above the source's
-    \* epoch, 0 (index.ts:673-680).
+    \* epoch, 0 (index.ts:675-682).
     /\ RestoreBumpsGeneration /\ RestoreEpochFromClock => now > 0
     /\ epoch < MaxEpoch
     /\ lock = NoLock
