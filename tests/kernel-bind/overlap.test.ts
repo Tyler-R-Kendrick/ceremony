@@ -1,13 +1,17 @@
 /** Two runs of one person that come to the same step at the same moment. */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { storeJournal } from "../../src/kernel/store/index.js";
 import {
   asked,
   assertTaken,
+  formOf,
   type Host,
   MINUTE,
   open,
   RUNS,
+  TENANT,
   withApp,
 } from "./host.js";
 import { finish, gate, givenUpOn } from "./person.js";
@@ -257,7 +261,8 @@ test("a trade whose caller was given up on ends no trade but its own", async (t)
   await out.waiting;
   // The first caller comes to its end while the second one's trade is out.
   lost.release();
-  await first;
+  // Its run has the code still, and goes on with it later.
+  assertTaken(await first, a.runId);
   const busy = await third.get(back);
   assert.equal(busy.status, 409);
   assert.match(await busy.text(), /Load this page again/);
@@ -474,4 +479,73 @@ test("a return that GitHub does not confirm for now says so, and is taken later"
   assert.match(await silent.text(), /GitHub did not answer/);
   assertTaken(await browser.get(back), runId);
   assert.equal((await browser.state(runId)).status, "success");
+});
+
+test("wherever another caller has the run of a return, the code is taken or the person is told to come again", async (t) => {
+  // The other caller goes in a moment, or stays until the person was answered.
+  for (const stays of [false, true]) {
+    if (stays) hurry(t);
+    const seen = new Set<string>();
+    for (let at = 0; ; at += 1) {
+      const host = open(t);
+      const browser = host.as();
+      const { runId } = await browser.begin();
+      const back = host.github.create(await browser.page(runId));
+      let release = async (): Promise<void> => {};
+      const met = await interrupted(
+        host,
+        at,
+        () => browser.get(back),
+        async () => {
+          const journal = storeJournal(host.store, { tenant: TENANT, runId });
+          const lease = await journal.hold?.(randomUUID());
+          // There is none where the return has the run itself.
+          if (lease !== undefined) {
+            release = () => lease.release();
+            if (!stays) setTimeout(() => void release(), 50);
+          }
+          return new Response();
+        },
+      );
+      if (met === undefined) break;
+      const first = await said(met.around);
+      seen.add(first);
+      await release();
+      if (first === "busy") {
+        assert.ok(stays, `at ${at}`);
+        assertTaken(await browser.get(back), runId);
+      }
+      asked(await browser.state(runId), "installApp");
+      assert.equal(host.github.conversions, 1, `at ${at}`);
+    }
+    assert.deepEqual([...seen].sort(), stays ? ["busy", "taken"] : ["taken"]);
+  }
+});
+
+test("wherever a session begins twice at once, it has one run", async (t) => {
+  for (let at = 0; ; at += 1) {
+    const host = open(t);
+    const browser = host.as();
+    const once = () => browser.post(RUNS, {});
+    const met = await interrupted(host, at, once, once);
+    if (met === undefined) {
+      assert.ok(at > 3, String(at));
+      break;
+    }
+    const ids = [];
+    for (const response of [met.around, met.between]) {
+      assert.equal(response.status, 200, `at ${at}`);
+      ids.push(((await response.json()) as { runId: string }).runId);
+    }
+    const { runId } = await browser.begin();
+    assert.deepEqual(ids, [runId, runId], `at ${at}`);
+  }
+});
+
+test("however often the page of a request is loaded, its hand-off has one state", async (t) => {
+  const host = open(t);
+  const browser = host.as();
+  const { runId } = await browser.begin();
+  const { state } = formOf(await browser.page(runId));
+  assert.equal(formOf(await browser.page(runId)).state, state);
 });
