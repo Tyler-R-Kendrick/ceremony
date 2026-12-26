@@ -132,6 +132,13 @@ export interface TeachingRuntimeOptions {
   arazzoCatalog?: (
     actor: ActorContext,
   ) => Promise<OperationBindingCatalogInput>;
+  /**
+   * Whether a new run may have steps in a context of this provider and profile.
+   * Asked for the run and for each connector a step is placed under, before the
+   * run exists. A run there is already goes on whatever the answer. Absent, a
+   * run may begin in every context.
+   */
+  begins?(context: Pick<RunContext, "provider" | "profile">): boolean;
   authoringSearch?: ProviderSearch;
   authoringFetch?: typeof fetch;
   accountStatus?: (
@@ -364,6 +371,11 @@ export function createTeachingRuntime(options: TeachingRuntimeOptions) {
         connectorId: other,
       });
     }
+    if (
+      options.begins &&
+      ![runContext, ...contexts.values()].every(options.begins)
+    )
+      throw new AuthorizationError("denied");
     const nodes: RunPlanNode[] = checked.leaves.map((n) => {
       const context = n.connector ? contexts.get(n.connector) : undefined;
       return {
