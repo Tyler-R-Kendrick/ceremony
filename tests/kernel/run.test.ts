@@ -558,17 +558,18 @@ test("a caller that comes to finish changes already made does not make them agai
   const secondLooked = signal();
   const cleared = signal();
   void call({
-    delete: async (name) => {
+    delete: async (name, ...rest) => {
       const last = isStage(name) && !values.has("key");
       if (last) {
         firstIsLast.fire();
         await secondLooked.fired;
       }
-      await inner.delete(name);
+      const done = await inner.delete(name, ...rest);
       if (last) {
         cleared.fire();
         await new Promise(() => {});
       }
+      return done;
     },
   });
   await firstIsLast.fired;
@@ -590,12 +591,12 @@ test("a caller that comes to finish changes already made does not make them agai
       }
       return value;
     },
-    delete: async (name) => {
+    delete: async (name, ...rest) => {
       if (name === "key") {
         changing.fire();
         await goOn.fired;
       }
-      await inner.delete(name);
+      return inner.delete(name, ...rest);
     },
   });
   await Promise.race([changing.fired, second]);
@@ -1212,4 +1213,109 @@ test("declarations the interpreter cannot honour are refused before any run", ()
     goal: [],
   };
   assert.throws(() => defineCeremony(broken as never), /at least one goal/);
+});
+
+/** A price only its maker's reply carries, shown to the person who approves it. */
+const approving = (idempotent: boolean) =>
+  defineCeremony({
+    id: "approving",
+    title: "approving",
+    facts: {
+      price: fact({ description: "", value: of<string>(), longest: 20 }),
+      payment: fact({
+        description: "",
+        value: of<string>(z.string()),
+        observable: true,
+        discoverable: true,
+      }),
+    },
+    operators: {
+      quote: operator({
+        description: "",
+        establishes: ["price"],
+        actor: "machine",
+        idempotent: true,
+        outcomes: { quoted: established("") },
+      }),
+      approve: operator({
+        description: "",
+        establishes: ["payment"],
+        requires: ["price"],
+        actor: "human",
+        idempotent,
+        outcomes: { approved: established("") },
+        interface: {
+          title: "Approve",
+          body: "The price is below.",
+          shows: ["price"],
+          actions: [
+            {
+              id: "approve",
+              label: "Approve",
+              outcome: "approved",
+              emphasis: "primary",
+            },
+          ],
+        },
+      }),
+    },
+    goal: ["payment"],
+  }) as unknown as Ceremony;
+
+/** A run of `approving` that has just opened its page. */
+async function opened(idempotent: boolean) {
+  const values = new Map<string, unknown>();
+  let quotes = 0;
+  const deps = {
+    runId: "run",
+    journal: memoryJournal(),
+    vault: memoryVault(values),
+    adapters: {
+      probes: { payment: async () => ({ held: false }) },
+      operators: {
+        quote: async () => {
+          quotes += 1;
+          return { outcome: "quoted", values: { price: `price ${quotes}` } };
+        },
+      },
+    } as never,
+  };
+  const call = (answer?: HumanAnswer) =>
+    advance(approving(idempotent), deps, answer);
+  const page = await call();
+  assert.ok(page.status === "awaiting");
+  assert.deepEqual(page.request.shows, { price: "price 1" });
+  return { values, call, page };
+}
+
+test("a page shown again shows what it did when it opened, though the vault has dropped the value", async () => {
+  for (const idempotent of [true, false]) {
+    const { values, call, page } = await opened(idempotent);
+    values.delete("price");
+    for (let time = 0; time < 3; time += 1) {
+      assert.deepEqual(await call(), page);
+    }
+    const done = await call({
+      requestId: page.request.requestId,
+      action: "approve",
+      values: { payment: "paid" },
+    });
+    assert.equal(done.status, "success");
+    // Nothing the page showed is kept once it is closed.
+    assert.deepEqual([...values], [["payment", "paid"]]);
+  }
+});
+
+test("a page is never shown without a value, though the vault has dropped everything", async () => {
+  const { values, call } = await opened(true);
+  values.clear();
+  const again = await call();
+  assert.ok(again.status === "awaiting", again.status);
+  assert.match(String(again.request.shows.price), /^price \d$/);
+  const done = await call({
+    requestId: again.request.requestId,
+    action: "approve",
+    values: { payment: "paid" },
+  });
+  assert.equal(done.status, "success");
 });

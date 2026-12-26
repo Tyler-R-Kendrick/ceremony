@@ -197,9 +197,9 @@ async function asked() {
   /** `vault`, with `before` run ahead of each value it is given. */
   const putting = (before: (name: string) => Promise<void>): Vault => ({
     ...vault,
-    put: async (name, value) => {
+    put: async (name, value, over) => {
       await before(name);
-      await vault.put(name, value);
+      return vault.put(name, value, over);
     },
   });
   return { base, values, chosen, putting };
