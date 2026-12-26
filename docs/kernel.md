@@ -660,7 +660,9 @@ connector binds one to a provider by supplying adapters for its machine steps.
 `src/server/kernel/github.ts` has those of the two GitHub flows: each step is one
 request with a time limit well under the lease, and
 `tests/contracts/kernel-github.test.ts` has an answer for every outcome a step
-declares. No flow is bound to a live provider yet.
+declares. `probes.ts` beside it asks GitHub what is true now, and `routes.ts`
+binds GitHub App access to a browser ([below](#the-github-routes)). GitHub user
+access is bound to no host, and no other flow to a live provider.
 
 Every family in [the auth catalog](auth-catalog.md) has a declaration.
 `tests/kernel/flows.test.ts` states what each one promises: every ending and the
@@ -730,6 +732,44 @@ are the ones that end with an OAuth access token: authorization code, device,
 client credentials, token exchange, JWT assertion and MCP authorization.
 `asking` refuses any other flow.
 
+## The GitHub routes
+
+A deployment with `CEREMONY_KERNEL_GITHUB=1` serves GitHub App access on the
+kernel under `/api/v1/kernel/github/`, beside the path that was there before,
+which does not change. An embedded host passes `kernelGitHub: true` to
+`createGitHubRuntime`. The routes are in `src/server/kernel/routes.ts`, and
+`hostedHttp` mounts them:
+
+| Route                      | What it does                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST runs`                | Begins a run, or goes on with the one this session has open. Answers a `RunStatus` and `runId` |
+| `GET runs/{runId}`         | Goes on with the run if it can, and answers the same                                           |
+| `POST runs/{runId}/answer` | Takes `{ requestId, action, fields? }` from a page, and answers the same                       |
+| `GET runs/{runId}/human`   | Hands the person to GitHub: a page that posts the manifest, or a redirect to install the app   |
+| `GET manifest-return`      | Where GitHub sends the person with the code of the new app                                     |
+
+The return from an installation comes to
+`/api/v1/teaching/github/installation-return` for both paths, because an app keeps
+that address at GitHub for good. Its `state` says which path it is for.
+
+- A run belongs to the browser session that began it. Another session of the same
+  person begins a run of its own, and finds what the person has made before.
+- A hand-off has a `state` of 32 random bytes, for one request of one run. The
+  return becomes an outcome the host reports for that request, so it counts once
+  and only while the request is open. One that comes again changes nothing.
+- An installation is only claimed by the address the person comes back to. The
+  host asks GitHub, signed by the app, whether it is there, on the target and
+  usable, before the run hears of it. `setup_action=request` is reported as
+  `approvalRequested`, which ends the run as `awaiting-approval`.
+- A page sends the name of an action. An action that is done at GitHub is refused
+  there, and the one value a page may name, the account, is checked against the
+  host's `allowTarget` and with GitHub.
+- The host's `authorize` is asked before anything is begun, taken or gone on with.
+  A run whose configuration version is not the current one goes on for nobody.
+- `flushContinuations` wakes the runs of a subject, each under the session that
+  began it. So the timer that calls `/api/internal/continuations` closes a hand-off
+  nobody came back from and ends a rest GitHub asked for.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
@@ -738,11 +778,12 @@ models that point at the code, each with a project skill that reruns it. See
 
 ## Not done
 
-- The existing server does not run on the kernel. The GitHub path is the first
-  to move: the adapters of its machine steps are written, and no host uses them
-  yet.
-- No host makes passes over the outbox for runs of the kernel yet. The harness
-  keeps its journal in memory and sets a timer for `wakeAt`. It sets its own
-  deadline on the two steps at GitHub.
+- The existing server does not run on the kernel, but for the GitHub connection
+  where `CEREMONY_KERNEL_GITHUB` is `1`. It is off by default, and nothing in the
+  package draws its interfaces yet.
+- The journal of a run, its record and the `state` of its hand-offs stay in the
+  store after the run is over. Nothing deletes them.
+- The harness keeps its journal in memory and sets a timer for `wakeAt`. It sets
+  its own deadline on the two steps at GitHub.
 - The UI SDK primitive lives in the example. It moves into the package with
   the first host that renders kernel interfaces.

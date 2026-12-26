@@ -45,6 +45,7 @@ import {
   type HostIdentityAdapter,
 } from "./identity.js";
 import {
+  deliverContinuations,
   readScopedRun,
   scopedRun,
   scopedRunFor,
@@ -52,6 +53,7 @@ import {
   type RunRecord,
 } from "./commands.js";
 import type { ModelConfiguration } from "./agent/model.js";
+import { createKernelGitHub, type KernelGitHub } from "./kernel/routes.js";
 import { AsyncPrivateCollectionBroker } from "./persistence/collections.js";
 import { boundedJson, assertRequestBoundary } from "./authorization.js";
 import { appendSemanticTransition } from "./demonstrations.js";
@@ -104,6 +106,12 @@ export interface GitHubRuntimeOptions {
    * and refused at the first step.
    */
   githubEnabled?: boolean;
+  /**
+   * Offer the GitHub connection on the kernel too, under
+   * `/api/v1/kernel/github/`, beside the one above. Default false. It needs
+   * GitHub to be offered at all.
+   */
+  kernelGitHub?: boolean;
   modelConfiguration?: ModelConfiguration;
   browser?: AuthorizationBrowser;
   /**
@@ -187,6 +195,8 @@ export interface GitHubRuntimeOptions {
     actor: ActorContext,
   ): Promise<{ configurationVersion: string; app?: AsyncGitHubOptions["app"] }>;
 }
+/** The teaching runtime, and the GitHub connection on the kernel if it is on. */
+export type GitHubRuntime = TeachingRuntime & { kernelGitHub?: KernelGitHub };
 const escape = (text: string) =>
   text.replace(
     /[&<>"']/g,
@@ -207,16 +217,16 @@ function hostReturnUrl(origin: string, path: string | undefined) {
     returnBase.hash
   )
     throw new Error("Invalid host return path");
-  return (runId: string) => {
+  return (runId: string, name = "teachingRun") => {
     const target = new URL(returnBase);
-    target.searchParams.set("teachingRun", runId);
+    target.searchParams.set(name, runId);
     return target.href;
   };
 }
 
 export function createGitHubRuntime(
   options: GitHubRuntimeOptions,
-): TeachingRuntime {
+): GitHubRuntime {
   const { store, identity, origin } = options;
   const authoredFetch =
     options.authoredFetch ??
@@ -582,6 +592,26 @@ export function createGitHubRuntime(
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   };
+  const kernelGitHub =
+    options.kernelGitHub && options.githubEnabled !== false
+      ? createKernelGitHub({
+          store,
+          identity,
+          origin,
+          environment: options.environment,
+          account: options.expectedAccount,
+          calls: options.github?.fetch ? { fetch: options.github.fetch } : {},
+          returnUrl: (runId) => returnUrl(runId, "kernelRun"),
+          configuration,
+          authorize,
+          ...(options.allowTarget
+            ? {
+                allowTarget: (actor, login) =>
+                  options.allowTarget!(actor, login),
+              }
+            : {}),
+        })
+      : undefined;
   const runtime = createTeachingRuntime({
     store,
     identity,
@@ -739,6 +769,8 @@ export function createGitHubRuntime(
           headers: { ...headers, location: destination.href },
         });
       }
+      const taken = await kernelGitHub?.installationReturn(actor, url);
+      if (taken) return taken;
       const runId = await resolveGitHubInstallationRun(
         store,
         actor,
@@ -1403,5 +1435,18 @@ export function createGitHubRuntime(
       if (result.state !== "complete") break;
     }
   }
-  return runtime;
+  if (!kernelGitHub) return runtime;
+  const { flushContinuations } = runtime;
+  return Object.assign(runtime, {
+    kernelGitHub,
+    // The two have different tasks, and one that fails does not stop the other.
+    flushContinuations: async (actor: ActorContext) => {
+      const passes = await Promise.allSettled([
+        flushContinuations(actor),
+        deliverContinuations(store, actor, kernelGitHub.wakes(actor)),
+      ]);
+      for (const pass of passes)
+        if (pass.status === "rejected") throw pass.reason;
+    },
+  });
 }

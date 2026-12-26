@@ -4,8 +4,7 @@ import {
   createOidcIdentity,
   persistentIdentityStore,
 } from "../oidc-identity.js";
-import { createGitHubRuntime } from "../github-runtime.js";
-import type { TeachingRuntime } from "../teaching-runtime.js";
+import { createGitHubRuntime, type GitHubRuntime } from "../github-runtime.js";
 import { hostedContinuation } from "./continuations.js";
 import { AsyncCeremonyEnvironment } from "../async-environment.js";
 import { configuredKeyring } from "../persistence/maintenance.js";
@@ -18,7 +17,7 @@ import { hostedTenancy, type HostedTenancy } from "./tenancy.js";
 import { createHostedConnectors, type HostedConnectors } from "./connectors.js";
 
 /** The teaching runtime plus what only the hosted carrier composes around it. */
-export type HostedRuntime = TeachingRuntime & {
+export type HostedRuntime = GitHubRuntime & {
   hosted: {
     tenancy: HostedTenancy;
     /** Absent when the operator disabled connectors. */
@@ -94,6 +93,8 @@ export async function createHostedRuntime(
         .regex(/^[A-Za-z0-9-]{1,100}$/)
         .optional(),
       configurationVersion: z.string().min(1).max(100),
+      /** The GitHub connection on the kernel: "1" is on, "0" or unset is off. */
+      kernelGitHub: z.enum(["0", "1"]).default("0"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({
@@ -107,6 +108,9 @@ export async function createHostedRuntime(
         ? { account: env.CEREMONY_GITHUB_ACCOUNT }
         : {}),
       configurationVersion: env.CEREMONY_CONFIGURATION_VERSION,
+      ...(env.CEREMONY_KERNEL_GITHUB
+        ? { kernelGitHub: env.CEREMONY_KERNEL_GITHUB }
+        : {}),
       ...(env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT
         ? { jiraSetupOwner: env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT }
         : {}),
@@ -248,6 +252,7 @@ export async function createHostedRuntime(
       ...(c.account
         ? { expectedAccount: c.account }
         : { githubEnabled: false }),
+      kernelGitHub: c.kernelGitHub === "1",
       ...(continuation ? { continuation } : {}),
       modelConfiguration: modelConfigurationFromEnvironment(env),
       // The provider registry has already matched the run to its provider's

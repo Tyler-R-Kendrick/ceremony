@@ -13,6 +13,8 @@ import {
   connectorRequestNeedsActor,
   type ConnectorHttpHandler,
 } from "../connectors/commands/http.js";
+import type { GitHubRuntime } from "../github-runtime.js";
+import { KERNEL_GITHUB_PATH } from "../kernel/routes.js";
 import type { TeachingRuntime } from "../teaching-runtime.js";
 import {
   validContinuationWorker,
@@ -88,7 +90,7 @@ async function hostedIdentityCommand(
 /** One mounted hosted route, also used by real HTTP identity integration tests. Human auth responses are never agent tools. */
 export async function hostedHttp(
   request: Request,
-  runtime: TeachingRuntime,
+  runtime: GitHubRuntime,
   startAgent: (runId: string, turnId: string) => Promise<void>,
   worker?: {
     secret: string | undefined;
@@ -111,6 +113,10 @@ export async function hostedHttp(
     // Teaching owns its boundary, including same-origin private human forms.
     if (path.startsWith("/api/v1/teaching/"))
       return await teachingHttp(request, runtime, startAgent);
+    // The GitHub connection on the kernel has its own boundary too: its return
+    // from GitHub and its hand-off are pages a person is sent to.
+    if (runtime.kernelGitHub && path.startsWith(KERNEL_GITHUB_PATH))
+      return await runtime.kernelGitHub.http(request);
     // Also before the browser boundary, and for two distinct reasons. The
     // connector handler enforces its own boundary, bounded bodies and rate
     // limit, so wrapping it here would double-check its mutations; and its
