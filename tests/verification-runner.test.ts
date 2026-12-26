@@ -388,6 +388,17 @@ test("OPS: CI's jobs together run every stage once, with the build before the te
   assert.deepEqual(runs.flat().sort(), [...requiredStages].sort());
   const node = runs.find((stages) => stages.includes("test:coverage"));
   assert.ok(node?.includes("build"));
+  // The browser suite packs the library and installs it, and the package
+  // holds only what the build wrote. It runs in a job of its own.
+  const browsers = Object.values(jobs)
+    .map((job) => job.steps.map((step) => step.run ?? ""))
+    .find((steps) => steps.some((run) => run.split(" ").includes("test:e2e")));
+  assert.ok(browsers);
+  const built = browsers.indexOf("npm run build");
+  assert.ok(built >= 0, "the browser job never builds the library");
+  assert.ok(
+    built < browsers.findIndex((run) => run.split(" ").includes("test:e2e")),
+  );
 });
 
 test("OPS: deterministic stages preserve required gates and fail closed on empty, missing or skipped summaries", () => {
