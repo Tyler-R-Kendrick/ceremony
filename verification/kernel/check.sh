@@ -36,6 +36,16 @@ Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after it
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
 Leases|ReachLeaseRefusedChange|NeverRefusedChange|reached: a late vault change is refused, as its version is gone
 Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
+Held|Held|holds|the four rules for a lease the store has, three callers
+Held|HeldLong|holds|the same, two callers on longer runs
+Held|BrokenHeldNoFence|HolderWrites|broken variant: an entry is taken from a caller whose lease is over
+Held|BrokenHeldNoRenew|HolderCalls|broken variant: a caller makes its call and does not ask if the run is still its own
+Held|BrokenHeldReleasesAny|OneStepOut|broken variant: a late caller ends the lease of the next one
+Held|BrokenHeldDropsStage|VaultFollowsJournal|broken variant: a caller that lost the run drops a stage the next one is about to journal
+Held|ReachHeldTakenOver|NeverTakenOver|reached: changes are finished for a caller that is gone
+Held|ReachHeldAdopted|NeverAdopted|reached: the stage of a caller that is gone is journaled by the next
+Held|ReachHeldRefusedUnmoved|NeverRefusedUnmoved|reached: a late caller is refused just before its stage is journaled
+Held|ReachHeldReleasedLate|NeverReleasedLate|reached: a late caller gives the run up while the next one'"'"'s step is out
 Stages|Stages|holds|nothing stays staged: answers to one page that are staged at once
 Stages|StagesLost|holds|the same, a value found missing by one caller after the other
 Stages|BrokenListsOnlyItself|NothingLeft|broken variant: a caller takes the others off the list

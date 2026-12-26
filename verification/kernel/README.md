@@ -2,20 +2,21 @@
 
 `src/kernel/model.ts` checks the controller against every world a declaration
 allows. With `controllers: 2` it also plays two callers whose machine steps are
-leased (`one-owner`). The three models here cover what the interpreter,
+leased (`one-owner`). The four models here cover what the interpreter,
 `src/kernel/run.ts`, does around the controller: the leases, stages and claims of
 several callers on one run, and values the vault no longer has.
 
     verification/kernel/check.sh
 
 runs every config and compares it with the row it has in that script, then asks
-two checkers about every flow (see "The second checker"). It takes about six
-minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>` runs one
+two checkers about every flow (see "The second checker"). It took
+seventeen minutes on four cores that other work was using too. `verification/tlc.sh kernel <Spec> <Config>` runs one
 config.
 
 ## Leases.tla: leases, stages and claims
 
-Several calls of `advance` on one journal and one vault. The run needs a key;
+Several calls of `advance` on one journal and one vault. The journal has no lease
+of its own, so only the leases in its entries count. The run needs a key;
 one step makes it, another uses it and may report it bad, which drops it.
 
 | Rule                  | What it says                                                                                          |
@@ -88,6 +89,54 @@ while two others use what it stored, and plays three runs in random orders.
 A person's step, which has no lease and
 whose stage is found through the vault (`Stages.tla`); probes, which are leased and committed
 like steps; a vault write that was reported as failed and lands later.
+
+## Held.tla: a lease that is the store's
+
+Several processes on one run whose journal has a lease of its own, as
+`storeJournal` has. The store's claim says who may go on, and the entries only
+name whose work each piece was. There is no clock: a lease may end at any moment,
+whether its holder is dead or held up. So nothing here rests on a renewal that
+comes in time, or on what a caller's clock says.
+
+| Rule                  | What it says                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| `HolderCalls`         | A step is called only by the caller that holds the run at that moment                           |
+| `OneStepOut`          | Two steps are out only where the lease of one ended by its time: no caller ends another's lease |
+| `HolderWrites`        | Only the holder writes to the journal                                                           |
+| `VaultFollowsJournal` | As in `Leases.tla`                                                                              |
+
+| Action                              | Code                                                                                      |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `Take`, `Expire`                    | `hold` in `src/kernel/store/journal.ts`: `tx.claim`; the end of the claim by the database's clock |
+| `Read`                              | the first `journal.read()` in `proceed`, in `run.ts`                                       |
+| `Start`                             | `due`, `if (mind.pending !== null)` with `stagedBefore`, and the main loop                 |
+| `Claim`, `Again`, `Begin`, `End`    | `write` in `proceed`, and `append` with a fence in `journal.ts`                            |
+| `Call`, `Reply`                     | `held.renew()` and the adapter's call; its reply                                          |
+| `StillLast`, `Stage`, `Look`, `Drop` | `commit` and its `catch`                                                                 |
+| `Sweep`, `Apply`, `Unstage`         | `sweep` and `apply`                                                                       |
+| `Release`, `Fail`, `Die`            | the `finally` in `advance` and `release` in `journal.ts`; a rejected call; a process that stops |
+
+`holder` is the row of the store's claim, `late` is there for the rules only, and
+the rest is as in `Leases.tla`. Each `Broken` variant takes one check out:
+
+- `FenceAppend`: `assertFence` in the transaction of an append.
+- `RenewFirst`: `held.renew()` between a step's begin entry and its call.
+- `ReleaseOwn`: `assertFence` before `cancel`, which would end any lease.
+- `KeepAdopted`: a caller refused with `LeaseLost` keeps the stage of its step
+  while the journal has nothing in that place. The next holder may have read the
+  stage and be about to journal it. Dropped then, and the next one dead before it
+  has stored the value, the journal would name a value nobody has.
+
+**Bounds.** Three processes and four journal entries, or two and seven. Each may
+call `advance` any number of times.
+
+**Left out.** That the claim is given to one caller at a time, and what `cancel`
+and `heartbeat` do: `verification/persistence/Fence.tla`. That a lease is renewed
+in time while its holder lives: `tests/kernel-store/lease-minutes.test.ts` waits
+for it. How `renew` compares its caller's clock before and after, which is why
+`Call` is one step: `tests/kernel-store/held.test.ts`. Work staged without a
+lease in the journal, which is found through a list: `tests/kernel/store-held.test.ts`
+drops what was staged for a missing value by a caller that lost the run.
 
 ## Stages.tla: what is staged without a lease
 
@@ -211,7 +260,7 @@ description is in both.
 
 ## Configs
 
-- `Leases`, `LeasesLong`, `LateVaultWrite`, `Stages`, `StagesLost`, `Custody`,
+- `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Custody`,
   `CustodyUnfindable`: the rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
   break, or the rule proves nothing about that check.
@@ -219,6 +268,11 @@ description is in both.
   far as the hard cases. `ReachStagesLeft` breaks a rule outside its limit.
 
 ## What ties the models to the code
+
+`tests/kernel-store/lease.test.ts` kills processes that hold a run on SQLite and
+PostgreSQL and wakes callers whose lease is over, at the places of `Held.tla`.
+`tests/kernel/store-held.test.ts` drives the real `advance` through the same with a
+lease in memory, through the race of `BrokenHeldDropsStage` too.
 
 `tests/kernel/model-two-controllers.test.ts` drives the real `advance` with a
 journal that takes its time, on either side of a lease, and ties `OneOwner` to the
