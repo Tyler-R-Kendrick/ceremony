@@ -17,10 +17,10 @@ import type {
 import type { Adapters } from "../../kernel/index.js";
 import {
   type Answer,
+  asAskedFor,
   type GitHubCalls,
   githubAsk,
   identitySchema,
-  mayRead,
   ownedBy,
   permissions,
   read,
@@ -129,7 +129,7 @@ export function githubFacts(
     return found.app_id === app.appId &&
       sameLogin(found.account.login, target.login) &&
       !found.suspended_at &&
-      mayRead(found.permissions)
+      asAskedFor(found.permissions)
       ? { installationId: found.id }
       : undefined;
   };
@@ -176,7 +176,7 @@ export function githubFacts(
         const found = read("app", answer, identitySchema);
         return found.id === app.appId &&
           ownedBy(found, target) &&
-          mayRead(found.permissions)
+          asAskedFor(found.permissions)
           ? // The address to install the app at has the slug it has now.
             { held: true, value: { ...app, slug: found.slug } }
           : no;

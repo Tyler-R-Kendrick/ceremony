@@ -9,7 +9,9 @@
  * the name of an action and no more.
  *
  * What a person makes (the app, the installation, the token) is in a vault of
- * their own, so their next run finds it.
+ * their own, so their next run finds it. A run that is there already has looked
+ * before. One that would have the person make an app where there is one by now
+ * hands over to a new run, and whoever asks for the old one gets the new one.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -118,6 +120,8 @@ interface Run {
   readonly configurationVersion: string;
   /** The hand-off for the request that was open when a page was last asked for. */
   readonly handOff?: { readonly requestId: string; readonly state: string };
+  /** The run that goes on in place of this one. */
+  readonly next?: string;
 }
 
 type Place = "registerApp" | "installApp";
@@ -223,6 +227,15 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   const read = async (tenant: string, runId: string) =>
     (await store.transaction((tx) => tx.get<Run>(runKey(tenant, runId))))
       ?.value;
+
+  /** The run of this name, or the one that goes on in its place by now. */
+  const current = async (
+    tenant: string,
+    runId: string,
+  ): Promise<Run | undefined> => {
+    const run = await read(tenant, runId);
+    return run?.next === undefined ? run : current(tenant, run.next);
+  };
 
   /** Whether the host lets the actor have this run on `login`. */
   const permits = ({ actor, run }: Admitted, login: string): Promise<boolean> =>
@@ -350,6 +363,40 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     }
   };
 
+  /** Has a new run go on in place of this one, and answers the new one. */
+  const handOver = async ({ actor, run }: Admitted): Promise<Run> => {
+    const key = runKey(actor.tenantId, run.id);
+    for (;;) {
+      try {
+        return await store.transaction(async (tx) => {
+          const record = await tx.get<Run>(key);
+          if (record === undefined) throw denied();
+          const { handOff: _, next, ...begun } = record.value;
+          if (next !== undefined) {
+            const there = await tx.get<Run>(runKey(actor.tenantId, next));
+            if (there === undefined) throw denied();
+            return there.value;
+          }
+          const following: Run = { ...begun, id: randomUUID() };
+          const place = latestKey(actor);
+          const latest = await tx.get<{ runId: string }>(place);
+          if (latest?.value.runId === run.id) {
+            await tx.put(place, { runId: following.id }, latest.revision);
+          }
+          await tx.put(
+            key,
+            { ...record.value, next: following.id } satisfies Run,
+            record.revision,
+          );
+          await tx.put(runKey(actor.tenantId, following.id), following, null);
+          return following;
+        });
+      } catch (error) {
+        if (!(error instanceof PersistenceConflict)) throw error;
+      }
+    }
+  };
+
   /** The account the person named, if the host allows it and GitHub has it. */
   const chosenTarget = async (
     admitted: Admitted,
@@ -444,6 +491,24 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       options.returnUrl(runId),
     );
 
+  /**
+   * Whether the person has an app that GitHub knows and the connection can use,
+   * whichever run made it. Rejects where GitHub does not say.
+   */
+  const holdsApp = async (admitted: Admitted): Promise<boolean> => {
+    const vault = vaultOf(admitted);
+    if ((await vault.get("app")) === undefined) return false;
+    const { app } = factsOf(admitted).probes;
+    return (await app({ read: (fact) => vault.get(fact) })).held;
+  };
+
+  const silent = (runId: string): Response =>
+    attention(
+      "GitHub did not answer. Load this page again in a moment.",
+      options.returnUrl(runId),
+      503,
+    );
+
   const human = async (admitted: Admitted): Promise<Response> => {
     const { run } = admitted;
     const back = () => redirect(options.returnUrl(run.id));
@@ -452,6 +517,17 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     if (status.status !== "awaiting") return back();
     const { requestId, operator, shows } = status.request;
     if (operator === "registerApp") {
+      // Another run of the person may have made the app since this one looked.
+      let exists: boolean;
+      try {
+        exists = await holdsApp(admitted);
+      } catch {
+        return silent(run.id);
+      }
+      if (exists) {
+        const { id } = await handOver(admitted);
+        return redirect(options.returnUrl(id));
+      }
       return manifestPage({
         target: shows.target as GitHubTarget,
         state: await stateFor(admitted, requestId, operator),
@@ -461,19 +537,11 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       });
     }
     if (operator !== "installApp") return back();
-    const vault = vaultOf(admitted);
-    const app = (await vault.get("app")) as GitHubAppCredentials | undefined;
+    const app = (await vaultOf(admitted).get("app")) as
+      GitHubAppCredentials | undefined;
     // At the address of an app that is gone the person would find nothing. Where
     // GitHub does not say, they go there.
-    const there =
-      app !== undefined &&
-      (await factsOf(admitted)
-        .probes.app({ read: (fact) => vault.get(fact) })
-        .then(
-          ({ held }) => held,
-          () => true,
-        ));
-    if (!there) {
+    if (app === undefined || !(await holdsApp(admitted).catch(() => true))) {
       await goOnSoon(admitted, { requestId, outcome: "appMissing" });
       return back();
     }
@@ -502,35 +570,45 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   /**
    * Goes on with the run by what `observe` makes of the return, if the request
    * the return is for is open. `observe` answers nothing where the host cannot
-   * confirm what the return says, and then nothing is told to the run.
+   * confirm what the return says, and then nothing is told to the run. Nor is it
+   * where `observe` has an answer for the person instead.
+   *
+   * An installation outlives the request it was asked for in. Where that one is
+   * over and the run asks for an installation again, the return is taken for the
+   * request there is now: GitHub confirms the installation either way.
    */
   const returned = async (
     actor: ActorContext,
     handOff: HandOff,
     observe: (
       admitted: Admitted,
+      late: boolean,
     ) => Promise<
       | { outcome: string; values?: Readonly<Record<string, unknown>> }
+      | Response
       | undefined
     >,
   ): Promise<Response> => {
-    const { runId, requestId } = handOff;
-    const admitted = await admit(actor, await read(actor.tenantId, runId));
+    const run = await current(actor.tenantId, handOff.runId);
+    const admitted = await admit(actor, run);
+    const runId = admitted.run.id;
     const back = options.returnUrl(runId);
     const open = await goOnSoon(admitted);
     if (open.status === "busy") return inUse(runId);
+    if (open.status !== "awaiting") return redirect(back);
+    const { requestId, operator } = open.request;
+    const late = requestId !== handOff.requestId;
     // Taken before, or closed by its deadline or the person.
-    if (!waitsFor(open, requestId)) return redirect(back);
+    if (late && !(operator === "installApp" && handOff.operator === operator)) {
+      return redirect(back);
+    }
     let seen: Awaited<ReturnType<typeof observe>>;
     try {
-      seen = await observe(admitted);
+      seen = await observe(admitted, late);
     } catch {
-      return attention(
-        "GitHub did not confirm the installation. Load this page again in a moment.",
-        back,
-        503,
-      );
+      return silent(runId);
     }
+    if (seen instanceof Response) return seen;
     const status = seen && (await goOnSoon(admitted, { requestId, ...seen }));
     if (status?.status === "busy") return inUse(runId);
     return status === undefined || waitsFor(status, requestId)
@@ -554,10 +632,17 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     ) {
       throw denied();
     }
-    return returned(actor, handOff, async () => ({
-      outcome: "created",
-      values: { manifestCode: code },
-    }));
+    return returned(actor, handOff, async (admitted) => {
+      if (!(await holdsApp(admitted))) {
+        return { outcome: "created", values: { manifestCode: code } };
+      }
+      // The app another run has made is in use, and this one would replace it.
+      const { id } = await handOver(admitted);
+      return attention(
+        "This connection has a GitHub App already and goes on with that one. The app you have just created is not used, and you can delete it at GitHub.",
+        options.returnUrl(id),
+      );
+    });
   };
 
   const installationReturn: KernelGitHub["installationReturn"] = async (
@@ -567,10 +652,11 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     const handOff = await handOffOf(actor, url);
     if (handOff === undefined) return undefined;
     if (handOff.operator !== "installApp") throw denied();
-    return returned(actor, handOff, async (admitted) => {
-      // An owner has to approve it first: there is no installation yet.
+    return returned(actor, handOff, async (admitted, late) => {
+      // An owner has to approve it first: there is no installation yet. Only the
+      // address says so, which is no answer to a request it was not made for.
       if (only(url, "setup_action") === "request") {
-        return { outcome: "approvalRequested" };
+        return late ? undefined : { outcome: "approvalRequested" };
       }
       const claimed = only(url, "installation_id") ?? "";
       if (!/^[1-9][0-9]{0,14}$/.test(claimed)) return undefined;
@@ -612,10 +698,10 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     if (method !== (part === "answer" ? "POST" : "GET")) {
       return unavailable(405);
     }
-    const admitted = await admit(actor, await read(actor.tenantId, runId));
+    const admitted = await admit(actor, await current(actor.tenantId, runId));
     if (part === "answer") return answered(admitted, request);
     if (part === "human") return human(admitted);
-    return json(runId, await goOn(admitted));
+    return json(admitted.run.id, await goOn(admitted));
   };
 
   const wakes: KernelGitHub["wakes"] = ({ tenantId, subjectId }) => {

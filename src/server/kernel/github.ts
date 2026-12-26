@@ -61,7 +61,7 @@ export type NoAnswer =
   /** The request was sent, and what came of it is not known. */
   | { readonly outcome: "timedOut" };
 
-export const permissions = z.object({ contents: z.string().optional() });
+export const permissions = z.record(z.string(), z.string());
 
 export const identitySchema = z.object({
   id: z.number().int().positive(),
@@ -92,8 +92,13 @@ const tokenPairSchema = z.object({
   refresh_token: z.string().min(1),
 });
 
-export const mayRead = ({ contents }: z.infer<typeof permissions>): boolean =>
-  contents === "read" || contents === "write";
+/**
+ * Whether these permissions allow what the connection is for and nothing more.
+ * GitHub adds `metadata` to every app.
+ */
+export const asAskedFor = (granted: z.infer<typeof permissions>): boolean =>
+  (granted.contents === "read" || granted.contents === "write") &&
+  Object.keys(granted).every((name) => ["contents", "metadata"].includes(name));
 
 export const ownedBy = (
   { owner }: { readonly owner: { readonly login: string } },
@@ -342,7 +347,7 @@ export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
       return found.id === appConfig.appId &&
         found.slug === appConfig.slug &&
         ownedBy(found, target) &&
-        mayRead(found.permissions)
+        asAskedFor(found.permissions)
         ? { outcome: "adopted", values: { app: appConfig } }
         : { outcome: "mismatch" };
     },
@@ -409,7 +414,8 @@ export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
         return { outcome: "installationGone" };
       }
       const minted = read(step, answer, installationTokenSchema);
-      if (!mayRead(minted.permissions)) return { outcome: "installationGone" };
+      if (!asAskedFor(minted.permissions))
+        return { outcome: "installationGone" };
       return {
         outcome: "minted",
         values: {
