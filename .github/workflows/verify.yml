@@ -293,8 +293,9 @@ jobs:
         env:
           FUZZ_RUNS: "1000"
   kernel-store:
-    # The kernel on a real store: a run's journal and its values on SQLite and
-    # on an embedded PostgreSQL. Not part of the kernel job or its mutation
+    # The kernel on a real store: a run's journal, its lease and its values on
+    # SQLite and on an embedded PostgreSQL. One file waits two minutes for leases
+    # to end. Not part of the kernel job or its mutation
     # test, whose tests open no database. Node 24 waits for a test that never
     # settles until its time limit is over, so the tests are given one.
     runs-on: ubuntu-24.04

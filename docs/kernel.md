@@ -164,6 +164,32 @@ A caller that fails without dying, because its journal or vault rejected a call,
 gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
+**The lease is the store's.** A journal may have a lease of its own on the whole
+run, and `storeJournal` does. It is the store's claim on the run's record, ended
+by the database's clock, so the clocks of the callers do not matter. `advance`
+takes it before it reads anything and gives it up when it returns or fails.
+While one caller has it every other is told `busy`, whatever that one is doing.
+So a run that waits for a person is held by nobody, but a call may find it taken
+for the moment another caller looks at it. `until` is then one whole lease from
+now, as the store does not say what is left of the one that runs: a host with a
+person's answer in its hand should call again sooner.
+
+A holder renews its lease three times a minute for as long as it lives, so a
+step may take longer than a minute. One that is killed keeps the run for what is
+left of its last minute. A holder that was held up may have lost its lease
+without knowing. So every entry is appended in the transaction that finds the
+lease still running, and no machine step is called before the store has said
+once more, after the step's begin entry, that the run is still this caller's. A
+caller that has lost it is refused with `LeaseLost`, a `JournalConflict`.
+
+The journal's entries are the same with either lease. In a run the store leases,
+the `lease` of an entry says only whose the work was: the next holder finds by it
+what that caller had staged, and finishes it as after any crash, with the same
+claim. The end of that lease is not looked at. The store's lease says who may go
+on, and the journal says from where. A journal without a lease of its own, such
+as `memoryJournal`, has only the leases in its entries. All callers of one run
+must go through the same kind of journal.
+
 **Deadlines.** A human operator may declare `expires: { after, outcome }`:
 how many milliseconds its request stays open, and the declared outcome that is
 recorded when nobody has answered by then. The moment is written to the journal
@@ -378,9 +404,13 @@ invalidations (6,500 declarations), the interpreter under scripted crashes
 What it found that stays a limit:
 
 - **A lease is a guess about time.** A machine step that is still out when its
-  lease ends can run again beside the first, so an adapter must give up well
-  within the minute. Callers on different machines must agree on the time to
-  within that margin. A change to the vault has no such limit: one that lands
+  lease ends can run again beside the first. Where the leases are the journal's
+  entries, an adapter must give up well within the minute, and callers on
+  different machines must agree on the time to within that margin. Where the
+  store has the lease, that takes a process that cannot reach the store, or does
+  not run, for a minute while its call is out. An adapter that never returns then
+  keeps its run for as long as its process lives, so it needs a time limit of its
+  own. A change to the vault has no such limit: one that lands
   after its lease is refused if a later caller has changed the value. Two callers that go on at the
   same moment race for the journal: one wins, the other is rejected with
   `JournalConflict` before its step runs or a fact's value changes.
@@ -555,7 +585,8 @@ assumptions the proofs rest on.
 
 ```sh
 npm run test:kernel      # declarations, controller, checker, interpreter, layouts
-# The journal on SQLite and PostgreSQL; the CI job kernel-store runs it
+# The journal, its lease and the values on SQLite and PostgreSQL, in about two
+# minutes; the CI job kernel-store runs it
 node --no-experimental-webstorage --import tsx --test "tests/kernel-store/*.test.ts"
 npm run kernel:harness   # http://127.0.0.1:4180
 npm run test:bombadil    # needs Chromium; not part of npm test, a CI job of its own
