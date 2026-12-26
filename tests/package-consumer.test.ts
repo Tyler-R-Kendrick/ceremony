@@ -526,7 +526,12 @@ test(
         families: 26,
         composed: true,
         proof: "proved",
-        domain: { width: [320, 1280], scale: [1, 2], advance: [0.5, 1.3] },
+        domain: {
+          width: [320, 1280],
+          scale: [1, 2],
+          advance: [0.5, 1.3],
+          narrow: [0.2, 0.8],
+        },
       });
 
       writeFileSync(

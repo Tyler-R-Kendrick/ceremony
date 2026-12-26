@@ -3,8 +3,8 @@
  *
  * A human step's interface (title, body, fields, actions) is laid out by one
  * straight-line program in the container's width, the reader's font scale, the
- * most a character of the page's font takes, and the length of each value it
- * shows. The copy is the interface's own, so its lengths are constants of the
+ * most a character of the page's font takes, the least a character of a full
+ * line of the body takes on average, and the length of each value it shows. The copy is the interface's own, so its lengths are constants of the
  * program; a shown value's length is an input, from nothing up to the longest
  * its fact declares. The rules below are quantities that must never go
  * negative; they are proved for every width, scale, font and length in the
@@ -78,15 +78,45 @@ export interface SheetOptions {
  * line that holds a count of the widest character holds that count of any, so
  * the model never fits more on a line than the browser does. The range goes
  * from a narrow fixed-width font to the percent sign of a bold Verdana.
+ *
+ * `narrow` is the least a character takes on average over any `MEASURE + 1`
+ * characters in a row of the body, as a share of the font size. The renderer
+ * measures that too: it depends on the words as well as the font. A line of so
+ * many characters is at least so many times this wide, so a body narrower than
+ * that never has one. The range goes from a line of nothing but the letter i to
+ * a wide fixed-width font. Where a line takes more than the range allows, the
+ * top of the range is a safe number to give: the body is only narrower.
  */
 export const SHEET_DOMAIN: Domain = {
   width: [320, 1280],
   scale: [1, 2],
   advance: [0.5, 1.3],
+  narrow: [0.2, 0.8],
 };
 
 const GUTTER = 16;
 const TARGET = 44;
+/**
+ * The sizes the layout counts on and a page has to draw, in pixels at the
+ * default text size. A page writes its styles from these, so what is drawn and
+ * what is proved have one source. Every other text box has no padding, border
+ * or margin.
+ */
+export const SHEET_STYLE = {
+  /** Font size of the title; it grows with the text scale. */
+  titleFont: 20,
+  /** Font size of all other text; it grows with the text scale. */
+  bodyFont: 16,
+  /** Height of a line, as a multiple of its font size. */
+  line: 1.5,
+  /** On each side of a label, the same at every text scale. */
+  button: { paddingInline: 16, paddingBlock: 9, border: 1 },
+  /**
+   * A field's control. It is never lower than `height`, and that much times
+   * the text scale where the text is larger. `gap` is the space above it.
+   */
+  control: { height: TARGET, gap: 4 },
+} as const;
 /** Space the layout leaves between neighbours. */
 const GAP = 8;
 /** Space the rules insist on: less than the layout leaves, so rounding cannot break a rule. */
@@ -95,15 +125,8 @@ const CLEARANCE = 4;
 const EDGE = GUTTER - CLEARANCE;
 /** Every rule holds to within this much of a pixel. */
 export const TOLERANCE = 1 / 64;
-/**
- * What a character of body text is counted at when the length of its lines is
- * limited, as a share of the font size: this, or `advance` where that is less.
- * In a fixed-width font it is no more than any character takes. In a
- * proportional one a line of narrow letters can hold more than it counts.
- */
-const COUNTED = 0.6;
 /** The most characters on one line of body text. */
-const MEASURE = 75;
+export const MEASURE = 75;
 /** The smallest phone screen the primary action is to be reached on. */
 const SCREEN = { width: 320, height: 568 };
 /** An interface whose content ends by here must show its primary action there. */
@@ -160,11 +183,13 @@ export function wrapThresholds(words: string, most: number): number[] {
   }
   return thresholds;
 }
-const BODY_FONT = 16;
-const TITLE_FONT = 20;
-const LINE = 1.5;
-/** What a button takes beside its label: its padding and its borders. */
-const BUTTON_PADDING = 34;
+const { titleFont: TITLE_FONT, bodyFont: BODY_FONT, line: LINE } = SHEET_STYLE;
+/** What a button takes beside its label, both sides together. */
+const BUTTON_SIDES =
+  2 * (SHEET_STYLE.button.paddingInline + SHEET_STYLE.button.border);
+/** What a button takes above and below its label, together. */
+const BUTTON_ENDS =
+  2 * (SHEET_STYLE.button.paddingBlock + SHEET_STYLE.button.border);
 
 export function sheetLayout(
   spec: InterfaceSpec,
@@ -197,10 +222,12 @@ export function sheetLayout(
   const [narrowest] = domain.width as readonly [number, number];
   const [smallest, largest] = domain.scale as readonly [number, number];
   const [thinnest, widest] = domain.advance as readonly [number, number];
+  const [leastNarrow] = domain.narrow as readonly [number, number];
   const t = new Tape();
   const width = t.input("width");
   const scale = t.input("scale");
   const advance = t.input("advance");
+  const narrow = t.input("narrow");
   /** The most a character takes, in pixels, for each pixel of unscaled font size. */
   const em = t.mul(advance, scale);
   const rules: Rule[] = [];
@@ -278,11 +305,8 @@ export function sheetLayout(
   order.push(["title", title]);
   let last = title;
   if (spec.body.length > 0) {
-    /** What a character of the body is counted at, in pixels. */
-    const counted = t.min(
-      t.affine(scale, COUNTED * BODY_FONT),
-      t.affine(em, BODY_FONT),
-    );
+    /** The least a character of a full line takes on average, in pixels. */
+    const counted = t.affine(t.mul(narrow, scale), BODY_FONT);
     const limited = t.min(content, t.affine(counted, MEASURE));
     last =
       (options.limitBody ?? true)
@@ -297,7 +321,7 @@ export function sheetLayout(
               // The limit and the text grow together with the scale, so the
               // pixels to spare weigh the most at the smallest.
               holds(
-                MEASURE * Math.min(COUNTED, widest) * BODY_FONT * smallest,
+                MEASURE * leastNarrow * BODY_FONT * smallest,
                 BODY_FONT * widest * smallest,
               ),
             ),
@@ -310,7 +334,7 @@ export function sheetLayout(
       quantity:
         spec.body.length <= MEASURE
           ? t.constant(MEASURE - spec.body.length)
-          : // Less room than one character more would take.
+          : // Less room than any line of one character more takes.
             t.less(t.affine(counted, MEASURE + 1, -SPARE), last.width),
     });
   }
@@ -385,7 +409,11 @@ export function sheetLayout(
     last = box;
   }
 
-  const control = t.max(t.constant(TARGET), t.affine(scale, 2.75 * BODY_FONT));
+  const { height: controlHeight, gap: controlGap } = SHEET_STYLE.control;
+  const control = t.max(
+    t.constant(controlHeight),
+    t.affine(scale, controlHeight),
+  );
   for (const field of spec.fields ?? []) {
     // The label wraps like any other text; the control sits under it.
     const label = t.mul(
@@ -406,7 +434,7 @@ export function sheetLayout(
           [1, label],
           [1, control],
         ],
-        GAP / 2,
+        controlGap,
       ),
     };
     boxes[`field:${field.name}`] = box;
@@ -422,7 +450,7 @@ export function sheetLayout(
   // Two characters more than the label, so one line is never a tight fit.
   const natural = placed.map((action) =>
     t.max(
-      t.affine(em, (action.label.length + 2) * BODY_FONT, BUTTON_PADDING),
+      t.affine(em, (action.label.length + 2) * BODY_FONT, BUTTON_SIDES),
       t.constant(TARGET),
     ),
   );
@@ -473,7 +501,7 @@ export function sheetLayout(
       const need = lines(
         action.label,
         BODY_FONT,
-        t.affine(actionWidth, 1, -BUTTON_PADDING),
+        t.affine(actionWidth, 1, -BUTTON_SIDES),
         sideBySide
           ? // The room and the label grow together with the font, so the
             // pixels to spare weigh the most in the smallest.
@@ -484,10 +512,7 @@ export function sheetLayout(
                 smallest,
               BODY_FONT * thinnest * smallest,
             )
-          : holds(
-              smallestContent - BUTTON_PADDING,
-              BODY_FONT * widest * largest,
-            ),
+          : holds(smallestContent - BUTTON_SIDES, BODY_FONT * widest * largest),
       );
       const count = wrapActions ? need : t.constant(1);
       needs.push(need);
@@ -495,7 +520,7 @@ export function sheetLayout(
         t.constant(TARGET),
         t.add(
           t.mul(count, t.affine(scale, LINE * BODY_FONT)),
-          t.constant(GAP * 2.5),
+          t.constant(BUTTON_ENDS),
         ),
       );
       arranged.push({ x, y, width: actionWidth, height });
@@ -644,16 +669,21 @@ export function sheetLayout(
 
   if (primary !== undefined) {
     const reached = actionBoxes[placed.indexOf(primary)] as BoxRefs;
+    const onScreen = t.affine(bottom(reached), -1, SCREEN.height);
+    const tooLong = t.affine(bottom(last), 1, -SCREEN_CONTENT);
     rules.push({
       name: `action ${primary.id} is reachable without scrolling`,
       harm: `a person with a ${SCREEN.width} by ${SCREEN.height} screen does not see the main button`,
       // Zero or more where the button ends on the screen, where the content is
       // too long for this to be asked, and where the page is wider than the
       // screen by a pixel or more.
+      // The mean of two numbers is never more than the larger, so it changes no
+      // value. It tells the prover what the two have in common: where the
+      // content ends cancels out, and only the height of the button is left.
       quantity: t.max(
         t.max(
-          t.affine(bottom(reached), -1, SCREEN.height),
-          t.affine(bottom(last), 1, -SCREEN_CONTENT),
+          t.max(onScreen, tooLong),
+          t.affine(t.add(onScreen, tooLong), 0.5),
         ),
         t.affine(width, 1, -SCREEN.width - 1),
       ),
@@ -773,10 +803,11 @@ export interface Measured {
 }
 
 /**
- * Where everything goes at one width, one scale, one `advance` measured from
- * the font and one `length:<fact>` for each value shown: what the renderer
- * draws. A renderer that states no `advance` gets the widest one proved: room
- * is left over, and no text is cut off.
+ * Where everything goes at one width, one scale, one `advance` and one `narrow`
+ * measured from the font and the body, and one `length:<fact>` for each value
+ * shown: what the renderer draws. A renderer that states no `advance` gets the
+ * widest one proved: room is left over, and no text is cut off. One that states
+ * no `narrow` gets the least: the body is narrow, and no line is too long.
  */
 export function measure(
   layout: SheetLayout,
@@ -784,10 +815,16 @@ export function measure(
     readonly width: number;
     readonly scale: number;
     readonly advance?: number;
+    readonly narrow?: number;
   },
 ): Measured {
   const [, widest] = layout.domain.advance as readonly [number, number];
-  const values = run(layout.tape, exact, { advance: widest, ...at });
+  const [least] = layout.domain.narrow as readonly [number, number];
+  const values = run(layout.tape, exact, {
+    advance: widest,
+    narrow: least,
+    ...at,
+  });
   const read = (ref: Ref): number => values[ref] as number;
   return {
     height: read(layout.height),
