@@ -691,31 +691,30 @@ test("a button's padding and border take exactly what the layout keeps for them"
   await registerApp(page, harness);
   for (const scale of ["1", "1.5", "2"]) {
     await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    const buttons = await page
-      .locator("#stage button")
-      .evaluateAll((elements) =>
-        elements.map((element) => {
-          const style = getComputedStyle(element);
-          const sum = (...properties: string[]): number =>
-            properties
-              .map((name) => Number.parseFloat(style.getPropertyValue(name)))
-              .reduce((total, each) => total + each, 0);
-          return {
-            sides: sum(
-              "padding-left",
-              "padding-right",
-              "border-left-width",
-              "border-right-width",
-            ),
-            ends: sum(
-              "padding-top",
-              "padding-bottom",
-              "border-top-width",
-              "border-bottom-width",
-            ),
-          };
-        }),
-      );
+    // Found and measured in one go: a redraw in between replaces the buttons.
+    const buttons = await page.locator("#stage").evaluate((stage) =>
+      Array.from(stage.querySelectorAll("button"), (element) => {
+        const style = getComputedStyle(element);
+        const sum = (...properties: string[]): number =>
+          properties
+            .map((name) => Number.parseFloat(style.getPropertyValue(name)))
+            .reduce((total, each) => total + each, 0);
+        return {
+          sides: sum(
+            "padding-left",
+            "padding-right",
+            "border-left-width",
+            "border-right-width",
+          ),
+          ends: sum(
+            "padding-top",
+            "padding-bottom",
+            "border-top-width",
+            "border-bottom-width",
+          ),
+        };
+      }),
+    );
     expect(buttons).toHaveLength(3);
     for (const { sides, ends } of buttons) {
       expect(sides).toBeCloseTo(buttonSides(), 3);
