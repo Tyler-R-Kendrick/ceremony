@@ -69,8 +69,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: scripts/install-browsers.sh chromium firefox webkit
       - run: npm run verify
       - uses: actions/upload-artifact@v4
         if: always()
@@ -98,8 +97,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium
+      - run: scripts/install-browsers.sh chromium
       - run: npm run test:flows
       # Built even when a flow fails: a reviewer wants the page most when
       # something did not do what the catalog says it does.
@@ -185,8 +183,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: scripts/install-browsers.sh chromium firefox webkit
       - run: node --import tsx --test --test-concurrency=1 tests/browser-login-conformance.test.ts tests/browser-targets.e2e.test.ts tests/browser-session-lifetime.test.ts tests/browser-login-service.test.ts
   connector-mutation:
     # The connector guards: identifier rules and approved-path containment.
@@ -231,8 +228,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: scripts/install-browsers.sh chromium firefox webkit
       # What machine this actually ran on.
       #
       # `verification.md` carried "four browser-driving files at once on a
@@ -274,8 +270,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium
+      - run: scripts/install-browsers.sh chromium
       - run: npx playwright test --project=chromium tests/browser/connection-plan.spec.ts tests/browser/ceremony.spec.ts
   kernel:
     # The kernel's property tests at 1000 runs per property; without
@@ -328,8 +323,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: scripts/steady-apt.sh
-      - run: npx playwright install --with-deps chromium
+      - run: scripts/install-browsers.sh chromium
       - run: npm run test:bombadil -- 90s
       - uses: actions/upload-artifact@v4
         if: always()
