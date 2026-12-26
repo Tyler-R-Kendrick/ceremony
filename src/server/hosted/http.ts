@@ -208,6 +208,8 @@ export async function hostedHttp(
           teachingAvailable: true,
           teachingAuthenticated: authenticated,
           teachingConnectors: connectors,
+          // Those of them that this host connects on the kernel.
+          kernelConnectors: runtime.kernelGitHub ? ["github"] : [],
           generationAvailable: false,
         },
         { headers: { "cache-control": "no-store" } },
