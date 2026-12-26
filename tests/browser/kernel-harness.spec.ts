@@ -261,8 +261,9 @@ test("the labels of buttons in a row sit on one line at every text size", async 
   await registerApp(page, harness);
   for (const scale of ["1", "1.5"]) {
     await expect(page.locator("body")).toHaveAttribute("data-scale", scale);
-    const labels = await page.locator("#stage button").evaluateAll((buttons) =>
-      buttons.map((button) => {
+    // Found and measured in one go: a redraw in between replaces the buttons.
+    const labels = await page.locator("#stage").evaluate((stage) =>
+      Array.from(stage.querySelectorAll("button"), (button) => {
         const range = document.createRange();
         range.selectNodeContents(button);
         const text = range.getBoundingClientRect();
