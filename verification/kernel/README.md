@@ -2,15 +2,17 @@
 
 `src/kernel/model.ts` checks the controller against every world a declaration
 allows. With `controllers: 2` it also plays two callers whose machine steps are
-leased (`one-owner`). The four models here cover what the interpreter,
+leased (`one-owner`). The five models here cover what the interpreter,
 `src/kernel/run.ts`, does around the controller: the leases, stages and claims of
-several callers on one run, and values the vault no longer has.
+several callers on one run, values the vault no longer has, and what wakes a run
+that nobody calls.
 
     verification/kernel/check.sh
 
 runs every config and compares it with the row it has in that script, then asks
 two checkers about every flow (see "The second checker"). It took
-seventeen minutes on four cores that other work was using too. `verification/tlc.sh kernel <Spec> <Config>` runs one
+seventeen minutes on four cores that other work was using too, and `Wakes`, added
+since, takes four more on one. `verification/tlc.sh kernel <Spec> <Config>` runs one
 config.
 
 ## Leases.tla: leases, stages and claims
@@ -141,7 +143,8 @@ in time while its holder lives: `tests/kernel-store/lease-minutes.test.ts` waits
 for it, and `tests/kernel-store/held.test.ts` checks that a renewal that fails or is
 never answered keeps no later one from being asked for. Work staged without a
 lease in the journal, which is found through a list: `tests/kernel/store-held.test.ts`
-drops what was staged for a missing value by a caller that lost the run.
+drops what was staged for a missing value by a caller that lost the run. That the
+record says when a run is over (`Held.ended`), which adds no entry: `Wakes.tla`.
 
 ## Stages.tla: what is staged without a lease
 
@@ -178,6 +181,78 @@ minutes. `StagesLost` has four calls and six entries.
 **Left out.** The versions and values a stage has, which are in `Leases.tla`; an
 append that was made and whose reply is lost. `tests/kernel/store-ends.test.ts` and
 `tests/kernel/store-lists.test.ts` drive the real `advance` through these deaths.
+
+## Wakes.tla: what wakes a run that nobody calls
+
+One run that waits, works, and waits once more or is over. A run that is over may
+be opened again, by a call that finds a value of it gone from the vault. A moment
+it waits for has an entry in the outbox, and passes over the outbox go on with the
+run. The host may delete the journal of a run once its record says that it is over.
+A pass may die or fail at any moment, and the claim of an entry may end while its
+pass is still at it.
+
+| Rule          | What it says                                                                                  |
+| ------------- | --------------------------------------------------------------------------------------------- |
+| `NotStranded` | A run that waits, or is in the middle of its work, has an entry left that goes on with it      |
+| `OldIsLeft`   | The first entry of a wait does nothing when the run had left that wait before                 |
+| `OverIsLeft`  | No other entry does anything when the record of the run said that it is over, or was deleted   |
+| `PassCloses`  | Nobody changes an entry while a pass delivers it                                              |
+
+| Action                       | Code                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- |
+| `Claim`, `Mark`              | `deliverContinuations` in `src/server/commands.ts`: the first and the last transaction            |
+| `Look`, `Arm`, `Resolve`     | `wakeRuns` in `src/kernel/store/wakes.ts`: the first `look()`; `wakeAgain`; `resolve`      |
+| `Reject`, `Failed`           | the `catch` around `go` there                                                                     |
+| `Take`, `Answer`             | `hold` and `release` around `proceed` in `advance`, and what the handler makes of the answer       |
+| `Leave`, `Wait`, `End`       | `append` in `src/kernel/store/journal.ts`; in `Wait` with `addWake`, in one transaction           |
+| `Note`                       | `ended` in `src/kernel/store/journal.ts`; after it `proceed` in `run.ts` only answers              |
+| `Reopen`                     | an ending with a value missing: `inCustody` in `run.ts`, and the entry it appends                  |
+| `Delete`                     | the host: `tx.delete` on the run's `kernel-journal` record                                         |
+| `Come`, `Due`                | the clock of the run and that of the store                                                        |
+| `ClaimEnds`, `LeaseEnds`     | the end of the claim on an entry and on the run                                                   |
+
+`ent` is what is pending in the outbox, `claim` and `holder` are rows of the
+store's claims, `by` stands for the revision `wakeAgain` answers, `noted` is `over`
+in the run's record, and `moved` is the comparison of the journal's length. Each
+`Broken` variant takes one check out:
+
+- `WithEntry`: `addWake` in the transaction of the append.
+- `LooksFirst`: the look for an entry after the one the delivery is about.
+- `ArmFirst`: `wakeAgain` before `go`.
+- `KeepsUnmoved`: the two returns that leave that entry, for a run that is busy and
+  for one whose clock is behind.
+- `LeavesInUse`: `wakeAgain` passes over entries that are pending. Two passes would
+  share one otherwise, and the first to be done would close it for both.
+- `LeavesClaimed`: `tx.claim` in `resolve`.
+- `LooksOver`: the return in `wakeRuns` for a run whose record says that it is over.
+- `LooksThere`: the return beside it for a journal that does not reach the entry the
+  delivery is about.
+- `Reopens`: an append leaves `over` out of the record it writes.
+- `UndoneOnly`: the comparison of the journal's length after a `go` that failed.
+
+**The limits.** A pass is taken to have the lease of the run within a minute of
+making the entry for itself (`Quick`). Held up longer than that, its entry may be
+delivered and closed first, and if it then goes on with the run and dies, nobody
+makes up for it (`ReachWakesSlowPass`). The same holds for a pass that has taken a
+run just after it was over: if it adds an entry, as a value is gone, it is taken to
+do so within that minute. Only passes are made up for. Another caller that dies in
+the middle of its work leaves the run there, until somebody calls
+(`ReachWakesCallerDied`).
+
+A run is left alone once its record says that it is over. A pass that has looked at
+the record before that goes on with the run all the same (`ReachWakesOverMeanwhile`).
+So does one after a process that died between the last entry and `Note`: nobody has
+been told then that the run is over. The same goes for a pass that has looked just
+before the journal is deleted: `advance` then begins the run anew. A run that is
+begun anew under its old name, by such a pass or by a caller, is not in the model.
+`tests/kernel-store/wakes-over.test.ts` plays one that a caller begins.
+
+**Bounds.** Two passes and two waits, or a pass, another caller and three waits.
+Two entries besides the first ones may be pending at one time.
+
+**Left out.** That a due entry is delivered at all: that is the host's to do. The
+list `deliverContinuations` reads, which may be old: it claims an entry only at the
+revision it has listed.
 
 ## Custody.tla: values the vault should hold
 
@@ -265,14 +340,22 @@ description is in both.
 
 ## Configs
 
-- `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Custody`,
-  `CustodyUnfindable`: the rules hold.
+- `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Wakes`,
+  `WakesCaller`, `Custody`, `CustodyUnfindable`: the rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
   break, or the rule proves nothing about that check.
 - `Reach*`: a statement that must be false. It shows the runs explored get as
-  far as the hard cases. `ReachStagesLeft` breaks a rule outside its limit.
+  far as the hard cases. `ReachStagesLeft`, `ReachWakesSlowPass` and
+  `ReachWakesCallerDied` break a rule outside its limit.
 
 ## What ties the models to the code
+
+`tests/kernel-store/wakes.test.ts` makes passes over the outbox of SQLite and
+PostgreSQL that are early, late, side by side or die on the way, with the real
+`advance`. `tests/kernel-store/wakes-over.test.ts` does so with runs that are over,
+or whose journal is deleted, and makes the two races of `BrokenWakesTakesPending` and `BrokenWakesNoClaim`.
+`tests/kernel-store/wakes-again.test.ts` counts the entries that are left
+after a pass that failed or found the run busy.
 
 `tests/kernel-store/lease.test.ts` kills processes that hold a run on SQLite and
 PostgreSQL and wakes callers whose lease is over, at the places of `Held.tla`.
