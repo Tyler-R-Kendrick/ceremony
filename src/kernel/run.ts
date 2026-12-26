@@ -190,7 +190,10 @@ export type JournalEntry =
       /** Who makes those changes. Present exactly when `stage` is. */
       readonly lease?: Lease;
     }
-  /** The changes of the last result are taken over from a caller that is gone. */
+  /**
+   * What a caller that is gone has left is taken over: the changes of the last
+   * result, or a stage for an ending that nobody journaled.
+   */
   | {
       readonly seq: number;
       readonly kind: "claim";
@@ -532,12 +535,14 @@ export async function advance<F extends Facts, O extends Operators>(
   }
 
   type WorkResult = Exclude<JournalResult, { kind: "custody" }>;
-  /** The declared name of the work, and how it ended. */
+  /** What a missing value is staged as: no work was begun that has a name. */
+  const LOST = "#lost";
+  /** The name of the work, and how it ended. */
   const ending = (result: WorkResult): readonly [string, string] =>
     result.kind === "probe"
       ? [result.fact, result.result]
       : result.kind === "lost"
-        ? [result.fact, "lost"]
+        ? [LOST, "lost"]
         : [result.operator, result.outcome];
 
   const owner = globalThis.crypto.randomUUID();
@@ -555,19 +560,35 @@ export async function advance<F extends Facts, O extends Operators>(
     const begun = entries[opened];
     return begun?.kind === "begin" ? begun.lease?.owner : undefined;
   };
+  /** The callers a place lists. Anything else kept there lists nobody. */
+  const listedAt = async (place: string): Promise<readonly string[]> => {
+    const listed = await deps.vault.get(place);
+    return Array.isArray(listed) ? listed : [];
+  };
   /**
-   * What another caller staged for work the journal has not seen the end of.
-   * When no lease in the journal names that caller, the vault does.
+   * Who may have staged something for this work. A lease in the journal names the
+   * one caller there is. Where there is no lease any number of callers may try,
+   * and the vault lists them.
    */
+  const stagedBy = async (
+    work: string,
+    opened: number,
+  ): Promise<readonly string[]> => {
+    const who = beganBy(opened);
+    return who === undefined ? listedAt(placeOf(work, opened)) : [who];
+  };
+  /** What other callers staged for this work. */
   const stagedBefore = async (
     work: string,
     opened: number,
-  ): Promise<Found | undefined> => {
-    const place = placeOf(work, opened);
-    const who = beganBy(opened) ?? (await deps.vault.get(place));
-    return who === undefined || who === owner
-      ? undefined
-      : stagedAt(`${place}:${String(who)}`);
+  ): Promise<readonly Found[]> => {
+    const found: Found[] = [];
+    for (const who of await stagedBy(work, opened)) {
+      if (who === owner) continue;
+      const stage = await stagedAt(`${placeOf(work, opened)}:${who}`);
+      if (stage !== undefined) found.push(stage);
+    }
+    return found;
   };
 
   /**
@@ -642,6 +663,34 @@ export async function advance<F extends Facts, O extends Operators>(
       const over = await deps.vault.version(pageKey);
       await stillLast();
       done = await deps.vault.put(pageKey, page, over);
+    }
+  };
+
+  /**
+   * List this caller, before it stages anything, among those that may have. The
+   * others stay on the list, as one of them may be dead. None is added once the
+   * journal has moved on, when the list may have been cleared for good.
+   */
+  const enlist = async (place: string): Promise<void> => {
+    for (let done = false; !done;) {
+      const over = await deps.vault.version(place);
+      const listed = await listedAt(place);
+      await stillLast();
+      done = await deps.vault.put(place, [...listed, owner], over);
+    }
+  };
+
+  /** Take this caller off that list, once it has dropped what it staged. */
+  const delist = async (place: string): Promise<void> => {
+    for (let done = false; !done;) {
+      const over = await deps.vault.version(place);
+      const listed = await listedAt(place);
+      if (!listed.includes(owner)) return;
+      const others = listed.filter((who) => who !== owner);
+      done =
+        others.length === 0
+          ? await deps.vault.delete(place, over)
+          : await deps.vault.put(place, others, over);
     }
   };
 
@@ -721,17 +770,17 @@ export async function advance<F extends Facts, O extends Operators>(
     }
 
     /**
-     * Drop what was staged for an ending that is not the one journaled. Such a
-     * stage is never applied, so no claim is needed.
+     * Drop what other callers staged for endings that are not the one journaled.
+     * Such a stage is never applied, so no claim is needed. The list goes last:
+     * a caller that dies on the way leaves the rest to be found.
      */
     const sweep = async (
       work: string,
       opened: number,
-      other: Found | undefined,
       kept: string | undefined,
     ): Promise<void> => {
-      if (other !== undefined && other.key !== kept) {
-        await deps.vault.delete(other.key);
+      for (const { key } of await stagedBefore(work, opened)) {
+        if (key !== kept) await deps.vault.delete(key);
       }
       const place = placeOf(work, opened);
       if (
@@ -739,6 +788,22 @@ export async function advance<F extends Facts, O extends Operators>(
         (await deps.vault.get(place)) !== undefined
       ) {
         await deps.vault.delete(place);
+      }
+    };
+
+    /**
+     * A caller that died before it journaled a missing value has left a stage at
+     * the end of the journal, or at a claim made since. This run may go on some
+     * other way or be over, and then nobody would come across it. The journal
+     * moves on first, so that a caller that is not dead cannot journal it.
+     */
+    const sweepLost = async (from: number): Promise<void> => {
+      for (let at = from; at < entries.length; at += 1) {
+        if ((await deps.vault.get(placeOf(LOST, at))) === undefined) continue;
+        if (at === entries.length - 1) {
+          await write({ kind: "claim", lease: lease() });
+        }
+        await sweep(LOST, at, undefined);
       }
     };
 
@@ -818,7 +883,6 @@ export async function advance<F extends Facts, O extends Operators>(
       // A caller that was given up on may not write to the vault.
       await stillLast();
       const place = placeOf(work, opened);
-      const other = found ?? (await stagedBefore(work, opened));
       const named = beganBy(opened) !== undefined;
       let mine: Found | undefined;
       if (found === undefined) {
@@ -836,7 +900,7 @@ export async function advance<F extends Facts, O extends Operators>(
             key: `${place}:${owner}`,
             stage: { outcome, values, gone, over },
           };
-          if (!named) await deps.vault.put(place, owner);
+          if (!named) await enlist(place);
           await deps.vault.put(mine.key, mine.stage);
         }
       }
@@ -858,12 +922,14 @@ export async function advance<F extends Facts, O extends Operators>(
             first?.kind === "end" &&
             first.stage === mine.key &&
             after.every((entry) => entry.kind === "claim");
-          if (!needed) await deps.vault.delete(mine.key);
-          if (!named) await deps.vault.delete(place);
+          if (!needed) {
+            await deps.vault.delete(mine.key);
+            if (!named) await delist(place);
+          }
         }
         throw error;
       }
-      await sweep(work, opened, other, changes?.key);
+      await sweep(work, opened, changes?.key);
       if (changes !== undefined) {
         await apply(changes, mine !== undefined && result.kind === "act");
       }
@@ -1075,9 +1141,9 @@ export async function advance<F extends Facts, O extends Operators>(
     }
     if (last?.kind === "end" && last.result.kind !== "custody") {
       const [work] = ending(last.result);
-      const other = await stagedBefore(work, last.seq - 1);
-      await sweep(work, last.seq - 1, other, last.stage);
+      await sweep(work, last.seq - 1, last.stage);
     }
+    if (last !== undefined && mind.pending === null) await sweepLost(last.seq);
 
     if (mind.pending !== null) {
       const pending = mind.pending;
@@ -1090,7 +1156,7 @@ export async function advance<F extends Facts, O extends Operators>(
         });
       } else {
         const op = operatorAt(pending.op);
-        const found = await stagedBefore(op.id, at);
+        const [found] = await stagedBefore(op.id, at);
         if (found !== undefined) {
           // The work finished and the process died before saying so.
           await commit(

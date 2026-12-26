@@ -139,6 +139,13 @@ result changes in the vault is leased the same way, from its journal entry until
 the last change is made. A caller that finishes those changes for one that is
 gone journals a claim first, so of several that resume at once only one touches
 the vault. It then looks again, and changes nothing if they were made meanwhile.
+A person's answer and a value found missing are staged under no lease, so any
+number of callers may stage one at the same place. The vault lists them there
+before they do. Whoever goes on drops what the others left, with a claim first
+where the journal has not moved on. So a run that has ended leaves nothing
+staged, whichever of its processes died one after the other. Only a caller that
+another one overtakes while it stages, and that dies before its own entry is
+refused, may leave a stage behind.
 A caller that fails without dying, because its journal or vault rejected a call,
 gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
