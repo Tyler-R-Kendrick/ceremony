@@ -80,6 +80,57 @@ export function failedTestNames(output: string, inventory: readonly string[]) {
   return inventory.filter((name) => reported.has(name));
 }
 
+/** What a run says of its failures: all of it, unless it lists them at its end. */
+function ofFailures(output: string) {
+  const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const list = plain.lastIndexOf("\u2716 failing tests:");
+  return list === -1 ? plain : plain.slice(list);
+}
+
+/**
+ * Where in the known test files a run's failures were: the places its reporter
+ * and its stack frames name, as `file:line:column`, in their order.
+ *
+ * A file whose one test holds nine scenarios says little with its name, and a
+ * failure that comes back once in a hundred runs cannot be looked up elsewhere.
+ * Only an inventory entry and two numbers are returned, never a prefix of the
+ * path, a file outside the inventory or anything else of the line.
+ */
+export function failureSites(output: string, inventory: readonly string[]) {
+  const sites = new Set<string>();
+  for (const [, path, position] of ofFailures(output).matchAll(
+    /([^\s'"()]+\.test\.ts):(\d{1,6}:\d{1,6})(?!\d)/g,
+  )) {
+    const file = inventory.find(
+      (known) => path === known || path!.endsWith(`/${known}`),
+    );
+    if (file) sites.add(`${file}:${position}`);
+  }
+  return [...sites].slice(0, 20);
+}
+
+/** The words for a kind of failure, and what a reporter prints for it. */
+const reasons = {
+  "assertion failed": /\bERR_ASSERTION\b/,
+  "wait timed out": /\bTimeoutError\b/,
+  "test timed out": /\btest timed out after \d+ms\b/,
+  "browser closed":
+    /\bTarget (?:page, context or browser has been closed|crashed)/,
+  "process killed": /\bsignal: '?SIG(?:KILL|ABRT|SEGV)\b/,
+  "out of memory": /\b(?:heap out of memory|ERR_WORKER_OUT_OF_MEMORY)\b/,
+} as const;
+
+/**
+ * Of which kinds a run's failures were, in the words above and no others. A
+ * failure of another kind adds nothing.
+ */
+export function failureReasons(output: string) {
+  const plain = ofFailures(output);
+  return Object.entries(reasons)
+    .filter(([, sign]) => sign.test(plain))
+    .map(([reason]) => reason);
+}
+
 /**
  * The same pair of answers for a browser run, whose reporter says it its own way.
  *

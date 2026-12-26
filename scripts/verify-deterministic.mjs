@@ -8,6 +8,8 @@ import {
   coverageTotals,
   failedTestFiles,
   failedTestNames,
+  failureReasons,
+  failureSites,
   failedBrowserTests,
 } from "./verification-summary.js";
 import {
@@ -125,6 +127,10 @@ for (const command of commands) {
       // one browser suite, so a failure reported as the file and nothing else
       // is a failure nobody can act on.
       record.failedTests = failedTestNames(output, inventory.names ?? []);
+      // Nor can the name of a case separate the scenarios inside it, or a page
+      // that was slow from a browser that was gone.
+      record.failureSites = failureSites(output, inventory.files);
+      record.failureReasons = failureReasons(output);
     } catch {
       // Inventory failure must not prevent retaining the original failed stage.
       record.failedTestFiles = [];
@@ -231,6 +237,10 @@ for (const command of commands) {
       console.error(`Failed test files: ${record.failedTestFiles.join(", ")}`);
     if (record.failedTests?.length)
       console.error(`Failed tests: ${record.failedTests.join(", ")}`);
+    if (record.failureSites?.length)
+      console.error(`Failed at: ${record.failureSites.join(", ")}`);
+    if (record.failureReasons?.length)
+      console.error(`Kinds of failure: ${record.failureReasons.join(", ")}`);
     console.error(
       `Run npm run ${command} for local diagnostics. Sanitized attempt retained at ${directory}/commands.json`,
     );

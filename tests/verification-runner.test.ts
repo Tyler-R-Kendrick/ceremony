@@ -7,6 +7,8 @@ import {
   coverageTotals,
   failedTestFiles,
   failedTestNames,
+  failureReasons,
+  failureSites,
   failedBrowserTests,
 } from "../scripts/verification-summary.js";
 import {
@@ -17,6 +19,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { parse } from "yaml";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 test("OPS: failed test diagnostics retain only known inventory names", () => {
@@ -92,6 +95,92 @@ test("OPS: a failed case is named from the inventory, never quoted from output",
     failedTestNames(`\u001b[31mnot ok 1 - ${inventory[1]}\u001b[0m`, inventory),
     [inventory[1]],
   );
+});
+
+test("OPS: a failure says where and of which kind it was, and quotes nothing", () => {
+  const inventory = ["tests/one.test.ts", "tests/nested/two.test.ts"];
+  const output = [
+    "test at tests/one.test.ts:12:3",
+    "  AssertionError [ERR_ASSERTION]: password=synthetic-secret",
+    "      at TestContext.<anonymous> (/private-user/checkout/tests/one.test.ts:14:5)",
+    "      at async file:///private-user/checkout/tests/nested/two.test.ts:2:8",
+    "      at helper (/private-user/checkout/tests/private-secret.ts:1:1)",
+    "      at TestContext.<anonymous> (/private-user/checkout/tests/one.test.ts:14:5)",
+    "  page.evaluate: Target page, context or browser has been closed",
+    "    name: 'PrivateSecretError',",
+  ].join("\n");
+  assert.deepEqual(failureSites(output, inventory), [
+    "tests/one.test.ts:12:3",
+    "tests/one.test.ts:14:5",
+    "tests/nested/two.test.ts:2:8",
+  ]);
+  assert.deepEqual(failureSites(output, []), []);
+  assert.deepEqual(failureReasons(output), [
+    "assertion failed",
+    "browser closed",
+  ]);
+  assert.deepEqual(failureReasons("password=synthetic-secret"), []);
+  // What passing tests printed before the list of failures is no failure.
+  const passed = "at helper (tests/one.test.ts:99:1) TimeoutError\n";
+  const failed = `${passed}\u2716 failing tests:\n${output}`;
+  assert.deepEqual(
+    failureSites(failed, inventory),
+    failureSites(output, inventory),
+  );
+  assert.deepEqual(failureReasons(failed), failureReasons(output));
+  // A failure that repeats itself does not fill the record.
+  const many = Array.from(
+    { length: 100 },
+    (_, line) => `test at tests/one.test.ts:${line + 1}:1`,
+  ).join("\n");
+  assert.equal(failureSites(many, inventory).length, 20);
+});
+
+test("OPS: an actual failure of each kind is told apart, with either reporter", async (t) => {
+  const environment = { ...process.env };
+  delete environment.NODE_TEST_CONTEXT;
+  const directory = await mkdtemp(join(tmpdir(), "failure-kinds-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const cases = {
+    "assertion failed": `assert.equal("synthetic-secret-a", "synthetic-secret-b");`,
+    "wait timed out": `throw Object.assign(new Error("synthetic-secret"), { name: "TimeoutError" });`,
+    "test timed out": `await new Promise((done) => setTimeout(done, 5_000));`,
+    "browser closed": `throw new Error("page.evaluate: Target page, context or browser has been closed");`,
+  };
+  for (const [kind, body] of Object.entries(cases)) {
+    const file = `${kind.replaceAll(" ", "-")}.test.ts`;
+    const path = join(directory, file);
+    await writeFile(
+      path,
+      `import assert from "node:assert/strict";
+import test from "node:test";
+test("outer", async (t) => {
+  await t.test("inner", { timeout: 1_000 }, async () => {
+    ${body}
+  });
+  void assert;
+});
+`,
+    );
+    for (const reporter of ["spec", "tap"]) {
+      const { stdout } = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "--test", `--test-reporter=${reporter}`, path],
+        { encoding: "utf8", env: environment, timeout: 30_000 },
+      );
+      assert.deepEqual(failureReasons(stdout), [kind], reporter);
+      const sites = failureSites(stdout, [file]);
+      assert.ok(sites.length > 0, reporter);
+      // A test that ran out of time was in no particular line of its own.
+      if (kind !== "test timed out") {
+        assert.ok(
+          sites.some((site) => site.startsWith(`${file}:5:`)),
+          `${reporter}: ${sites.join(", ")}`,
+        );
+      }
+      assert.doesNotMatch(sites.join("\n"), /synthetic-secret/);
+    }
+  }
 });
 
 test("OPS: an actual Node failure names its case, retaining no diagnostics", () => {
