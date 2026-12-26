@@ -322,6 +322,105 @@ test("current resume and refresh failures still report unavailable access", asyn
   }
 });
 
+const resumeReads = ["/capabilities", "/recipes", `/runs/${waiting.id}`];
+const continueHref = `/api/v1/teaching/github/${waiting.id}/human`;
+const settle = (ms: number) =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+
+for (const path of resumeReads)
+  for (const how of ["dropped", "answered 503"] as const)
+    test(`a pending connection comes back when ${path} is ${how} once`, async () => {
+      let reads = 0;
+      const view = await mount(
+        { resumeId: waiting.id, onRunChange() {} },
+        200,
+        {},
+        waiting,
+        (url) => {
+          if (!url.endsWith(path) || ++reads > 1) return;
+          if (how === "dropped") throw new TypeError("Failed to fetch");
+          return Response.json({}, { status: 503 });
+        },
+      );
+      try {
+        await settle(400);
+        assert.equal(reads, 2);
+        assert.equal(
+          view.document.querySelector("a.button")?.getAttribute("href"),
+          continueHref,
+        );
+        assert.ok(view.calls.every((call) => call.body === undefined));
+      } finally {
+        await view.close();
+      }
+    });
+
+test("a read that keeps failing is asked three times and then reported", async () => {
+  let reads = 0;
+  const view = await mount(
+    { resumeId: waiting.id, onRunChange() {} },
+    200,
+    {},
+    waiting,
+    (url): Response | undefined => {
+      if (!url.endsWith("/capabilities")) return;
+      reads++;
+      throw new TypeError("Failed to fetch");
+    },
+  );
+  try {
+    assert.doesNotMatch(view.document.body.textContent ?? "", /unavailable/);
+    await settle(1600);
+    assert.equal(reads, 3);
+    assert.match(view.document.body.textContent ?? "", /unavailable/);
+  } finally {
+    await view.close();
+  }
+});
+
+for (const status of [401, 403, 404, 409])
+  test(`a refused resume (${status}) is not asked again`, async () => {
+    let reads = 0;
+    const view = await mount(
+      { resumeId: waiting.id, onRunChange() {} },
+      200,
+      {},
+      waiting,
+      (url) => {
+        if (!url.endsWith(`/runs/${waiting.id}`)) return;
+        reads++;
+        return Response.json({}, { status });
+      },
+    );
+    try {
+      assert.match(view.document.body.textContent ?? "", /unavailable/);
+      await settle(400);
+      assert.equal(reads, 1);
+    } finally {
+      await view.close();
+    }
+  });
+
+test("a page that is closed while it waits to read again asks nothing more", async () => {
+  let reads = 0;
+  const view = await mount(
+    { resumeId: waiting.id, onRunChange() {} },
+    200,
+    {},
+    waiting,
+    (url): Response | undefined => {
+      if (!url.endsWith("/capabilities")) return;
+      reads++;
+      throw new TypeError("Failed to fetch");
+    },
+  );
+  await view.close();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(reads, 1);
+});
+
 for (const existing of [false, true])
   test(`human demonstration consent stays revision-bound and discard preserves the connection (existing run: ${existing})`, async () => {
     let unavailable = false;

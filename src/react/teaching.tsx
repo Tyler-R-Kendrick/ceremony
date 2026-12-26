@@ -71,6 +71,8 @@ const operationLabel = (id: string) =>
   operationLabels[id] ??
   (id.replace(/^[a-z]+\./, "").replace(/-/g, " ") || "Connection step");
 class AccountRequired extends Error {}
+/** The host could not answer, which says nothing about the connection. */
+class HostFailed extends Error {}
 
 async function requestAt<T>(
   base: string,
@@ -129,9 +131,9 @@ async function requestAt<T>(
     }
     if (response.status === 403)
       throw new Error("Your account does not have permission for this action.");
-    throw new Error(
-      "This action could not finish. Your completed steps are preserved; refresh the status to continue.",
-    );
+    const message =
+      "This action could not finish. Your completed steps are preserved; refresh the status to continue.";
+    throw response.status >= 500 ? new HostFailed(message) : new Error(message);
   }
   return response.json() as Promise<T>;
 }
@@ -1345,6 +1347,28 @@ function ConnectionProgress({
   );
 }
 
+/**
+ * Repeats a read whose answer was lost: the network dropped it, or the host
+ * failed. Only for reads, since a lost answer to a command may still have acted.
+ * A refusal is an answer and is not asked for again.
+ */
+async function readAgain<T>(
+  read: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  for (const wait of [250, 1000]) {
+    try {
+      return await read();
+    } catch (error) {
+      const lost = error instanceof TypeError || error instanceof HostFailed;
+      if (!lost || signal.aborted) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    signal.throwIfAborted();
+  }
+  return read();
+}
+
 export function TeachingConnection({
   connectorId = "github",
   mode = "connect",
@@ -1644,27 +1668,35 @@ export function TeachingConnection({
     mounted.current = true;
     const abort = new AbortController();
     const initialRun = currentRun.current;
-    request<{
-      available: boolean;
-      authenticated: boolean;
-      modelAvailable: boolean;
-      signOutAvailable?: boolean;
-      connectors?: string[];
-    }>("/capabilities", undefined, abort.signal)
+    readAgain(
+      () =>
+        request<{
+          available: boolean;
+          authenticated: boolean;
+          modelAvailable: boolean;
+          signOutAvailable?: boolean;
+          connectors?: string[];
+        }>("/capabilities", undefined, abort.signal),
+      abort.signal,
+    )
       .then(async (value) => {
         if (abort.signal.aborted) return;
         setCapabilities(value);
         if (!value.available || !value.authenticated) return;
-        await loadRecipes();
+        await readAgain(loadRecipes, abort.signal);
         const hint =
           resumeId ??
           (host.current.onRunChange
             ? null
             : new URL(location.href).searchParams.get("teachingRun"));
         if (hint) {
-          const resumed = await request<Run>(
-            `/runs/${encodeURIComponent(hint)}`,
-            undefined,
+          const resumed = await readAgain(
+            () =>
+              request<Run>(
+                `/runs/${encodeURIComponent(hint)}`,
+                undefined,
+                abort.signal,
+              ),
             abort.signal,
           );
           if (
