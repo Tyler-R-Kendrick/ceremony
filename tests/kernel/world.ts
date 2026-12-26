@@ -183,9 +183,10 @@ export function withDeadlines(decl: CeremonyDecl, pick: number): Ceremony {
  * a reply is lost, when the environment removes a fact, when the process dies,
  * when a second caller comes in while a machine step is in flight, when the
  * vault is found to have dropped a value, whether a
- * person answers before a deadline, at it, after it or never. The clock is the
- * world's own and moves only when a caller waits for a lease to run out and
- * while a request with a deadline is open.
+ * person answers before a deadline, at it, after it or never, how long a provider
+ * asks to be left alone. The clock is the world's own and moves only when a caller
+ * waits for a lease or such a rest to run out and while a request with a deadline
+ * is open.
  */
 export class World {
   readonly held = new Set<string>();
@@ -201,8 +202,12 @@ export class World {
   said: HumanAnswer | undefined;
   /** The step of the first caller was ended by a second one. */
   overtaken = false;
-  /** The host woke the run before its deadline: nothing may be different. */
-  early: { readonly status: Awaiting; readonly stored: string } | undefined;
+  /** The host woke the run before its time: nothing may be different. */
+  early: { readonly status: RunStatus; readonly stored: string } | undefined;
+  /** By operator: until when its provider asked to be left alone, if journaled. */
+  private readonly rests = new Map<string, number>();
+  /** The rest a provider has just asked for, which no entry says yet. */
+  private resting: { readonly id: string; readonly until: number } | undefined;
   /** By the position a request was opened at: the ending the journal must give it. */
   readonly endings = new Map<number, string>();
   /** By request: what the clock read when it was first seen. */
@@ -514,6 +519,19 @@ export class World {
       if (dice === 0) throw new Crash("died before the write");
       await this.open?.().append(entry);
       this.entries.push(entry);
+      if (entry.kind === "end") {
+        const { result } = entry;
+        const asked = this.resting;
+        this.resting = undefined;
+        if (
+          asked !== undefined &&
+          result.kind === "act" &&
+          result.operator === asked.id &&
+          result.outcome !== DEFECT_TAG
+        ) {
+          this.rests.set(asked.id, asked.until);
+        }
+      }
       if (dice === 1) throw new Crash("died after the write");
     },
   };
@@ -557,6 +575,12 @@ export class World {
             const op = compiled.operators[
               compiled.operatorIndex.get(id) as number
             ] as CompiledOperator;
+            this.resting = undefined;
+            if (this.clock < (this.rests.get(id) ?? 0)) {
+              this.problems.push(
+                `${id} was called at ${this.clock} and rests until ${this.rests.get(id)}`,
+              );
+            }
             for (const [name, value] of Object.entries(context.values)) {
               if (value === undefined) {
                 this.problems.push(`${id} ran without a value for ${name}`);
@@ -571,11 +595,41 @@ export class World {
               }
               throw new Error("reply lost");
             }
-            return result;
+            const ended =
+              op.outcomes[op.outcomeIndex.get(result.outcome) ?? -1];
+            if (ended?.kind !== "retry" || this.next(3) === 0) return result;
+            const retryAfter = LENGTHS[this.next(LENGTHS.length)] as number;
+            this.resting = { id, until: this.clock + retryAfter };
+            return { ...result, retryAfter };
           },
       },
     ),
   };
+
+  /**
+   * What the host does when the run waits for a provider: it wakes the run too
+   * early, but not twice in a row, or when it was told to.
+   */
+  wait(
+    status: Extract<RunStatus, { status: "waiting" }>,
+    again: boolean,
+  ): void {
+    const { wakeAt } = status;
+    if (!(wakeAt > this.clock) || ![...this.rests.values()].includes(wakeAt)) {
+      this.problems.push(
+        `waits at ${this.clock} until ${wakeAt}, which nobody asked for`,
+      );
+      return;
+    }
+    tally["told to wait"] += 1;
+    if (!again && this.next(3) === 0) {
+      this.clock += this.next(wakeAt - this.clock);
+      this.early = { status, stored: this.stored() };
+      tally["woken early from a wait"] += 1;
+      return;
+    }
+    this.clock = wakeAt;
+  }
 
   stored(): string {
     return JSON.stringify([this.entries, [...this.values]]);
@@ -697,7 +751,7 @@ export class World {
 const positionOf = (status: Awaiting): number =>
   Number(status.request.requestId.split(":").at(-1));
 
-type Ended = Exclude<RunStatus, { status: "awaiting" | "busy" }>;
+type Ended = Exclude<RunStatus, { status: "awaiting" | "waiting" | "busy" }>;
 
 export const tally = {
   success: 0,
@@ -707,6 +761,8 @@ export const tally = {
   awaited: 0,
   busy: 0,
   overtaken: 0,
+  "told to wait": 0,
+  "woken early from a wait": 0,
   "woken early": 0,
   "answered just before the deadline": 0,
   "answered at the deadline": 0,
@@ -782,6 +838,7 @@ async function drive(world: World): Promise<Ended> {
     }
     assert.deepEqual(world.problems, []);
     assert.ok(!world.overtaken, "a reply was taken from an overtaken caller");
+    const again = world.early !== undefined;
     if (world.early !== undefined) {
       assert.deepEqual(status, world.early.status);
       assert.equal(world.stored(), world.early.stored);
@@ -792,6 +849,12 @@ async function drive(world: World): Promise<Ended> {
       world.checkBusy(status.until);
       assert.deepEqual(world.problems, []);
       world.clock = status.until;
+      continue;
+    }
+    if (status.status === "waiting") {
+      // An answer the host still has is to a request that is closed by now.
+      world.wait(status, again);
+      assert.deepEqual(world.problems, []);
       continue;
     }
     if (status.status !== "awaiting") {

@@ -17,6 +17,7 @@ import {
   memoryVault,
   of,
   operator,
+  retry,
   type Ceremony,
   type Held,
   type Journal,
@@ -192,6 +193,75 @@ test("a caller that is no longer the holder when its step has begun makes no cal
   assert.equal(s.made(), 0);
   assert.equal(s.entries.at(-1)?.kind, "begin");
   assert.equal(s.lease.held(), false);
+});
+
+test("a run is said to have ended only once its journal remembers that", async () => {
+  const s = shop();
+  const said: number[] = [];
+  let out = true;
+  const journal = holding(s.lease.journal, () => ({
+    ended: async () => {
+      // Every change is made by then: nothing is staged any more.
+      assert.deepEqual(s.staged(), []);
+      said.push(s.entries.length);
+      if (out) throw new Error("the store is out");
+    },
+  }));
+  await assert.rejects(s.call({ journal }), /the store is out/);
+  assert.equal(s.lease.held(), false);
+  out = false;
+  const { length } = s.entries;
+  assert.deepEqual(await s.call({ journal }), {
+    status: "success",
+    leftBehind: [],
+  });
+  assert.deepEqual(said, [length, length]);
+  assert.equal(s.made(), 1);
+});
+
+test("a run that failed has ended too, and one that waits has not", async () => {
+  const entries: JournalEntry[] = [];
+  let ended = 0;
+  const journal = holding(leasedJournal(entries).journal, () => ({
+    ended: async () => {
+      ended += 1;
+    },
+  }));
+  let now = NOW;
+  const rests = defineCeremony({
+    id: "rests",
+    title: "rests",
+    facts: {
+      key: fact({ description: "", value: of<string>(), observable: true }),
+    },
+    operators: {
+      make: operator({
+        description: "",
+        establishes: ["key"],
+        actor: "machine",
+        idempotent: true,
+        attempts: 2,
+        outcomes: { made: established(""), slow: retry("") },
+      }),
+    },
+    goal: ["key"],
+  }) as unknown as Ceremony;
+  const call = () =>
+    advance(rests, {
+      runId: "run",
+      journal,
+      vault: memoryVault(new Map()),
+      now: () => now,
+      adapters: {
+        probes: { key: async () => ({ held: false }) },
+        operators: { make: async () => ({ outcome: "slow", retryAfter: 10 }) },
+      } as never,
+    });
+  assert.equal((await call()).status, "waiting");
+  assert.equal(ended, 0);
+  now += 10;
+  assert.equal((await call()).status, "failed");
+  assert.equal(ended, 1);
 });
 
 test("a caller that fails gives up the run and leaves no word of it in the vault", async () => {

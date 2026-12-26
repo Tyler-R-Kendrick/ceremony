@@ -92,7 +92,17 @@ export type ActResult<F extends Facts, Op> =
           readonly kind: "established";
         }>
           ? { readonly outcome: Tag; readonly values: ValuesOf<F, Est> }
-          : { readonly outcome: Tag };
+          : Out[Tag] extends OutcomeDecl<{ readonly kind: "retry" }>
+            ? {
+                readonly outcome: Tag;
+                /**
+                 * How long the provider asked to be left alone, in milliseconds
+                 * from this answer. Anything but a positive whole number says
+                 * nothing.
+                 */
+                readonly retryAfter?: number;
+              }
+            : { readonly outcome: Tag };
       }[keyof Out & string]
     : never;
 
@@ -194,6 +204,11 @@ export type JournalEntry =
       readonly stage?: string;
       /** Who makes those changes. Present exactly when `stage` is. */
       readonly lease?: Lease;
+      /**
+       * On a machine step whose provider asked to be left alone: the moment, on
+       * the clock of `RunDeps.now`, before which it is not called for this step.
+       */
+      readonly notBefore?: number;
     }
   /**
    * What a caller that is gone has left is taken over: the changes of the last
@@ -243,6 +258,12 @@ export interface Held {
    * begin. Rejects with LeaseLost when it is not, or nobody can tell.
    */
   renew(): Promise<void>;
+  /**
+   * The run has ended with its last entry, by success or failure. The journal
+   * remembers it until the next entry. `advance` answers such an end only once
+   * this has resolved. Rejects with LeaseLost once the run is not this caller's.
+   */
+  ended?(): Promise<void>;
   /** Give the run up, if it is still this caller's. Never rejects. */
   release(): Promise<void>;
 }
@@ -420,6 +441,12 @@ export type RunStatus =
       readonly wakeAt?: number;
     }
   /**
+   * The next thing to do is a machine step whose provider asked to be left alone
+   * until `wakeAt`, on the clock of `RunDeps.now`. Call `advance` then. A call
+   * before that changes nothing, asks nobody and reads no fact.
+   */
+  | { readonly status: "waiting"; readonly wakeAt: number }
+  /**
    * Another caller's machine step is in flight, or that caller is still
    * bringing the vault in line with a result. Where the journal has a lease on
    * the run, that caller may be doing anything. This call changed nothing and
@@ -527,7 +554,7 @@ function leftBehind(compiled: Compiled, mind: Mind): string[] {
 }
 
 /**
- * Drive the ceremony until it ends or needs a person. Call again with the
+ * Drive the ceremony until it ends, needs a person or has to wait. Call again with the
  * person's answer, or with nothing after a crash; both are the same call.
  * While another caller's machine step is in flight it returns "busy". Rejects
  * with JournalConflict when another caller has moved the run on meanwhile, or
@@ -696,7 +723,13 @@ async function proceed<F extends Facts, O extends Operators>(
           closesAt?: number;
           page?: string;
         }
-      | { kind: "end"; result: JournalResult; stage?: string; lease?: Lease }
+      | {
+          kind: "end";
+          result: JournalResult;
+          stage?: string;
+          lease?: Lease;
+          notBefore?: number;
+        }
       | { kind: "claim"; lease: Lease },
   ): Promise<void> => {
     const full = { seq: entries.length, ...entry } as JournalEntry;
@@ -934,14 +967,15 @@ async function proceed<F extends Facts, O extends Operators>(
      * `read` has the versions the ending was decided on. A value is dropped only
      * over one of those: with none, nobody can tell whether what is stored is
      * what the ending is about. A value that was made replaces what there is now,
-     * unless `read` names the one it replaces.
+     * unless `read` names the one it replaces. `notBefore` is the end of the rest
+     * a provider asked for.
      */
     const commit = async (
       opened: number,
       result: WorkResult,
       values: Readonly<Record<string, unknown>> = {},
       read: Versions = {},
-      found?: Found,
+      { found, notBefore }: { found?: Found; notBefore?: number } = {},
     ): Promise<void> => {
       const [work, outcome] = ending(result);
       // A caller that was given up on may not write to the vault.
@@ -974,6 +1008,7 @@ async function proceed<F extends Facts, O extends Operators>(
           kind: "end",
           result,
           ...(changes ? { stage: changes.key, lease: lease() } : {}),
+          ...(notBefore === undefined ? {} : { notBefore }),
         });
       } catch (error) {
         if (mine !== undefined && error instanceof JournalConflict) {
@@ -1020,13 +1055,18 @@ async function proceed<F extends Facts, O extends Operators>(
         : seen;
     };
 
-    /** `opened` is the journal position of the work's begin entry. */
+    /**
+     * `opened` is the journal position of the work's begin entry. `rested` is when
+     * a provider that asked to be left alone may be called again. It counts only
+     * where the outcome says that nothing happened.
+     */
     const settle = async (
       op: CompiledOperator,
       opened: number,
       outcome: string,
       values?: Readonly<Record<string, unknown>>,
       read?: Versions,
+      rested?: number,
     ): Promise<void> => {
       const index = op.outcomeIndex.get(outcome);
       let tag = index === undefined ? DEFECT_TAG : outcome;
@@ -1058,6 +1098,11 @@ async function proceed<F extends Facts, O extends Operators>(
         { kind: "act", operator: op.id, outcome: tag },
         accepted,
         replaces,
+        rested !== undefined &&
+          index !== undefined &&
+          op.outcomes[index]?.kind === "retry"
+          ? { notBefore: rested }
+          : {},
       );
     };
 
@@ -1104,6 +1149,17 @@ async function proceed<F extends Facts, O extends Operators>(
         },
         ...(deadline ? { wakeAt: deadline.at } : {}),
       };
+    };
+
+    /** Until when the provider of this step asked to be left alone, if it did. */
+    const restOf = (op: CompiledOperator): number | undefined => {
+      const ended = entries.findLast(
+        (entry) =>
+          entry.kind === "end" &&
+          entry.result.kind === "act" &&
+          entry.result.operator === op.id,
+      );
+      return ended?.kind === "end" ? ended.notBefore : undefined;
     };
 
     const probe = async (fact: number): Promise<void> => {
@@ -1233,7 +1289,7 @@ async function proceed<F extends Facts, O extends Operators>(
             { kind: "act", operator: op.id, outcome: found.stage.outcome },
             {},
             {},
-            found,
+            { found },
           );
         } else if (op.human) {
           const { page: id } = entries[at] as { readonly page?: string };
@@ -1276,9 +1332,11 @@ async function proceed<F extends Facts, O extends Operators>(
       if (command.kind === "succeed") {
         const goal = await inCustody(bits(compiled.goal).map(factName));
         if (goal === undefined) continue;
+        await held?.ended?.();
         return { status: "success", leftBehind: leftBehind(compiled, mind) };
       }
       if (command.kind === "fail") {
+        await held?.ended?.();
         return {
           status: "failed",
           failure: command.failure,
@@ -1291,6 +1349,10 @@ async function proceed<F extends Facts, O extends Operators>(
       }
 
       const op = operatorAt(command.op);
+      const rest = restOf(op);
+      if (rest !== undefined && now() < rest) {
+        return { status: "waiting", wakeAt: rest };
+      }
       const declared = ceremony.operators[op.id] as OperatorDecl;
       const reads = op.human
         ? (declared.interface?.shows ?? [])
@@ -1325,6 +1387,7 @@ async function proceed<F extends Facts, O extends Operators>(
       }
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
+      let rested: number | undefined;
       try {
         const adapter = (
           deps.adapters.operators as Record<
@@ -1332,6 +1395,7 @@ async function proceed<F extends Facts, O extends Operators>(
             (context: unknown) => Promise<{
               outcome: string;
               values?: Readonly<Record<string, unknown>>;
+              retryAfter?: unknown;
             }>
           >
         )[op.id];
@@ -1359,10 +1423,14 @@ async function proceed<F extends Facts, O extends Operators>(
         });
         outcome = returned.outcome;
         values = returned.values;
+        const { retryAfter } = returned;
+        if (Number.isSafeInteger(retryAfter) && (retryAfter as number) > 0) {
+          rested = now() + (retryAfter as number);
+        }
       } catch {
         outcome = DEFECT_TAG;
       }
-      await settle(op, at, outcome, values, read);
+      await settle(op, at, outcome, values, read, rested);
     }
   };
 

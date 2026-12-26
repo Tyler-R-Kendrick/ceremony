@@ -1271,3 +1271,197 @@ test("a page is never shown without a value, though the vault has dropped everyt
   });
   assert.equal(done.status, "success");
 });
+
+/** What the shop of `resting` answers: an outcome, and more that an adapter may say. */
+interface Said {
+  readonly outcome: string;
+  readonly retryAfter?: unknown;
+}
+const slow = (retryAfter?: unknown): Said => ({ outcome: "slow", retryAfter });
+const fetched: Said = { outcome: "fetched" };
+
+/** A run that fetches a receipt from a shop that may ask to be left alone. */
+function resting(
+  answers: readonly Said[],
+  { attempts = 3, post = false }: { attempts?: number; post?: boolean } = {},
+) {
+  const ceremony = defineCeremony({
+    id: "resting",
+    title: "resting",
+    facts: {
+      receipt: fact({
+        description: "The receipt is held.",
+        value: of<string>(),
+        observable: true,
+      }),
+    },
+    operators: {
+      fetch: operator({
+        description: "Fetch the receipt.",
+        establishes: ["receipt"],
+        actor: "machine",
+        idempotent: true,
+        attempts,
+        outcomes: {
+          fetched: established("Fetched."),
+          slow: retry("The shop asked the caller to slow down."),
+          lost: unsure("Nobody knows."),
+        },
+      }),
+      ...(post
+        ? {
+            post: operator({
+              description: "Have the receipt sent.",
+              establishes: ["receipt"],
+              actor: "machine",
+              idempotent: true,
+              cost: 50,
+              outcomes: { posted: established("Posted.") },
+            }),
+          }
+        : {}),
+    },
+    goal: ["receipt"],
+  } as never) as unknown as Ceremony;
+  const entries: JournalEntry[] = [];
+  const values = new Map<string, unknown>();
+  const self = {
+    clock: 5_000,
+    entries,
+    values,
+    /** When each step was called, which it was, and with what key. */
+    calls: [] as { at: number; id: string; attempt: number; key: string }[],
+    probes: 0,
+    /** How long the shop takes to answer. */
+    takes: 0,
+    call: (journal = memoryJournal(entries)) =>
+      advance(ceremony, {
+        runId: "run",
+        journal,
+        vault: memoryVault(values),
+        now: () => self.clock,
+        adapters: {
+          probes: {
+            receipt: async () => {
+              self.probes += 1;
+              return { held: false };
+            },
+          },
+          operators: new Proxy(
+            {},
+            {
+              get:
+                (_, id: string) =>
+                async (context: {
+                  attempt: number;
+                  idempotencyKey: string;
+                }) => {
+                  self.calls.push({
+                    at: self.clock,
+                    id,
+                    attempt: context.attempt,
+                    key: context.idempotencyKey,
+                  });
+                  self.clock += self.takes;
+                  const values = { receipt: "receipt" };
+                  if (id === "post") return { outcome: "posted", values };
+                  const said = answers[self.calls.length - 1] ?? fetched;
+                  return said.outcome === "fetched"
+                    ? { ...said, values }
+                    : said;
+                },
+            },
+          ),
+        } as never,
+      }),
+  };
+  return self;
+}
+
+test("a step whose provider asks to be left alone is called again at that moment and not before", async () => {
+  const h = resting([slow(AFTER), slow(7), fetched]);
+  h.takes = 500;
+  // Counted from the answer, not from the call.
+  const wakeAt = 5_500 + AFTER;
+  const waiting = { status: "waiting", wakeAt };
+  assert.deepEqual(await h.call(), waiting);
+  const before = structuredClone([h.entries, h.values, h.calls, h.probes]);
+  for (const at of [5_500, 5_501, wakeAt - 1]) {
+    h.clock = at;
+    // Any process may be the one that is called, and knows only the journal.
+    const copy = JSON.parse(JSON.stringify(h.entries)) as JournalEntry[];
+    assert.deepEqual(await h.call(memoryJournal(copy)), waiting);
+    assert.deepEqual(copy, h.entries);
+    assert.deepEqual([h.entries, h.values, h.calls, h.probes], before);
+  }
+  h.clock = wakeAt;
+  assert.deepEqual(await h.call(), {
+    status: "waiting",
+    wakeAt: wakeAt + 507,
+  });
+  h.clock = wakeAt + 1_000_000;
+  assert.deepEqual(await h.call(), { status: "success", leftBehind: [] });
+  assert.deepEqual(
+    h.calls.map(({ at, attempt }) => ({ at, attempt })),
+    [
+      { at: 5_000, attempt: 1 },
+      { at: wakeAt, attempt: 2 },
+      { at: wakeAt + 1_000_000, attempt: 3 },
+    ],
+  );
+  assert.equal(new Set(h.calls.map(({ key }) => key)).size, 1);
+});
+
+test("two callers that wake a waiting run at once call its provider once", async () => {
+  const h = resting([slow(AFTER)]);
+  await h.call();
+  h.clock = 5_000 + AFTER;
+  await Promise.allSettled([h.call(), h.call()]);
+  assert.equal((await h.call()).status, "success");
+  assert.equal(h.calls.length, 2);
+});
+
+test("a rest that is no positive whole number of milliseconds is none", async () => {
+  const unusable = [undefined, 0, -1, 1.5, NaN, Infinity, "60000", null, {}];
+  for (const retryAfter of unusable) {
+    const h = resting([slow(retryAfter)]);
+    assert.deepEqual(
+      await h.call(),
+      { status: "success", leftBehind: [] },
+      String(retryAfter),
+    );
+    assert.equal(h.calls.length, 2);
+  }
+});
+
+test("only a retry makes a run wait", async () => {
+  for (const outcome of ["fetched", "lost", "not declared"]) {
+    const h = resting([{ outcome, retryAfter: AFTER }]);
+    assert.equal((await h.call()).status, "success", outcome);
+  }
+});
+
+test("a run does not wait for a step that it will not call again", async () => {
+  const over = resting([slow(AFTER), slow(AFTER)], { attempts: 2 });
+  assert.equal((await over.call()).status, "waiting");
+  over.clock += AFTER;
+  assert.deepEqual(await over.call(), {
+    status: "failed",
+    failure: {
+      kind: "unreachable",
+      missing: ["receipt"],
+      blocked: [{ operator: "fetch", because: "gave up after 2 attempts" }],
+    },
+    leftBehind: [],
+  });
+
+  const other = resting([slow(AFTER)], { attempts: 1, post: true });
+  assert.equal((await other.call()).status, "success");
+  assert.deepEqual(
+    other.calls.map(({ at, id }) => ({ at, id })),
+    [
+      { at: 5_000, id: "fetch" },
+      { at: 5_000, id: "post" },
+    ],
+  );
+});
