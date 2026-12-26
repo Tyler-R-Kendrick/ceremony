@@ -120,9 +120,14 @@ export class GitHub {
   conversions = 0;
   /** The installations a token was minted for. */
   readonly minted: number[] = [];
-  /** Answers given once in place of GitHub's own, by the path they are for. */
-  readonly instead: { readonly path: RegExp; readonly say: () => Response }[] =
-    [];
+  /**
+   * Answers given once in place of GitHub's own, by the path they are for. One
+   * may still have GitHub's own, by passing the request to `fetch` itself.
+   */
+  readonly instead: {
+    readonly path: RegExp;
+    readonly say: (request: Request) => Response | Promise<Response>;
+  }[] = [];
   private serial = 100;
 
   newApp(owner: string, setupUrl: string): App {
@@ -133,14 +138,17 @@ export class GitHub {
     return app;
   }
 
-  /** The person confirms the app. Where GitHub sends them then. */
-  create(page: string): string {
+  /**
+   * The person confirms the app. GitHub makes a personal one for whoever is
+   * signed in there. Where GitHub sends them then.
+   */
+  create(page: string, signedIn = "someone"): string {
     const { action, state, manifest } = formOf(page);
     const [, organization] =
       /^\/organizations\/([^/]+)\/settings\/apps\/new$/.exec(action.pathname) ??
       [];
     assert.equal(action.origin, "https://github.com");
-    const app = this.newApp(organization ?? "someone", manifest.setup_url);
+    const app = this.newApp(organization ?? signedIn, manifest.setup_url);
     const code = `${CODE}${app.id}`;
     this.codes.set(code, app);
     return at(manifest.redirect_url, { code, state });
@@ -197,7 +205,9 @@ export class GitHub {
     const { pathname, origin } = new URL(request.url);
     this.calls.push(`${method} ${pathname}`);
     const planned = this.instead.findIndex(({ path }) => path.test(pathname));
-    if (planned >= 0) return this.instead.splice(planned, 1)[0]!.say();
+    if (planned >= 0) {
+      return this.instead.splice(planned, 1)[0]!.say(request);
+    }
     const missing = () =>
       Response.json({ message: "Not Found" }, { status: 404 });
     if (origin !== "https://api.github.com") return missing();
@@ -327,6 +337,9 @@ export const alice: ActorContext = {
   capabilities: ["executor"],
 };
 
+/** This machine's clock. A host that is opened after another starts at it. */
+const clock = Date.now;
+
 export function open(
   t: TestContext,
   options: Partial<GitHubRuntimeOptions> & { kernelGitHub?: boolean } = {},
@@ -334,7 +347,6 @@ export function open(
 ): Host {
   let ahead = 0;
   let allowed = true;
-  const clock = Date.now;
   Date.now = () => clock() + ahead;
   const backing = new SQLiteCeremonyStore(":memory:", {
     current: "test",
