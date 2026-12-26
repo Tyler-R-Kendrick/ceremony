@@ -5,7 +5,11 @@
  * sends back which action was chosen.
  */
 import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
-import { measure, sheetLayout } from "../../src/kernel/interface/sheet.js";
+import {
+  measure,
+  sheetLayout,
+  type Box,
+} from "../../src/kernel/interface/sheet.js";
 import type { PageRequest } from "./server.js";
 import { ceremonyStep, type StepAnswer } from "./step.js";
 
@@ -64,11 +68,7 @@ async function post(
   return status;
 }
 
-function place(
-  el: HTMLElement,
-  name: string,
-  box: { x: number; y: number; width: number; height: number },
-): void {
+function place(el: HTMLElement, name: string, box: Box): void {
   el.dataset.box = name;
   el.dataset.model = [box.x, box.y, box.width, box.height].join(",");
   Object.assign(el.style, {
@@ -136,21 +136,20 @@ function draw(): void {
     }).then(show);
   });
 
+  /** An element for each box, by the box's name. */
+  const parts = new Map<string, HTMLElement>();
   const title = document.createElement("h1");
   title.textContent = spec.title;
-  place(title, "title", drawn.boxes.title as never);
-  root.append(title);
+  parts.set("title", title);
   if (spec.body.length > 0) {
     const body = document.createElement("p");
     body.textContent = spec.body;
-    place(body, "body", drawn.boxes.body as never);
-    root.append(body);
+    parts.set("body", body);
   }
   for (const [name, { text }] of shown) {
     const value = document.createElement("p");
     value.textContent = text;
-    place(value, `shows:${name}`, drawn.boxes[`shows:${name}`] as never);
-    root.append(value);
+    parts.set(`shows:${name}`, value);
   }
   for (const field of spec.fields ?? []) {
     const part = document.createElement("ceremony-step-field");
@@ -163,12 +162,7 @@ function draw(): void {
     input.setAttribute("aria-label", field.label);
     label.append(input);
     part.append(label);
-    place(
-      part,
-      `field:${field.name}`,
-      drawn.boxes[`field:${field.name}`] as never,
-    );
-    root.append(part);
+    parts.set(`field:${field.name}`, part);
   }
   for (const action of spec.actions) {
     const part = document.createElement("ceremony-step-action");
@@ -177,11 +171,12 @@ function draw(): void {
     button.textContent = action.label;
     button.dataset.emphasis = action.emphasis;
     part.append(button);
-    place(
-      part,
-      `action:${action.id}`,
-      drawn.boxes[`action:${action.id}`] as never,
-    );
+    parts.set(`action:${action.id}`, part);
+  }
+  // Tab follows the document, so the document follows the layout's order.
+  for (const name of layout.order) {
+    const part = parts.get(name) as HTMLElement;
+    place(part, name, drawn.boxes[name] as Box);
     root.append(part);
   }
   stage.append(root);

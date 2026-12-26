@@ -358,6 +358,62 @@ for (const [id, spec, longest] of interfaces) {
   });
 }
 
+for (const [id, spec, longest] of interfaces) {
+  test(`${id}: tab order, the first screen, the length of a line and the baseline of a row are among its rules`, () => {
+    const layout = sheetLayout(spec, { longest });
+    const stated = layout.rules.map((rule) => rule.name);
+    const primary = spec.actions.find(
+      ({ emphasis }) => emphasis === "primary",
+    )?.id;
+    for (const rule of [
+      `action ${primary} is reachable without scrolling`,
+      "body lines are at most 75 characters",
+    ]) {
+      assert.ok(stated.includes(rule), `no rule "${rule}"`);
+    }
+    const placed = layout.order.filter((name) => /^(field|action):/.test(name));
+    assert.deepEqual(
+      [...layout.order].sort(),
+      Object.keys(layout.boxes).sort(),
+      "the order names every box once",
+    );
+    const actions = placed.flatMap((name) =>
+      name.startsWith("action:") ? [name.slice("action:".length)] : [],
+    );
+    for (const rule of [
+      ...placed
+        .slice(1)
+        .map(
+          (name, index) => `${name} follows ${placed[index]} in reading order`,
+        ),
+      ...actions
+        .slice(1)
+        .map(
+          (action, index) =>
+            `action ${action} shares a baseline with action ${actions[index]}`,
+        ),
+    ]) {
+      assert.ok(stated.includes(rule), `no rule "${rule}"`);
+    }
+    // The content is short enough for the first screen to be asked of it, so
+    // the rule about it says something of this interface.
+    const { boxes } = measure(layout, {
+      width: 320,
+      scale: 1,
+      ...lengthInputs(longest),
+    });
+    for (const [name, box] of Object.entries(boxes)) {
+      if (name.startsWith("action:")) continue;
+      assert.ok(
+        box.y + box.height <= 400,
+        `${name} ends at ${box.y + box.height}`,
+      );
+    }
+    const reached = boxes[`action:${primary}`];
+    assert.ok(reached && reached.y + reached.height <= 568);
+  });
+}
+
 test("without wrapping, the prover finds the phone and text size that cut a label off", () => {
   const spec = (githubAppAccess.operators as Record<string, OperatorDecl>)
     .registerApp?.interface as InterfaceSpec;
