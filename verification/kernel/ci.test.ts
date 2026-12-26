@@ -3,8 +3,10 @@
  * at most twenty minutes each.
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { Instrumenter } from "@stryker-mutator/instrumenter";
 import { parse } from "yaml";
 import stryker from "../../stryker.kernel.config.mjs";
 
@@ -12,6 +14,7 @@ interface Step {
   readonly run?: string;
   readonly if?: string;
   readonly "continue-on-error"?: unknown;
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 interface Job {
@@ -32,6 +35,7 @@ const COMMAND = /\bnpm run test:kernel:mutation\b/;
 
 const profile = stryker as {
   readonly mutate: readonly string[];
+  readonly mutator: { readonly excludedMutations: string[] };
   readonly thresholds: { readonly break: number };
 };
 
@@ -61,6 +65,112 @@ const fill = (text: string, row: Record<string, unknown>): string =>
     assert.ok(key in row, `the matrix has no ${key}`);
     return String(row[key]);
   });
+
+interface MutationJob {
+  readonly command: string;
+  readonly part: string | undefined;
+}
+
+/** Every run of the profile that CI makes. */
+function mutationJobs(): MutationJob[] {
+  const { jobs } = parse(read(".github/workflows/verify.yml")) as {
+    readonly jobs: Record<string, Job>;
+  };
+  return Object.values(jobs).flatMap((job) =>
+    (job.steps ?? [])
+      .filter((step) => COMMAND.test(step.run ?? ""))
+      .flatMap((step) =>
+        combinations(job).map((row) => ({
+          command: fill(step.run as string, row),
+          part: step.env?.KERNEL_MUTANTS && fill(step.env.KERNEL_MUTANTS, row),
+        })),
+      ),
+  );
+}
+
+/** The mutators a part leaves to the others. */
+function excludedBy(part: string | undefined): string[] {
+  const { KERNEL_MUTANTS: _, ...env } = process.env;
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `const { default: profile } = await import(${JSON.stringify(new URL("stryker.kernel.config.mjs", root))});
+       console.log(JSON.stringify(profile.mutator.excludedMutations));`,
+    ],
+    {
+      encoding: "utf8",
+      env: part === undefined ? env : { ...env, KERNEL_MUTANTS: part },
+    },
+  );
+  assert.equal(status, 0, stderr);
+  return JSON.parse(stdout) as string[];
+}
+
+const silent = new Proxy({} as ConstructorParameters<typeof Instrumenter>[0], {
+  get: () => () => false,
+});
+
+/** The mutants Stryker makes in `file`, or in those lines of it alone. */
+async function mutantsOf(
+  file: string,
+  excludedMutations: string[],
+  lines?: readonly [number, number],
+): Promise<string[]> {
+  const mutate = lines === undefined || [
+    {
+      start: { line: lines[0] - 1, column: 0 },
+      end: { line: lines[1] - 1, column: Number.MAX_SAFE_INTEGER },
+    },
+  ];
+  const { mutants } = await new Instrumenter(silent).instrument(
+    [{ name: file, content: read(file), mutate }],
+    { ignorers: [], excludedMutations, plugins: null },
+  );
+  return mutants
+    .filter(({ status }) => status !== "Ignored")
+    .map(({ location: { start, end }, mutatorName, replacement }) =>
+      [
+        `${file}:${start.line + 1}:${start.column}-${end.line + 1}:${end.column}`,
+        mutatorName,
+        replacement,
+      ].join(" "),
+    );
+}
+
+test("every mutant of the kernel is made in exactly one CI job", async () => {
+  // Stryker drops a mutant that crosses the edge of a range, and says nothing.
+  const excluded = new Map<string | undefined, string[]>();
+  const made = new Map<string, number>();
+  for (const { command, part } of mutationJobs()) {
+    const [, file, from, to] =
+      command.match(/--mutate "([^":,]+)(?::(\d+)-(\d+))?"$/) ?? [];
+    assert.ok(file, command);
+    if (!excluded.has(part)) excluded.set(part, excludedBy(part));
+    const mutants = await mutantsOf(
+      file,
+      excluded.get(part) as string[],
+      from === undefined ? undefined : [Number(from), Number(to)],
+    );
+    assert.ok(mutants.length > 0, `${command} (${part}) makes no mutant`);
+    for (const each of mutants) made.set(each, (made.get(each) ?? 0) + 1);
+  }
+  const every = (
+    await Promise.all(
+      profile.mutate.map((file) =>
+        mutantsOf(file, profile.mutator.excludedMutations),
+      ),
+    )
+  ).flat();
+  assert.deepEqual(
+    {
+      lost: every.filter((each) => !made.has(each)),
+      twice: [...made].filter(([, times]) => times > 1).map(([each]) => each),
+    },
+    { lost: [], twice: [] },
+  );
+});
 
 test("CI mutates every kernel file the profile names, in jobs of at most twenty minutes", () => {
   const { jobs } = parse(read(".github/workflows/verify.yml")) as {

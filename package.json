@@ -188,6 +188,7 @@
     "@pact-foundation/pact": "17.1.4",
     "@playwright/test": "^1.55.0",
     "@stryker-mutator/core": "10.0.0",
+    "@stryker-mutator/instrumenter": "10.0.0",
     "@stryker-mutator/tap-runner": "10.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "8.23.1",

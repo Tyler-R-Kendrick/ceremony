@@ -307,7 +307,6 @@ jobs:
         file:
           - src/kernel/policy.ts
           - src/kernel/plan.ts
-          - src/kernel/run.ts
           - src/kernel/interface/prove.ts
           - src/kernel/interface/algebras.ts
         part: [conditions, blocks, rest]
@@ -325,6 +324,44 @@ jobs:
         if: always()
         with:
           name: kernel-mutation-${{ strategy.job-index }}
+          path: artifacts/kernel-mutation/
+  kernel-run-mutation:
+    name: kernel-run-mutation (${{ matrix.file }}, ${{ matrix.part }})
+    # The same for the runner. A mutant of it that survives waits for nearly
+    # every test, so the kinds with the most of them are also cut by lines.
+    # ci.test.ts checks that no mutant is lost at a cut.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: src/kernel/run.ts:1-760
+            part: conditions
+          - file: src/kernel/run.ts:761-9999
+            part: conditions
+          - file: src/kernel/run.ts
+            part: bodies
+          - file: src/kernel/run.ts
+            part: comparisons
+          - file: src/kernel/run.ts:1-620
+            part: rest
+          - file: src/kernel/run.ts:621-9999
+            part: rest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test:kernel:mutation -- --mutate "${{ matrix.file }}"
+        env:
+          KERNEL_MUTANTS: ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-run-mutation-${{ strategy.job-index }}
           path: artifacts/kernel-mutation/
   models:
     # The TLA+ verifications: each area's check.sh compares every config's
