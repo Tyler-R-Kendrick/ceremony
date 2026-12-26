@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parse } from "yaml";
 
 const base = JSON.parse(
   readFileSync(new URL("./stryker.config.json", import.meta.url), "utf8"),
@@ -63,15 +62,21 @@ const quickFirst = [
  * the other parts as ignored and leaves them out of the score, so each part
  * has to reach the threshold by itself.
  *
- * The parts are kinds of mutants and not ranges of lines because `advance` in
- * run.ts and `prove` in prove.ts are each most of their file. Stryker says
- * nothing of a mutant that crosses the edge of a range, and drops it.
+ * The parts are kinds of mutants because `advance` in run.ts and `prove` in
+ * prove.ts are each most of their file, and Stryker says nothing of a mutant
+ * that crosses the edge of a range of lines, and drops it. A kind that is still
+ * too much for one job is cut into ranges none of its mutants crosses.
+ * verification/kernel/ci.test.ts checks that each mutant is made in one job.
  */
+const bodies = ["BlockStatement"];
+const comparisons = ["EqualityOperator", "LogicalOperator"];
 const parts = {
   conditions: ["ConditionalExpression"],
-  blocks: ["BlockStatement", "EqualityOperator", "LogicalOperator"],
+  bodies,
+  comparisons,
+  blocks: [...bodies, ...comparisons],
 };
-const named = Object.values(parts).flat();
+const named = ["ConditionalExpression", ...bodies, ...comparisons];
 /** Every other mutator of Stryker's. One missing here runs in every part. */
 const others = [
   "ArithmeticOperator",
@@ -91,15 +96,7 @@ const others = [
 
 const part = process.env.KERNEL_MUTANTS;
 if (part !== undefined) {
-  // A part CI does not run is a part nobody runs.
-  const { jobs } = parse(
-    readFileSync(
-      new URL("./.github/workflows/verify.yml", import.meta.url),
-      "utf8",
-    ),
-  );
   const names = [...Object.keys(parts), "rest"];
-  assert.deepEqual(jobs["kernel-mutation"].strategy.matrix.part, names);
   assert.ok(names.includes(part), `KERNEL_MUTANTS is one of ${names}`);
 }
 const excludedMutations =
@@ -113,6 +110,11 @@ export default {
   ...base,
   mutator: { ...base.mutator, excludedMutations },
   concurrency: 4,
+  // By default a mutant has one and a half times what its tests take when they
+  // run alone. Beside three other workers they take longer, so a mutant that no
+  // test kills was reported as timed out, which counts as killed. A file that
+  // hangs is stopped by its own limit (scripts/stryker-fast-first.mjs).
+  timeoutFactor: 4,
   mutate: [
     "src/kernel/policy.ts",
     "src/kernel/plan.ts",
