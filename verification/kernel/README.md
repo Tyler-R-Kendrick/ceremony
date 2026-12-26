@@ -63,7 +63,9 @@ reply that comes in after its lease is refused by the journal.
 two callers, seven entries and three ticks. A lease lasts one tick.
 
 **Left out.** Other runs on the same vault, for which `Relook` is there:
-`tests/kernel/store-compare.test.ts` plays two runs in every order. The model
+`tests/kernel/store-compare.test.ts` plays two runs in every order. That a caller
+which takes over does not look again (`JustMade`) costs a value only when another
+run drops what is there: `tests/kernel/store-between.test.ts` plays that. The model
 has one value, so nothing rests on it: `tests/kernel/store-rest.test.ts` plays
 two runs with a value made from another. It keeps that value under one name, where
 `asking` may have two (`heldIn` in `src/kernel/flows/access.ts`):

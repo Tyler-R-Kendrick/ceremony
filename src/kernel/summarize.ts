@@ -349,7 +349,8 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
       reason: "",
     })),
   ];
-  // The checker reads from the declaration which values a step takes.
+  // The checker reads from the declaration only which values a step takes; what
+  // else the step does is in its compiled form below.
   const step: OperatorDecl = {
     description: "The rest uses the goal.",
     establishes: [name],
@@ -359,15 +360,7 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
     idempotent: true,
     cost: MACHINE_COST,
     attempts,
-    outcomes: {
-      used: established("It was used."),
-      ...Object.fromEntries(
-        reports.map((facts) => {
-          const gone = names(compiled, facts);
-          return [`gone:${gone.join("+")}`, invalidates(gone, "It is gone.")];
-        }),
-      ),
-    },
+    outcomes: { used: established("It was used.") },
   };
   return {
     ...ceremony,
