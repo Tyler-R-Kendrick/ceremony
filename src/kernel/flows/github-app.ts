@@ -32,6 +32,12 @@ export interface GitHubAppCredentials {
   readonly appId: number;
   readonly slug: string;
   readonly privateKey: string;
+  /**
+   * What a token that acts for a person is asked for with. An app that was
+   * configured without them cannot get one.
+   */
+  readonly clientId?: string | undefined;
+  readonly clientSecret?: string | undefined;
 }
 
 export interface GitHubInstallation {
@@ -54,6 +60,8 @@ const credentialsSchema = z.object({
   appId: z.number().int().positive(),
   slug: z.string().min(1),
   privateKey: z.string().min(1),
+  clientId: z.string().min(1).optional(),
+  clientSecret: secretString.optional(),
 });
 
 const installationSchema = z.object({
