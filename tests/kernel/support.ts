@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import { z } from "zod";
 import {
+  absorb,
+  decide,
   defineCeremony,
   of,
   validate,
   type Ceremony,
   type CeremonyDecl,
+  type Controller,
   type FactDecl,
   type OperatorDecl,
   type OutcomeDecl,
 } from "../../src/kernel/index.js";
+import { bits } from "../../src/kernel/ceremony.js";
 import { measure, sheetLayout } from "../../src/kernel/interface/sheet.js";
 
 export const options = {
@@ -599,3 +603,27 @@ export const wellFormedPair: fc.Arbitrary<Pair> = fc
         ),
       ),
   );
+
+/**
+ * A faulty controller. While the lost reply of one of these steps is unsettled
+ * it takes what the step would have made for absent, without asking a probe,
+ * and so may make again what the lost write did make.
+ */
+export function doubtsWhatMayHaveLanded(
+  mine: (id: string) => boolean,
+): Controller {
+  return {
+    absorb,
+    decide: (compiled, mind) => {
+      let doubted = 0;
+      for (const index of bits(mind.unsettled)) {
+        const op = compiled.operators[index];
+        if (op !== undefined && mine(op.id)) doubted |= op.establishes;
+      }
+      return decide(compiled, {
+        ...mind,
+        absent: mind.absent | (doubted & ~mind.held),
+      });
+    },
+  };
+}

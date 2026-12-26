@@ -261,6 +261,26 @@ const EXPIRY_KINDS: ReadonlySet<OutcomeEffect["kind"]> = new Set([
   "terminal",
 ] as const);
 
+/**
+ * What one step that is not idempotent, inside the part an operator stands for,
+ * does to the facts that operator establishes.
+ */
+export interface InnerEffect<Est extends string = string> {
+  readonly establishes: readonly Est[];
+  readonly actor: Actor;
+  /**
+   * The part has another step, or another attempt at this one, that can make
+   * the same fact and lose its reply first.
+   */
+  readonly madeBefore: boolean;
+}
+
+/** How a part, for which one operator stands, gets from its first step to its last. */
+export interface InnerOrder {
+  /** One of its steps spends what another one makes. */
+  readonly spends: boolean;
+}
+
 export interface OperatorDecl<
   Est extends string = string,
   Req extends string = string,
@@ -282,6 +302,16 @@ export interface OperatorDecl<
   readonly interface?: InterfaceSpec;
   /** Human steps only. Without it a request stays open until it is answered. */
   readonly expires?: Expiry;
+  /**
+   * Only on what `summarize` makes: the steps inside whose effect must not
+   * happen twice. The checker reads it, and no controller does.
+   */
+  readonly inside?: readonly InnerEffect<Est>[];
+  /**
+   * Only on what `summarize` makes, and only where one step inside builds on
+   * another. The checker reads it, and no controller does.
+   */
+  readonly order?: InnerOrder;
 }
 
 export const DEFAULT_ATTEMPTS = 3;
@@ -363,6 +393,12 @@ export interface CompiledOutcome {
   readonly reason: string;
 }
 
+export interface CompiledInnerEffect {
+  readonly establishes: number;
+  readonly human: boolean;
+  readonly madeBefore: boolean;
+}
+
 export interface CompiledOperator {
   readonly id: string;
   readonly index: number;
@@ -382,6 +418,10 @@ export interface CompiledOperator {
   readonly attempts: number;
   readonly outcomes: readonly CompiledOutcome[];
   readonly outcomeIndex: ReadonlyMap<string, number>;
+  /** Steps inside a summarized part that must not take effect twice; empty for any other. */
+  readonly inside: readonly CompiledInnerEffect[];
+  /** Set for a summarized part in which one step builds on another; null for any other. */
+  readonly order: InnerOrder | null;
 }
 
 export interface Compiled {
@@ -567,6 +607,12 @@ function compile(decl: CeremonyDecl, issues: Issue[]): Compiled | null {
       attempts: declared.attempts,
       outcomes,
       outcomeIndex: new Map(outcomes.map((outcome, at) => [outcome.tag, at])),
+      inside: (declared.inside ?? []).map((inner) => ({
+        establishes: maskOf(inner.establishes, "operator-reference", subject),
+        human: inner.actor === "human",
+        madeBefore: inner.madeBefore,
+      })),
+      order: declared.order ?? null,
     };
   });
 
