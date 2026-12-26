@@ -19,6 +19,11 @@
  * callers that resume at once only one touches the vault. A caller that fails
  * without dying gives its lease up.
  *
+ * A journal may have a lease of its own on the whole run (`Journal.hold`). Then
+ * only that one says whose the run is, and the clocks of the callers say nothing.
+ * The entries are the same: the lease in one still names whose work it was, so
+ * that the next caller finds what was staged, and its end is not looked at.
+ *
  * Other runs may use the same vault. A change that rests on what was read there
  * names the version it was read at, and is made only if that is still the one. So
  * neither a finding that comes late nor a caller whose lease has ended undoes
@@ -207,10 +212,39 @@ export class JournalConflict extends Error {
   }
 }
 
+/** The run was this caller's and is not any more. */
+export class LeaseLost extends JournalConflict {
+  constructor() {
+    super(0, 0);
+    this.message = "the lease of the run is over, or another caller has it";
+    this.name = "LeaseLost";
+  }
+}
+
 export interface Journal {
   read(): Promise<readonly JournalEntry[]>;
   /** Must reject with JournalConflict unless `entry.seq` is the next index. */
   append(entry: JournalEntry): Promise<void>;
+  /**
+   * Take the run for `owner`, or answer nothing while another caller has it. A
+   * run that was taken is free `LEASE_MS` after its holder has died, by one clock
+   * for all callers. A journal without this has only the leases in its entries.
+   * All callers of one run must use the same of the two.
+   */
+  hold?(owner: string): Promise<Held | undefined>;
+}
+
+/** A run that is this caller's until it is released or its lease is lost. */
+export interface Held {
+  /** Both calls reject with LeaseLost, and append nothing, once it is lost. */
+  readonly journal: Pick<Journal, "read" | "append">;
+  /**
+   * Resolves when the run is still this caller's, for as long as a call takes to
+   * begin. Rejects with LeaseLost when it is not, or nobody can tell.
+   */
+  renew(): Promise<void>;
+  /** Give the run up, if it is still this caller's. Never rejects. */
+  release(): Promise<void>;
 }
 
 /**
@@ -387,8 +421,9 @@ export type RunStatus =
     }
   /**
    * Another caller's machine step is in flight, or that caller is still
-   * bringing the vault in line with a result. This call changed nothing and took
-   * no answer; call again once the clock reaches `until`, or sooner.
+   * bringing the vault in line with a result. Where the journal has a lease on
+   * the run, that caller may be doing anything. This call changed nothing and
+   * took no answer; call again once the clock reaches `until`, or sooner.
    */
   | { readonly status: "busy"; readonly until: number };
 
@@ -399,7 +434,8 @@ export interface RunDeps<F extends Facts, O extends Operators> {
   readonly vault: Vault;
   /**
    * The clock leases and deadlines are measured on, in milliseconds. Every
-   * caller of one run must read the same time. The default is the time of day.
+   * caller of one run must read the same time, but for the leases of a journal
+   * that has its own (`Journal.hold`). The default is the time of day.
    */
   readonly now?: () => number;
 }
@@ -494,15 +530,41 @@ function leftBehind(compiled: Compiled, mind: Mind): string[] {
  * Drive the ceremony until it ends or needs a person. Call again with the
  * person's answer, or with nothing after a crash; both are the same call.
  * While another caller's machine step is in flight it returns "busy". Rejects
- * with JournalConflict when another caller has moved the run on meanwhile.
+ * with JournalConflict when another caller has moved the run on meanwhile, or
+ * has taken it.
  */
 export async function advance<F extends Facts, O extends Operators>(
   ceremony: Ceremony<F, O>,
   deps: RunDeps<F, O>,
   answer?: HumanAnswer,
 ): Promise<RunStatus> {
+  const owner = globalThis.crypto.randomUUID();
+  if (deps.journal.hold === undefined) {
+    return proceed(ceremony, deps, answer, owner);
+  }
+  const held = await deps.journal.hold(owner);
+  if (held === undefined) {
+    // Whatever is left of the lease that runs now, it is no more than a whole one.
+    return { status: "busy", until: (deps.now ?? Date.now)() + LEASE_MS };
+  }
+  try {
+    return await proceed(ceremony, deps, answer, owner, held);
+  } finally {
+    await held.release();
+  }
+}
+
+/** `advance` for a caller that has the run, or whose journal has no leases. */
+async function proceed<F extends Facts, O extends Operators>(
+  ceremony: Ceremony<F, O>,
+  deps: RunDeps<F, O>,
+  answer: HumanAnswer | undefined,
+  owner: string,
+  held?: Held,
+): Promise<RunStatus> {
   const compiled = ceremony.compiled;
-  const entries = (await deps.journal.read()).slice();
+  const journal = held?.journal ?? deps.journal;
+  const entries = (await journal.read()).slice();
   let mind = replay(compiled, entries);
   const now = deps.now ?? Date.now;
 
@@ -545,7 +607,6 @@ export async function advance<F extends Facts, O extends Operators>(
         ? [LOST, "lost"]
         : [result.operator, result.outcome];
 
-  const owner = globalThis.crypto.randomUUID();
   const lease = (): Lease => ({ owner, until: now() + LEASE_MS });
 
   /** `opened` is the position just before the entry that ends the work. */
@@ -607,8 +668,11 @@ export async function advance<F extends Facts, O extends Operators>(
     last?.kind === "end" && last.stage !== undefined
       ? await stagedAt(last.stage)
       : undefined;
+  // Whoever holds the run knows that nobody else is at it.
   const out =
-    tail?.kind === "begin" || due !== undefined ? tail?.lease : undefined;
+    held === undefined && (tail?.kind === "begin" || due !== undefined)
+      ? tail?.lease
+      : undefined;
   let released = false;
   if (out !== undefined && !takesOver(out, now())) {
     released =
@@ -636,7 +700,7 @@ export async function advance<F extends Facts, O extends Operators>(
       | { kind: "claim"; lease: Lease },
   ): Promise<void> => {
     const full = { seq: entries.length, ...entry } as JournalEntry;
-    await deps.journal.append(full);
+    await journal.append(full);
     entries.push(full);
     mind =
       full.kind === "end"
@@ -644,9 +708,9 @@ export async function advance<F extends Facts, O extends Operators>(
         : replay(compiled, entries);
   };
 
-  /** Rejects when another caller has moved the run on. */
+  /** Rejects when another caller has moved the run on, or has taken it. */
   const stillLast = async (): Promise<void> => {
-    const { length } = await deps.journal.read();
+    const { length } = await journal.read();
     if (length !== entries.length) {
       throw new JournalConflict(entries.length, length);
     }
@@ -855,7 +919,7 @@ export async function advance<F extends Facts, O extends Operators>(
         while (made && !done) {
           const now = await deps.vault.version(name);
           if ((await deps.vault.get(name)) !== undefined) break;
-          if ((await deps.journal.read()).length !== entries.length) break;
+          if ((await journal.read()).length !== entries.length) break;
           done = await deps.vault.put(name, value, now);
         }
       }
@@ -918,10 +982,15 @@ export async function advance<F extends Facts, O extends Operators>(
           const [first, ...after] = (await deps.journal.read()).slice(
             opened + 1,
           );
+          // With no entry there, the run was taken by a caller that has not
+          // ended the work yet. It may be about to journal what is staged for
+          // a step, and drops it otherwise. It never looks for anything else.
           const needed =
-            first?.kind === "end" &&
-            first.stage === mine.key &&
-            after.every((entry) => entry.kind === "claim");
+            first === undefined
+              ? error instanceof LeaseLost && result.kind === "act"
+              : first.kind === "end" &&
+                first.stage === mine.key &&
+                after.every((entry) => entry.kind === "claim");
           if (!needed) {
             await deps.vault.delete(mine.key);
             if (!named) await delist(place);
@@ -1249,7 +1318,8 @@ export async function advance<F extends Facts, O extends Operators>(
       if (op.human) return awaiting(op, command.attempt, at, given);
       // The journal took longer than the lease. Another caller may have taken
       // the step over, and then this is refused; no call is made either way.
-      if (!starts(mine, now())) {
+      if (held !== undefined) await held.renew();
+      else if (!starts(mine, now())) {
         await settle(op, at, DEFECT_TAG);
         continue;
       }
@@ -1301,7 +1371,8 @@ export async function advance<F extends Facts, O extends Operators>(
   } catch (error) {
     // This caller is alive and has nothing left out, so nobody has to wait
     // for its lease. If this cannot be written either, the lease runs out.
-    if (!(error instanceof JournalConflict)) {
+    // Where the run itself is held, `advance` releases that.
+    if (held === undefined && !(error instanceof JournalConflict)) {
       const over = released && out ? [out.owner, owner] : [owner];
       await deps.vault.put(releasedKey, over).catch(() => undefined);
     }

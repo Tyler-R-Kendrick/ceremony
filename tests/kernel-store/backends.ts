@@ -14,6 +14,7 @@ import {
   type Keyring,
 } from "../../src/server/persistence/index.js";
 import { postgresFixture } from "../fixtures/postgres.js";
+import type { Place } from "./lease-run.js";
 
 export const ring: Keyring = {
   current: "first",
@@ -32,6 +33,10 @@ export interface Backend {
   readonly rows: () => Promise<Buffer>;
   /** A statement made on the database behind the stores' back. */
   readonly run: (sql: string) => Promise<void>;
+  /** Where another process opens a store on this database. */
+  readonly place: Place;
+  /** When each lease in the store ends, by the database's clock. */
+  readonly leases: () => Promise<number[]>;
 }
 
 /** Every file under `directory`. One that goes meanwhile is left out. */
@@ -91,6 +96,14 @@ export async function onSqlite(t: TestContext): Promise<Backend> {
         );
       }),
     run: async (sql) => on((db) => db.exec(sql)),
+    place: { sqlite: path },
+    leases: async () =>
+      on((db) =>
+        db
+          .prepare("SELECT expires FROM ceremony_claims")
+          .all()
+          .map(({ expires }) => Number(expires)),
+      ),
   };
 }
 
@@ -133,6 +146,11 @@ export async function onPostgres(t: TestContext): Promise<Backend> {
     run: async (sql) => {
       await client.query(sql);
     },
+    place: { postgres: fixture.config },
+    leases: async () =>
+      (await client.query("SELECT expires FROM ceremony_claims")).rows.map(
+        ({ expires }) => Number(expires),
+      ),
   };
 }
 
