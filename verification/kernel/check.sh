@@ -36,6 +36,15 @@ Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after it
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
 Leases|ReachLeaseRefusedChange|NeverRefusedChange|reached: a late vault change is refused, as its version is gone
 Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
+Stages|Stages|holds|nothing stays staged: answers to one page that are staged at once
+Stages|StagesLost|holds|the same, a value found missing by one caller after the other
+Stages|BrokenListsOnlyItself|NothingLeft|broken variant: a caller takes the others off the list
+Stages|BrokenLostNotLookedFor|NothingLeft|broken variant: what was staged for a missing value is not looked for
+Stages|BrokenListGoesFirst|NothingLeft|broken variant: the list goes before the stages it names
+Stages|BrokenNoClaimForLost|NamedIsThere|broken variant: such a stage goes before the journal moves on
+Stages|ReachStagesThree|NeverThreeStaged|reached: three callers have staged an answer
+Stages|ReachStagesEndedAfterThree|NeverEndedAfterThree|reached: a run ends after three deaths
+Stages|ReachStagesLeft|NothingLeft|the limit: a caller overtaken while it stages dies and leaves its stage
 Custody|Custody|holds|the four rules, a fact a probe can find
 Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
 Custody|BrokenFailedProbeIsAbsent|OneEffect|broken variant: a failed probe is read as absent

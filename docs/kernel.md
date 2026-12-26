@@ -159,7 +159,7 @@ before they do. Whoever goes on drops what the others left, with a claim first
 where the journal has not moved on. So a run that has ended leaves nothing
 staged, whichever of its processes died one after the other. Only a caller that
 another one overtakes while it stages, and that dies before its own entry is
-refused, may leave a stage behind.
+refused, may leave a stage behind. `verification/kernel/Stages.tla` checks this.
 A caller that fails without dying, because its journal or vault rejected a call,
 gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
