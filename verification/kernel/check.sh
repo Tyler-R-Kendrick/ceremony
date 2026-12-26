@@ -40,12 +40,15 @@ Held|Held|holds|the four rules for a lease the store has, three callers
 Held|HeldLong|holds|the same, two callers on longer runs
 Held|BrokenHeldNoFence|HolderWrites|broken variant: an entry is taken from a caller whose lease is over
 Held|BrokenHeldNoRenew|HolderCalls|broken variant: a caller makes its call and does not ask if the run is still its own
+Held|BrokenHeldRenewsNothing|HolderCalls|broken variant: before its call a caller asks if the lease runs and does not renew it
+Held|BrokenHeldNoAgeCheck|HolderCalls|broken variant: a caller makes its call on an answer older than its lease
 Held|BrokenHeldReleasesAny|OneStepOut|broken variant: a late caller ends the lease of the next one
 Held|BrokenHeldDropsStage|VaultFollowsJournal|broken variant: a caller that lost the run drops a stage the next one is about to journal
 Held|ReachHeldTakenOver|NeverTakenOver|reached: changes are finished for a caller that is gone
 Held|ReachHeldAdopted|NeverAdopted|reached: the stage of a caller that is gone is journaled by the next
 Held|ReachHeldRefusedUnmoved|NeverRefusedUnmoved|reached: a late caller is refused just before its stage is journaled
 Held|ReachHeldReleasedLate|NeverReleasedLate|reached: a late caller gives the run up while the next one'"'"'s step is out
+Held|ReachHeldAnsweredLate|NeverAnsweredLate|reached: the answer to a renewal comes when another caller has the run
 Stages|Stages|holds|nothing stays staged: answers to one page that are staged at once
 Stages|StagesLost|holds|the same, a value found missing by one caller after the other
 Stages|BrokenListsOnlyItself|NothingLeft|broken variant: a caller takes the others off the list
