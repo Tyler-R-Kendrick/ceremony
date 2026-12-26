@@ -11,7 +11,7 @@ import {
 } from "../../src/kernel/index.js";
 import type { AsyncCeremonyStore } from "../../src/server/persistence/index.js";
 import { handOverAtEveryWrite } from "../kernel/world.js";
-import { onPostgres, onSqlite } from "./backends.js";
+import { onPostgres, onSqlite, type Backend } from "./backends.js";
 import {
   assertBusy,
   counter,
@@ -21,17 +21,23 @@ import {
   success,
   until,
 } from "./lease-driving.js";
-import { call, journalOf, vaultOf } from "./lease-run.js";
+import {
+  call,
+  haltedAfter,
+  journalOf,
+  putsStep,
+  vaultOf,
+} from "./lease-run.js";
 
 const entry = (seq: number) =>
   ({ seq, kind: "claim", lease: { owner: "one", until: 0 } }) as const;
 
 /**
- * The store, which may be out. `next` ends once the next transaction asked of it
- * has ended, whichever way.
+ * The store, which may be out, or silent: then it never answers. `next` ends once
+ * the next transaction asked of it has ended, whichever way.
  */
 function failing(store: AsyncCeremonyStore) {
-  const is = { out: false, asked: 0 };
+  const is = { out: false, silent: false, asked: 0 };
   let told: (() => void)[] = [];
   return {
     is,
@@ -39,6 +45,7 @@ function failing(store: AsyncCeremonyStore) {
     store: {
       transaction: async (work) => {
         is.asked += 1;
+        if (is.silent) return new Promise<never>(() => {});
         try {
           if (is.out) throw new Error("Persistence connection unavailable");
           return await store.transaction(work);
@@ -55,6 +62,10 @@ function failing(store: AsyncCeremonyStore) {
 
 /** How often a holder renews its lease. */
 const BEAT_MS = LEASE_MS / 3;
+
+/** So much time passes for the leases in the store, and for nobody's clock. */
+const timePasses = (backend: Backend, ms: number): Promise<void> =>
+  backend.run(`UPDATE ceremony_claims SET expires=expires-${ms}`);
 
 for (const open of [onSqlite, onPostgres]) {
   test(`a run held on ${open === onSqlite ? "SQLite" : "PostgreSQL"}`, async (t) => {
@@ -152,9 +163,7 @@ for (const open of [onSqlite, onPostgres]) {
         await until(placing.reached.fired, living, "it was not held");
         // Every other renewal fails, for three times as long as a lease lasts.
         for (let beat = 1; beat <= 9; beat += 1) {
-          await backend.run(
-            `UPDATE ceremony_claims SET expires=expires-${BEAT_MS}`,
-          );
+          await timePasses(backend, BEAT_MS);
           is.out = beat % 2 === 1;
           const beaten = next();
           const asked = is.asked;
@@ -177,6 +186,83 @@ for (const open of [onSqlite, onPostgres]) {
       assert.deepEqual(await living, success);
       assert.deepEqual(shop.placed, ["order-1"]);
       assert.equal(await running(backend), 0);
+    });
+
+    await t.test(
+      "goes on renewing after a renewal with no answer",
+      async (t) => {
+        t.mock.timers.enable({ apis: ["setInterval"] });
+        const { store, is, next } = failing(one);
+        const shop = counter();
+        const placing = gate();
+        const living = call(store, "silence", shop.seenBy({ placing }));
+        try {
+          await until(placing.reached.fired, living, "it was not held");
+          // One renewal is never answered. Those after it are.
+          for (let beat = 1; beat <= 6; beat += 1) {
+            await timePasses(backend, BEAT_MS);
+            is.silent = beat === 1;
+            const beaten = next();
+            const asked = is.asked;
+            t.mock.timers.tick(BEAT_MS);
+            await new Promise(setImmediate);
+            assert.equal(
+              is.asked,
+              asked + 1,
+              `renewal ${beat} was not asked for`,
+            );
+            if (beat > 1) await beaten;
+            assertBusy(await call(two, "silence", shop.seenBy()), Date.now);
+          }
+        } finally {
+          is.silent = false;
+          placing.go.fire();
+        }
+        // Nor does the caller wait for that answer when it gives the run up.
+        assert.deepEqual(await living, success);
+        assert.deepEqual(shop.placed, ["order-1"]);
+        assert.equal(await running(backend), 0);
+      },
+    );
+
+    await t.test("is held for a whole lease from the start", async () => {
+      const held = await journalOf(one, "whole").hold!("one");
+      assert.ok(held);
+      await timePasses(backend, LEASE_MS - 10_000);
+      assert.equal(await journalOf(two, "whole").hold!("two"), undefined);
+      await held.release();
+    });
+
+    /*
+     * The begin entry took most of the lease, and so does the answer that the
+     * run is still this caller's. The call is made after both.
+     */
+    await t.test("has a whole lease again when a step is called", async () => {
+      const shop = counter();
+      const most = LEASE_MS - 10_000;
+      let begun = false;
+      let looked = false;
+      const entered = haltedAfter(one, putsStep("begin"), async () => {
+        begun = true;
+        await timePasses(backend, most);
+      });
+      const store: AsyncCeremonyStore = {
+        transaction: async (work) => {
+          const first = begun && !looked;
+          const answer = await entered.transaction(work);
+          if (first) {
+            looked = true;
+            assert.deepEqual(shop.placed, [], "called and did not ask first");
+            await timePasses(backend, most);
+            assertBusy(await call(two, "whole-step", shop.seenBy()), Date.now);
+          }
+          return answer;
+        },
+        close: () => one.close(),
+      };
+      assert.deepEqual(await call(store, "whole-step", shop.seenBy()), success);
+      assert.ok(looked);
+      assert.deepEqual(shop.placed, ["order-1"]);
     });
 
     await t.test("is renewed no more once it is over", async (t) => {
