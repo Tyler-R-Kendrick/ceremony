@@ -9,6 +9,8 @@ import {
   defineCeremony,
   established,
   fact,
+  LeaseLost,
+  memoryJournal,
   memoryVault,
   of,
   operator,
@@ -1080,6 +1082,50 @@ const handingOver = defineCeremony({
   goal: ["report"],
 }) as unknown as Ceremony;
 
+/** A journal in memory that has a lease of its own on the run, as a store has. */
+export function leasedJournal(entries: JournalEntry[] = []) {
+  const inner = memoryJournal(entries);
+  let holder: string | undefined;
+  const owners: string[] = [];
+  const journal: Journal = {
+    ...inner,
+    hold: async (owner) => {
+      if (holder !== undefined) return undefined;
+      holder = owner;
+      owners.push(owner);
+      const fence = (): void => {
+        if (holder !== owner) throw new LeaseLost();
+      };
+      return {
+        journal: {
+          read: async () => {
+            fence();
+            return inner.read();
+          },
+          append: async (entry) => {
+            if (entry.seq === entries.length) fence();
+            await inner.append(entry);
+          },
+        },
+        renew: async () => fence(),
+        release: async () => {
+          if (holder === owner) holder = undefined;
+        },
+      };
+    },
+  };
+  return {
+    journal,
+    /** Who has held the run, one after the other. */
+    owners,
+    held: () => holder !== undefined,
+    /** The time of the lease that runs has passed. */
+    ends: () => {
+      holder = undefined;
+    },
+  };
+}
+
 /** At which of its writes a process dies, and whether that one is still made. */
 export interface Death {
   readonly at: number;
@@ -1094,6 +1140,12 @@ export interface HandOver {
   readonly mark: string;
   /** The write each process in turn dies at, counted from 0. The rest live on. */
   readonly dies?: readonly Death[];
+  /**
+   * The run is leased by its journal, and this ends the lease of a process that
+   * has died, as when its time has passed. Without it the journal is one that has
+   * no leases, whatever `journal` gives.
+   */
+  readonly leaseEnds?: () => Promise<void>;
   /** Called after every write that was made. */
   readonly wrote?: () => Promise<void>;
 }
@@ -1166,9 +1218,25 @@ export async function handOver(at: HandOver): Promise<{
         write(() => at.vault().put(name, value, over)),
       delete: (name, over) => write(() => at.vault().delete(name, over)),
     };
+    const through = (open: () => Pick<Journal, "read" | "append">) => ({
+      read: () => read(() => open().read()),
+      append: (entry: JournalEntry) => write(() => open().append(entry)),
+    });
     const journal: Journal = {
-      read: () => read(() => at.journal().read()),
-      append: (entry) => write(() => at.journal().append(entry)),
+      ...through(at.journal),
+      ...(at.leaseEnds && {
+        hold: async (owner: string) => {
+          const held = await read(async () => at.journal().hold!(owner));
+          return (
+            held && {
+              journal: through(() => held.journal),
+              renew: () => read(held.renew),
+              // The dead release nothing.
+              release: async () => (dead ? undefined : held.release()),
+            }
+          );
+        },
+      }),
     };
     const seen = (name: string) => async () =>
       name in world ? { held: true, value: world[name] } : { held: false };
@@ -1221,12 +1289,14 @@ export async function handOver(at: HandOver): Promise<{
     } catch (error) {
       // Only a process that has just died may fail.
       if (died === before) throw error;
+      await at.leaseEnds?.();
       clock += 24 * 60 * 60 * 1000;
       call = life();
       continue;
     }
     // The run may end at a write whose reply never came.
     if (died > before) {
+      await at.leaseEnds?.();
       clock += 24 * 60 * 60 * 1000;
       call = life();
     }
