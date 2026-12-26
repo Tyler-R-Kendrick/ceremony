@@ -229,6 +229,47 @@ test("a trade whose caller is gone keeps no other run waiting, and its late repl
   assert.equal(github.installations[0]?.app, used);
 });
 
+test("a trade whose caller was given up on ends no trade but its own", async (t) => {
+  hurry(t);
+  const host = open(t);
+  const { github } = host;
+  const runs = await twoApps(host);
+  const [a, b] = runs;
+  const third = host.as({ sessionId: "session-c" });
+  const { runId } = await third.begin();
+  const back = github.create(await third.page(runId));
+  const lost = gate(github);
+  const out = gate(github);
+  github.instead.push(
+    {
+      path: /\/conversions$/,
+      say: async () => {
+        await lost.say(new Request("https://api.github.com/app"));
+        return new Response(null, { status: 503 });
+      },
+    },
+    { path: /\/conversions$/, say: out.say },
+  );
+  const first = a.browser.get(a.back);
+  await lost.waiting;
+  await givenUpOn(host);
+  const second = b.browser.get(b.back);
+  await out.waiting;
+  // The first caller comes to its end while the second one's trade is out.
+  lost.release();
+  await first;
+  const busy = await third.get(back);
+  assert.equal(busy.status, 409);
+  assert.match(await busy.text(), /Load this page again/);
+  assert.equal(trades(host).length, 2);
+  out.release();
+  assertTaken(await second, b.runId);
+  assert.match(await (await third.get(back)).text(), /delete it at GitHub/);
+  assert.equal(github.conversions, 1);
+  await bothConnected(host, runs);
+  assert.equal(github.conversions, 1);
+});
+
 test("a run that is asked for twice at once is handed over to one run", async (t) => {
   const host = open(t);
   const { github } = host;
