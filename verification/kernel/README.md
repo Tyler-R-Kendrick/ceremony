@@ -138,8 +138,8 @@ every combination of up to four faults, and its line says so.
 **Left out.** `one-owner` and everything else that needs two callers. The
 number of states is not compared, as the two do not cut a run into the same
 states. An operator made by `summarize` may stand for steps whose effects are
-counted one by one (`inside`); the module has no words for that, and `toTla`
-refuses it. Both follow one description of the rules, so a mistake in that
+counted one by one (`inside`) or that build on one another and may go on after
+the part gave up (`order`); the module has no words for that, and `toTla` refuses it. Both follow one description of the rules, so a mistake in that
 description is in both.
 
 ## Configs
