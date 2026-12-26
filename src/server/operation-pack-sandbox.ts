@@ -180,11 +180,29 @@ boot(workerData, (message) => parentPort.postMessage(message), (listener) => par
  * The child process entry. The first IPC message carries the run; later ones
  * are the host's replies. `process.send` and `process.on` are bound before
  * `process` is removed from the child's global scope.
+ *
+ * Nothing is sent from the handler's own stack. A handler may call at the end
+ * of its stack, and Node's `send`, stopped halfway, loses count of what keeps
+ * the channel open: the child then ends with no answer. So messages wait until
+ * the stack has unwound.
  */
-const CHILD_SOURCE = String.raw`"use strict";
+export const PROCESS_SOURCE = String.raw`"use strict";
 const vmModule = require("node:vm");
 const loadVm = () => vmModule;
-const post = process.send.bind(process);
+const tell = process.send.bind(process);
+const queue = [];
+const unwound = Promise.resolve();
+let due = false;
+const post = (message) => {
+  queue.push(message);
+  if (due) return;
+  unwound.then(flush);
+  due = true;
+};
+const flush = () => {
+  due = false;
+  for (const message of queue.splice(0)) tell(message);
+};
 const on = process.on.bind(process);
 ${STRIP}
 ${CORE}
@@ -379,7 +397,7 @@ function startProcess(
   // the only channel is JSON over IPC.
   const child: ChildProcess = spawn(
     process.execPath,
-    [...processIsolationArguments(run.memoryMb), "-e", CHILD_SOURCE],
+    [...processIsolationArguments(run.memoryMb), "-e", PROCESS_SOURCE],
     {
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       serialization: "json",
