@@ -2,7 +2,7 @@
 
 `src/kernel/model.ts` checks the controller against every world a declaration
 allows. With `controllers: 2` it also plays two callers whose machine steps are
-leased (`one-owner`). The two models here cover what the interpreter,
+leased (`one-owner`). The three models here cover what the interpreter,
 `src/kernel/run.ts`, does around the controller: the leases, stages and claims of
 several callers on one run, and values the vault no longer has.
 
@@ -67,6 +67,12 @@ callers that have read the same journal both begin the step, and `OneStepOut`
 breaks. `tests/kernel-store/journal.test.ts` makes the same races on SQLite and
 PostgreSQL, also with a caller that is shown an old record.
 
+**The vault's own refusal.** `Apply` and `Store` compare and change in one step. So
+does `storeVault` (`src/kernel/store/vault.ts`): a change names the revision of the
+record it replaces, or that there is none, and the store refuses it when that is
+no longer so. `tests/kernel-store/vault.test.ts` makes such changes race on both
+databases, and has a caller that is shown an old record there too.
+
 **Bounds.** Three callers, five journal entries and two ticks of the clock, or
 two callers, seven entries and three ticks. A lease lasts one tick.
 
@@ -80,8 +86,44 @@ two runs with a value made from another. It keeps that value under one name, whe
 `tests/kernel/store-three.test.ts` stops or kills a run between the two changes
 while two others use what it stored, and plays three runs in random orders.
 A person's step, which has no lease and
-whose stage is found through the vault; probes, which are leased and committed
+whose stage is found through the vault (`Stages.tla`); probes, which are leased and committed
 like steps; a vault write that was reported as failed and lands later.
+
+## Stages.tla: what is staged without a lease
+
+A person's answer and a value found missing are staged under no lease, so any
+number of callers may stage one at the same place, and each may die. The vault
+lists them there. A process here is one call of `advance`.
+
+| Rule           | What it says                                                                      |
+| -------------- | --------------------------------------------------------------------------------- |
+| `NothingLeft`  | Once a run has ended and nobody is at it, no stage and no list is left            |
+| `NamedIsThere` | A stage the last result names is there until its changes are made                 |
+
+| Action                                        | Code in `run.ts`                                              |
+| --------------------------------------------- | ------------------------------------------------------------- |
+| `Read`, `ClaimDue`, `Apply`                   | the start of `advance`; `if (due !== undefined)`; `apply`      |
+| `SweepLook`, `SweepDrop`, `SweepList`         | `sweep`                                                       |
+| `SweepLost`                                   | `sweepLost`                                                   |
+| `Pending`                                     | `if (mind.pending !== null)`, for a person's step             |
+| `Lose`                                        | the `lost` result in `inCustody`                              |
+| `LookVersion`, `LookList`, `StillLast`, `Enlist` | `enlist`; the first two also `delist`                      |
+| `Stage`, `Commit`, `Needed`, `Unstage`, `Delist` | `commit`, its `catch`, and `delist`                        |
+
+**The limit.** `Stages` has several callers at once, and any of them may die at any
+moment but one: while it stages, or clears that away, after another caller has
+moved the run on. `ReachStagesLeft` lets it die there too, and its stage is left.
+`StagesLost` has one caller after the other. Two at once, of which one stages a
+missing value and dies as the other goes on some other way, can leave that stage
+too.
+
+**Bounds.** `Stages` has three calls, so two may die before the one that ends the
+run, and four journal entries. With four calls it holds too, and takes five
+minutes. `StagesLost` has four calls and six entries.
+
+**Left out.** The versions and values a stage has, which are in `Leases.tla`; an
+append that was made and whose reply is lost. `tests/kernel/store-ends.test.ts` and
+`tests/kernel/store-lists.test.ts` drive the real `advance` through these deaths.
 
 ## Custody.tla: values the vault should hold
 
@@ -169,11 +211,12 @@ description is in both.
 
 ## Configs
 
-- `Leases`, `LeasesLong`, `Custody`, `CustodyUnfindable`: the rules hold.
+- `Leases`, `LeasesLong`, `LateVaultWrite`, `Stages`, `StagesLost`, `Custody`,
+  `CustodyUnfindable`: the rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
   break, or the rule proves nothing about that check.
 - `Reach*`: a statement that must be false. It shows the runs explored get as
-  far as the hard cases.
+  far as the hard cases. `ReachStagesLeft` breaks a rule outside its limit.
 
 ## What ties the models to the code
 
