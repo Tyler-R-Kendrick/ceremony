@@ -92,7 +92,7 @@ const totals = files.reduce(
 // a person who opens this connection where the host has it on the kernel. Built
 // by themselves, its two largest parts are:
 //
-//   the UI SDK primitive  37272 raw /  13601 gzip   src/react/ceremony-step.ts
+//   the UI SDK primitive  37272 raw /  13601 gzip   src/kernel/ui/ceremony-step.ts
 //   the layout            10836 raw /   4389 gzip   src/kernel/interface/sheet.ts
 //
 // The rest is the page: what it asks of the host and when, the measuring of the

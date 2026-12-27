@@ -272,42 +272,58 @@ test("the profile keeps its files and its threshold", () => {
     "src/kernel/interface/algebras.ts",
     "src/kernel/flows/access.ts",
     "src/kernel/summarize.ts",
+    "src/kernel/ui/agent.ts",
   ]) {
     assert.ok(profile.mutate.includes(file), `${file} is no longer mutated`);
   }
 });
 
-test("the tests of summaries run in the jobs that mutate summarize.ts, and in no other", () => {
+test("the tests of summaries and of a step's interface run in the jobs that mutate what they test, and in no other", () => {
   const every = globSync("tests/kernel/*.test.ts", { cwd: root }).sort();
-  const others = every.filter((file) => !file.includes("/model-summar"));
-  assert.ok(every.length > others.length);
+  /** The tests for a job that may mutate summarize.ts, src/kernel/ui, or neither. */
+  const testsFor = (summaries: boolean, interfaces: boolean): string[] =>
+    every.filter(
+      (file) =>
+        (summaries || !file.includes("/model-summar")) &&
+        (interfaces || !/\/ui(-[\w-]+)?\.test\.ts$/.test(file)),
+    );
+  assert.ok(every.length > testsFor(false, true).length);
+  assert.ok(every.length > testsFor(true, false).length);
 
-  const count = { with: 0, without: 0 };
+  const count = { summaries: 0, interfaces: 0, neither: 0 };
   for (const { command, part } of mutationJobs()) {
     const target = command.match(/--mutate "([^"]+)"$/)?.[1];
     assert.ok(target, command);
     const summaries = target.startsWith("src/kernel/summarize.ts");
-    count[summaries ? "with" : "without"] += 1;
+    const interfaces = target.startsWith("src/kernel/ui/");
+    count[summaries ? "summaries" : interfaces ? "interfaces" : "neither"] += 1;
     assert.deepEqual(
       testsWith(["--mutate", target], part),
-      summaries ? every : others,
+      testsFor(summaries, interfaces),
       command,
     );
   }
-  assert.ok(count.with > 0 && count.without > 0);
+  assert.ok(Object.values(count).every((jobs) => jobs > 0));
 
-  const [policy, summarize] = ["policy", "summarize"].map(
+  const [policy, summarize, agent] = ["policy", "summarize", "ui/agent"].map(
     (name) => `src/kernel/${name}.ts`,
   );
   for (const args of [
     [],
-    [`--mutate=${summarize}`],
-    ["-m", `${policy},${summarize}:1-267`],
+    ["--mutate", `${agent},${summarize}`],
     ["--mutate", "src/kernel/*.ts"],
+    ["--mutate", "src/kernel/**/*.ts"],
   ]) {
     assert.deepEqual(testsWith(args), every, args.join(" "));
   }
-  assert.deepEqual(testsWith([`--mutate=${policy}`]), others);
+  for (const [args, tests] of [
+    [[`--mutate=${policy}`], testsFor(false, false)],
+    [[`--mutate=${summarize}`], testsFor(true, false)],
+    [["-m", `${policy},${summarize}:1-267`], testsFor(true, false)],
+    [["-m", `${policy},${agent}`], testsFor(false, true)],
+  ] as const) {
+    assert.deepEqual(testsWith(args), tests, args.join(" "));
+  }
 });
 
 /** What a module loads when it runs: not what it imports for its types only. */

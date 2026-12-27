@@ -40,6 +40,11 @@ const base = JSON.parse(
  * test out can only let a mutant live, so it makes the threshold harder to reach
  * and not easier. `model-summaries` takes longer than all the rest of them and
  * is the very last where it runs.
+ *
+ * In the same way the tests of a step's interface (ui, ui-*) run only where a
+ * mutant may be made in src/kernel/ui, and ui.test.ts goes first there. Of that
+ * directory only agent.ts, which decides what an agent may answer, is mutated:
+ * the element in ceremony-step.ts is tested in a browser.
  */
 const quickFirst = [
   "plan-ends",
@@ -113,6 +118,10 @@ const summaries =
   targets?.every((target) =>
     /^src\/kernel\/(?!summarize\.ts)[\w/-]+\.ts(:|$)/.test(target),
   ) !== true;
+const interfaces =
+  targets?.every((target) =>
+    /^src\/kernel\/(?!ui\/)[\w/-]+\.ts(:|$)/.test(target),
+  ) !== true;
 
 /**
  * "all" is every mutant of a file or range that is small enough for one job. A
@@ -149,12 +158,15 @@ export default {
     "src/kernel/flows/access.ts",
     "src/kernel/interface/prove.ts",
     "src/kernel/interface/algebras.ts",
+    "src/kernel/ui/agent.ts",
   ],
   tap: {
     ...base.tap,
     testFiles: [
+      ...(interfaces ? ["tests/kernel/ui.test.ts"] : []),
       ...quickFirst.map((name) => `tests/kernel/${name}.test.ts`),
-      "tests/kernel/!(plan-cache|model-summar*).test.ts",
+      "tests/kernel/!(plan-cache|model-summar*|ui|ui-*).test.ts",
+      ...(interfaces ? ["tests/kernel/ui-*.test.ts"] : []),
       ...(summaries ? ["tests/kernel/model-summary-*.test.ts"] : []),
       "tests/kernel/plan-cache.test.ts",
       ...(summaries ? ["tests/kernel/model-summaries.test.ts"] : []),
