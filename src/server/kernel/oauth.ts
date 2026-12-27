@@ -1,5 +1,6 @@
 /**
- * The machine steps of the authorization code flow, as calls to a provider.
+ * The machine steps of the authorization code flow, as calls to a provider, and
+ * what they have in common with those of the other flows that end with a token.
  *
  * A step is one request, and its answer becomes one of the outcomes the step
  * declares. An answer that none of them describes is thrown, which the runner
@@ -73,16 +74,18 @@ interface Answer {
   readonly body: unknown;
 }
 
+/** The request may have been sent, and there is no whole answer to it. */
+export class ConnectionFailed extends Error {}
+
 /** An answer that says the same whatever was asked for. */
-interface NoAnswer {
-  readonly outcome:
-    | "rateLimited"
-    /** The provider did not take the request. */
-    | "unavailable"
-    /** The request was sent, and what came of it is not known. */
-    | "timedOut";
-  readonly retryAfter?: number;
-}
+type NoAnswer =
+  | {
+      /** The provider did not take the request. */
+      readonly outcome: "rateLimited" | "unavailable";
+      readonly retryAfter?: number;
+    }
+  /** The request was sent, and what came of it is not known. */
+  | { readonly outcome: "timedOut" };
 
 /** What the errors of a token endpoint say of a request (RFC 6749, 5.2). */
 const TOKEN_ERRORS = {
@@ -111,6 +114,7 @@ const REGISTRATION_METHODS = [
 
 const errorSchema = z.object({ error: z.string() });
 
+type Tokens = z.output<typeof tokensSchema>;
 const tokensSchema = z.object({
   access_token: z.string().min(1),
   token_type: z.string().regex(/^bearer$/i),
@@ -145,7 +149,12 @@ function restIn(headers: Headers, now: number): number | undefined {
   return rest > 0 ? rest : undefined;
 }
 
-export function oauthOperators(calls: OAuthCalls): OAuthOperators {
+/** An answer nobody has declared. It says nothing of what was in it. */
+export const unexpected = (step: string): Error =>
+  new Error(`${step}: the provider gave an answer nobody expects`);
+
+/** The calls every flow makes, and the steps that are the same in each. */
+export function providerCalls(calls: OAuthCalls) {
   const { server, clients, redirectUri } = calls;
   const { metadata } = server;
   const now = calls.now ?? Date.now;
@@ -191,31 +200,47 @@ export function oauthOperators(calls: OAuthCalls): OAuthOperators {
     } catch (error) {
       if (tooLargeAfterSend(error)) return { outcome: "timedOut" };
       if (neverSent(error)) return { outcome: "unavailable" };
-      throw new Error(`${step}: the connection to the provider failed`);
+      throw new ConnectionFailed(
+        `${step}: the connection to the provider failed`,
+      );
     }
   };
 
   const errorIn = ({ body }: Answer): string | undefined =>
     errorSchema.safeParse(body).data?.error;
 
-  /** One request to the token endpoint, by the client the run was given. */
-  const trade = async (
-    step: "refresh" | "exchangeCode",
+  /** One request by the client the run was given. */
+  const askAs = async (
+    step: string,
     clientId: string,
-    grant: string,
-    parameters: Readonly<Record<string, string>>,
+    send: (client: ResolvedClient, signal: AbortSignal) => Promise<Response>,
   ): Promise<
     | NoAnswer
-    | { readonly outcome: "clientRejected" | "requestRejected" | "refused" }
-    | { readonly tokens: z.output<typeof tokensSchema>; readonly began: number }
+    | { readonly outcome: "clientRejected" | "requestRejected" }
+    | (Answer & { readonly error: string | undefined })
   > => {
     const held = await clients.held();
     if (held?.client.client_id !== clientId) {
       return { outcome: "clientRejected" };
     }
+    const answer = await ask(step, (signal) => send(held, signal));
+    if ("outcome" in answer) return answer;
+    const error = errorIn(answer);
+    return error !== undefined && Object.hasOwn(TOKEN_ERRORS, error)
+      ? { outcome: TOKEN_ERRORS[error as keyof typeof TOKEN_ERRORS] }
+      : { ...answer, error };
+  };
+
+  /** One request to the token endpoint. */
+  const trade = async (
+    step: string,
+    clientId: string,
+    grant: string,
+    parameters: Readonly<Record<string, string>>,
+  ) => {
     // The life of a token begins before its answer arrives.
     const began = now();
-    const answer = await ask(step, (signal) =>
+    const said = await askAs(step, clientId, (held, signal) =>
       oauth.genericTokenEndpointRequest(
         metadata,
         held.client,
@@ -225,21 +250,21 @@ export function oauthOperators(calls: OAuthCalls): OAuthOperators {
         { ...requestOptions(network), signal },
       ),
     );
-    if ("outcome" in answer) return answer;
-    const error = errorIn(answer);
-    if (error === "invalid_grant") return { outcome: "refused" };
-    if (error !== undefined && Object.hasOwn(TOKEN_ERRORS, error)) {
-      return { outcome: TOKEN_ERRORS[error as keyof typeof TOKEN_ERRORS] };
-    }
-    const tokens = answer.ok ? tokensSchema.safeParse(answer.body) : undefined;
-    if (error !== undefined || !tokens?.success) {
-      throw new Error(`${step}: the provider gave an answer nobody expects`);
-    }
-    return { tokens: tokens.data, began };
+    return "outcome" in said ? said : { ...said, began };
+  };
+
+  /** The tokens in an answer, which has to have some. */
+  const tokensIn = (
+    step: string,
+    { ok, body, error }: Answer & { readonly error: string | undefined },
+  ): Tokens => {
+    const tokens = ok ? tokensSchema.safeParse(body) : undefined;
+    if (error !== undefined || !tokens?.success) throw unexpected(step);
+    return tokens.data;
   };
 
   const accessTokenOf = (
-    { access_token, expires_in, scope }: z.output<typeof tokensSchema>,
+    { access_token, expires_in, scope }: Tokens,
     began: number,
   ) => ({
     token: access_token,
@@ -247,132 +272,152 @@ export function oauthOperators(calls: OAuthCalls): OAuthOperators {
     ...(scope === undefined ? {} : { scope }),
   });
 
-  return {
-    registerClient: async () => {
-      const { keep } = clients;
-      const endpoint = metadata.registration_endpoint;
-      const supported: readonly string[] =
-        metadata.token_endpoint_auth_methods_supported ?? [
-          "client_secret_basic",
-        ];
-      const preferred = calls.registration?.clientAuthentication;
-      const method = REGISTRATION_METHODS.find(
-        (each) =>
-          supported.includes(each) &&
-          (preferred === undefined || each === preferred),
-      );
-      if (
-        keep === undefined ||
-        endpoint === undefined ||
-        method === undefined
-      ) {
-        return { outcome: "unsupported" };
-      }
-      const grantTypes = ["authorization_code", "refresh_token"];
-      const answer = await ask("registerClient", (signal) =>
-        oauth.dynamicClientRegistrationRequest(
-          metadata,
-          {
-            client_name: calls.registration?.clientName ?? "Ceremony",
-            application_type: "web",
-            redirect_uris: [redirectUri],
-            grant_types: grantTypes,
-            response_types: ["code"],
-            token_endpoint_auth_method: method,
-          },
-          { ...requestOptions(network), signal },
-        ),
-      );
-      if ("outcome" in answer) return answer;
-      const error = errorIn(answer);
-      if (error !== undefined && REGISTRATION_ERRORS.has(error)) {
-        return { outcome: "registrationRejected" };
-      }
-      const said = answer.ok
-        ? registeredSchema.safeParse(answer.body)
-        : undefined;
-      if (error !== undefined || !said?.success) {
-        throw new Error(
-          "registerClient: the provider gave an answer nobody expects",
-        );
-      }
-      const registered = said.data;
-      // The provider may have changed what was asked for (RFC 7591, 3.2.1).
-      const given = registered.token_endpoint_auth_method ?? method;
-      const usable = REGISTRATION_METHODS.find((each) => each === given);
-      if (
-        usable === undefined ||
-        (usable !== "none" && registered.client_secret === undefined) ||
-        registered.redirect_uris?.includes(redirectUri) === false
-      ) {
-        return { outcome: "registrationRejected" };
-      }
-      await keep({
-        issuer: server.issuer,
-        clientId: registered.client_id,
-        clientSecret: registered.client_secret,
-        clientSecretExpiresAt: registered.client_secret_expires_at,
-        tokenEndpointAuthMethod: usable,
-        redirectUris: [redirectUri],
-        grantTypes,
-        registrationEndpoint: endpoint,
-        registeredAt: now(),
-        registrationAccessToken: registered.registration_access_token,
-        registrationClientUri: registered.registration_client_uri,
-      });
-      return {
-        outcome: "registered",
-        values: { client: { clientId: registered.client_id } },
-      };
-    },
+  /** The values of an approval, which has to have a way to refresh its token. */
+  const approvalIn = (
+    step: string,
+    said: Parameters<typeof tokensIn>[1],
+    began: number,
+  ) => {
+    const tokens = tokensIn(step, said);
+    if (tokens.refresh_token === undefined) {
+      throw new Error(`${step}: the provider gave no refresh token`);
+    }
+    return {
+      accessToken: accessTokenOf(tokens, began),
+      refreshToken: tokens.refresh_token,
+    };
+  };
 
-    refresh: async ({ values: { client, refreshToken } }) => {
-      // Without a scope the request is for all that was approved.
-      const traded = await trade("refresh", client.clientId, "refresh_token", {
-        refresh_token: refreshToken,
-      });
-      if (!("tokens" in traded)) {
-        return traded.outcome === "refused"
-          ? { outcome: "refreshRejected" }
-          : { ...traded, outcome: traded.outcome };
-      }
-      const { tokens, began } = traded;
-      return {
-        outcome: "refreshed",
-        values: {
-          accessToken: accessTokenOf(tokens, began),
-          // One that is not replaced goes on being good (RFC 6749, section 6).
-          refreshToken: tokens.refresh_token ?? refreshToken,
+  /** Registers the host for what `wanted` says, as RFC 7591 has it. */
+  const registerClient = async (wanted: {
+    readonly grantTypes: readonly string[];
+    readonly responseTypes: readonly string[];
+    /** Whether the provider sends people back to the host. */
+    readonly redirects: boolean;
+  }): ReturnType<OAuthOperators["registerClient"]> => {
+    const { keep } = clients;
+    const endpoint = metadata.registration_endpoint;
+    const supported: readonly string[] =
+      metadata.token_endpoint_auth_methods_supported ?? ["client_secret_basic"];
+    const preferred = calls.registration?.clientAuthentication;
+    const method = REGISTRATION_METHODS.find(
+      (each) =>
+        supported.includes(each) &&
+        (preferred === undefined || each === preferred),
+    );
+    if (keep === undefined || endpoint === undefined || method === undefined) {
+      return { outcome: "unsupported" };
+    }
+    const grantTypes = [...wanted.grantTypes];
+    const answer = await ask("registerClient", (signal) =>
+      oauth.dynamicClientRegistrationRequest(
+        metadata,
+        {
+          client_name: calls.registration?.clientName ?? "Ceremony",
+          ...(wanted.redirects
+            ? { application_type: "web", redirect_uris: [redirectUri] }
+            : {}),
+          grant_types: grantTypes,
+          response_types: [...wanted.responseTypes],
+          token_endpoint_auth_method: method,
         },
-      };
-    },
+        { ...requestOptions(network), signal },
+      ),
+    );
+    if ("outcome" in answer) return answer;
+    const error = errorIn(answer);
+    if (error !== undefined && REGISTRATION_ERRORS.has(error)) {
+      return { outcome: "registrationRejected" };
+    }
+    const said = answer.ok
+      ? registeredSchema.safeParse(answer.body)
+      : undefined;
+    if (error !== undefined || !said?.success) {
+      throw unexpected("registerClient");
+    }
+    const registered = said.data;
+    // The provider may have changed what was asked for (RFC 7591, 3.2.1).
+    const given = registered.token_endpoint_auth_method ?? method;
+    const usable = REGISTRATION_METHODS.find((each) => each === given);
+    if (
+      usable === undefined ||
+      (usable !== "none" && registered.client_secret === undefined) ||
+      (wanted.redirects &&
+        registered.redirect_uris?.includes(redirectUri) === false)
+    ) {
+      return { outcome: "registrationRejected" };
+    }
+    await keep({
+      issuer: server.issuer,
+      clientId: registered.client_id,
+      clientSecret: registered.client_secret,
+      clientSecretExpiresAt: registered.client_secret_expires_at,
+      tokenEndpointAuthMethod: usable,
+      // The record always names one, also where the provider was told of none.
+      redirectUris: [redirectUri],
+      grantTypes,
+      registrationEndpoint: endpoint,
+      registeredAt: now(),
+      registrationAccessToken: registered.registration_access_token,
+      registrationClientUri: registered.registration_client_uri,
+    });
+    return {
+      outcome: "registered",
+      values: { client: { clientId: registered.client_id } },
+    };
+  };
+
+  const refresh: OAuthOperators["refresh"] = async ({
+    values: { client, refreshToken },
+  }) => {
+    // Without a scope the request is for all that was approved.
+    const said = await trade("refresh", client.clientId, "refresh_token", {
+      refresh_token: refreshToken,
+    });
+    if ("outcome" in said) return said;
+    if (said.error === "invalid_grant") return { outcome: "refreshRejected" };
+    const tokens = tokensIn("refresh", said);
+    return {
+      outcome: "refreshed",
+      values: {
+        accessToken: accessTokenOf(tokens, said.began),
+        // One that is not replaced goes on being good (RFC 6749, section 6).
+        refreshToken: tokens.refresh_token ?? refreshToken,
+      },
+    };
+  };
+
+  return { askAs, trade, approvalIn, registerClient, refresh };
+}
+
+export function oauthOperators(calls: OAuthCalls): OAuthOperators {
+  const { trade, approvalIn, registerClient, refresh } = providerCalls(calls);
+  return {
+    registerClient: () =>
+      registerClient({
+        grantTypes: ["authorization_code", "refresh_token"],
+        responseTypes: ["code"],
+        redirects: true,
+      }),
+
+    refresh,
 
     exchangeCode: async ({ values: { client, authorizationCode } }) => {
-      const traded = await trade(
+      const said = await trade(
         "exchangeCode",
         client.clientId,
         "authorization_code",
         {
           code: authorizationCode.code,
           code_verifier: authorizationCode.verifier,
-          redirect_uri: redirectUri,
+          redirect_uri: calls.redirectUri,
         },
       );
-      if (!("tokens" in traded)) {
-        return traded.outcome === "refused"
-          ? { outcome: "codeRejected" }
-          : { ...traded, outcome: traded.outcome };
-      }
-      const { tokens, began } = traded;
-      if (tokens.refresh_token === undefined) {
-        throw new Error("exchangeCode: the provider gave no refresh token");
-      }
+      if ("outcome" in said) return said;
+      if (said.error === "invalid_grant") return { outcome: "codeRejected" };
       return {
         outcome: "exchanged",
-        values: {
-          accessToken: accessTokenOf(tokens, began),
-          refreshToken: tokens.refresh_token,
-        },
+        values: approvalIn("exchangeCode", said, said.began),
       };
     },
   };
