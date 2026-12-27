@@ -294,3 +294,84 @@ test("when both callers of a race die, the next one keeps the answer written and
   assert.deepEqual(values.get("target"), { login: "mine", kind: "User" });
   assert.deepEqual(staged(values), []);
 });
+
+/** A caller dies with a voucher staged, before the journal says it was bought. */
+async function boughtUnsaid() {
+  const t = bookings(0);
+  const { journal } = t.deps;
+  const died = moment();
+  void advance(booking, {
+    ...t.deps,
+    journal: {
+      read: journal.read,
+      append: async (entry) => {
+        if (entry.kind === "end" && entry.result.kind === "act") {
+          died.come();
+          await never();
+        }
+        await journal.append(entry);
+      },
+    },
+  });
+  await died.came;
+  assert.equal(t.bought(), 1);
+  assert.equal(staged(t.values).length, 1);
+  return t;
+}
+
+test("a value staged by one dead caller and journaled by another is still kept by a third", async () => {
+  const t = await boughtUnsaid();
+  const { journal, vault } = t.deps;
+  const died = moment();
+  void advance(booking, {
+    ...t.deps,
+    now: () => LATER,
+    vault: {
+      ...vault,
+      put: async (name, value, over) => {
+        if (name === "voucher") {
+          died.come();
+          await never();
+        }
+        return vault.put(name, value, over);
+      },
+    },
+  });
+  await died.came;
+  // The purchase is in the journal, and its voucher only in what was staged.
+  const last = (await journal.read()).at(-1);
+  assert.ok(last?.kind === "end" && last.result.kind === "act");
+  assert.equal(last.result.outcome, "bought");
+  assert.equal(t.values.get("voucher"), undefined);
+  const status = await advance(booking, { ...t.deps, now: () => 2 * LATER });
+  assert.equal(status.status, "success");
+  assert.equal(t.bought(), 1);
+  assert.deepEqual(staged(t.values), []);
+});
+
+test("a voucher dropped since a dead caller staged it is not brought back by the next one", async () => {
+  const t = await boughtUnsaid();
+  const { vault } = t.deps;
+  // Another run keeps this very voucher, and finds it bad.
+  await vault.put("voucher", "v1");
+  await vault.delete("voucher");
+  const spent: unknown[] = [];
+  const { operators, probes } = t.deps.adapters;
+  const status = await advance(booking, {
+    ...t.deps,
+    now: () => LATER,
+    adapters: {
+      probes,
+      operators: {
+        ...operators,
+        book: async (context) => {
+          spent.push(context.values.voucher);
+          return operators.book(context);
+        },
+      },
+    },
+  });
+  assert.equal(status.status, "success");
+  assert.deepEqual(spent, ["v2"]);
+  assert.deepEqual(staged(t.values), []);
+});
