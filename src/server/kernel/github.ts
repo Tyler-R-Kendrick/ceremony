@@ -45,10 +45,8 @@ export type GitHubOperators = Adapters<
     typeof githubUserAccess.operators
   >["operators"];
 
-type Step = keyof GitHubOperators;
-
 /** An answer that says something about what was asked for. */
-interface Answer {
+export interface Answer {
   readonly status: number;
   readonly ok: boolean;
   /** Undefined when it is no JSON. */
@@ -56,16 +54,16 @@ interface Answer {
 }
 
 /** An answer that says the same whatever was asked for. */
-type NoAnswer =
+export type NoAnswer =
   | { readonly outcome: "rateLimited"; readonly retryAfter?: number }
   /** GitHub did not take the request. */
   | { readonly outcome: "unavailable" }
   /** The request was sent, and what came of it is not known. */
   | { readonly outcome: "timedOut" };
 
-const permissions = z.object({ contents: z.string().optional() });
+export const permissions = z.object({ contents: z.string().optional() });
 
-const identitySchema = z.object({
+export const identitySchema = z.object({
   id: z.number().int().positive(),
   slug: z.string().min(1),
   owner: z.object({ login: z.string().min(1) }),
@@ -94,10 +92,10 @@ const tokenPairSchema = z.object({
   refresh_token: z.string().min(1),
 });
 
-const mayRead = ({ contents }: z.infer<typeof permissions>): boolean =>
+export const mayRead = ({ contents }: z.infer<typeof permissions>): boolean =>
   contents === "read" || contents === "write";
 
-const ownedBy = (
+export const ownedBy = (
   { owner }: { readonly owner: { readonly login: string } },
   target: GitHubTarget,
 ): boolean => owner.login.toLowerCase() === target.login.toLowerCase();
@@ -110,14 +108,14 @@ function textIn(body: unknown, key: "message" | "error"): string {
   return typeof text === "string" ? text : "";
 }
 
-/** What a step says of an answer that no outcome describes. */
-const unexpected = (step: Step, { status }: Answer): Error =>
+/** What is said of an answer that means nothing to the step that asked. */
+export const unexpected = (step: string, { status }: Answer): Error =>
   new Error(
     `${step}: an answer from GitHub that means nothing here, ${status}`,
   );
 
 /** What `schema` reads in the answer, without a word on what it could not. */
-function read<T>(step: Step, answer: Answer, schema: z.ZodType<T>): T {
+export function read<T>(step: string, answer: Answer, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(answer.body);
   if (!answer.ok || !parsed.success) throw unexpected(step, answer);
   return parsed.data;
@@ -177,7 +175,9 @@ function restIn(headers: Headers, now: number): number | undefined {
 }
 
 /** A token signed with the app's key, or nothing when the key is no key. */
-async function signed(app: GitHubAppCredentials): Promise<string | undefined> {
+export async function signed(
+  app: GitHubAppCredentials,
+): Promise<string | undefined> {
   try {
     const auth = createAppAuth({
       appId: app.appId,
@@ -190,26 +190,29 @@ async function signed(app: GitHubAppCredentials): Promise<string | undefined> {
 }
 
 /** The headers of a call to the REST API, by the app itself or by nobody. */
-const rest = (token?: string): Record<string, string> => ({
+export const rest = (token?: string): Record<string, string> => ({
   accept: "application/vnd.github+json",
   "x-github-api-version": "2022-11-28",
   ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
 });
 
-export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
+/** One request to GitHub, for the step or the probe that is named. */
+export type Ask = (
+  step: string,
+  url: string,
+  init: {
+    readonly method: "GET" | "POST";
+    readonly headers: Record<string, string>;
+    readonly body?: string | URLSearchParams;
+  },
+) => Promise<Answer | NoAnswer>;
+
+/** Makes one request, and has its answer in the time a step has. */
+export function githubAsk(calls: GitHubCalls): Ask {
   const send = calls.fetch ?? fetch;
   const now = calls.now ?? Date.now;
 
-  /** The one request of a step, and its answer in the time a step has. */
-  const ask = async (
-    step: Step,
-    url: string,
-    init: {
-      readonly method: "GET" | "POST";
-      readonly headers: Record<string, string>;
-      readonly body?: string | URLSearchParams;
-    },
-  ): Promise<Answer | NoAnswer> => {
+  return async (step, url, init) => {
     const limit = new AbortController();
     const { signal } = limit;
     let timer: NodeJS.Timeout | undefined;
@@ -259,6 +262,11 @@ export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
       clearTimeout(timer);
     }
   };
+}
+
+export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
+  const now = calls.now ?? Date.now;
+  const ask = githubAsk(calls);
 
   /**
    * Trades a one-time code or a refresh token for a token pair. GitHub refuses
@@ -266,7 +274,7 @@ export function githubOperators(calls: GitHubCalls = {}): GitHubOperators {
    * that has no client id and secret: it can never be answered with a token.
    */
   const trade = async (
-    step: Step,
+    step: string,
     app: GitHubAppCredentials,
     grant: Readonly<Record<string, string>>,
   ): Promise<
