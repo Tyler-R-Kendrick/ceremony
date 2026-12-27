@@ -1,0 +1,1071 @@
+{
+  "githubAppAccess": {
+    "ceremony": "github-app-access",
+    "interfaces": ["chooseTarget", "registerApp", "installApp"],
+    "shows": {
+      "registerApp": { "target": 39 },
+      "installApp": { "target": 39 }
+    },
+    "endings": [
+      "success",
+      "awaiting-approval",
+      "declined",
+      "unobservable",
+      "unreachable",
+      "unstable",
+      "wrong-owner"
+    ],
+    "first": [
+      "chooseTarget",
+      "registerApp",
+      "installApp",
+      "success",
+      "unobservable",
+      "unreachable",
+      "unstable",
+      "wrong-owner"
+    ],
+    "follows": {
+      "chooseTarget": [
+        "chooseTarget",
+        "registerApp",
+        "installApp",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ],
+      "registerApp": [
+        "chooseTarget",
+        "registerApp",
+        "installApp",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable",
+        "wrong-owner"
+      ],
+      "installApp": [
+        "chooseTarget",
+        "registerApp",
+        "installApp",
+        "success",
+        "awaiting-approval",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable",
+        "wrong-owner"
+      ]
+    }
+  },
+  "githubUserAccess": {
+    "ceremony": "github-user-access",
+    "interfaces": [
+      "chooseTarget",
+      "registerApp",
+      "authorizeUser",
+      "authorizeUserByDevice"
+    ],
+    "shows": {
+      "registerApp": { "target": 39 },
+      "authorizeUser": { "target": 39 },
+      "authorizeUserByDevice": { "target": 39 }
+    },
+    "endings": [
+      "success",
+      "declined",
+      "email-unverified",
+      "unobservable",
+      "unreachable",
+      "unstable",
+      "wrong-owner"
+    ],
+    "first": [
+      "chooseTarget",
+      "registerApp",
+      "authorizeUser",
+      "authorizeUserByDevice",
+      "success",
+      "email-unverified",
+      "unobservable",
+      "unreachable",
+      "unstable",
+      "wrong-owner"
+    ],
+    "follows": {
+      "chooseTarget": [
+        "chooseTarget",
+        "registerApp",
+        "authorizeUser",
+        "authorizeUserByDevice",
+        "success",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ],
+      "registerApp": [
+        "chooseTarget",
+        "registerApp",
+        "authorizeUser",
+        "authorizeUserByDevice",
+        "success",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable",
+        "wrong-owner"
+      ],
+      "authorizeUser": [
+        "chooseTarget",
+        "registerApp",
+        "authorizeUser",
+        "authorizeUserByDevice",
+        "success",
+        "declined",
+        "email-unverified",
+        "unobservable",
+        "unreachable",
+        "unstable",
+        "wrong-owner"
+      ],
+      "authorizeUserByDevice": [
+        "chooseTarget",
+        "registerApp",
+        "authorizeUserByDevice",
+        "success",
+        "declined",
+        "email-unverified",
+        "unobservable",
+        "unreachable",
+        "unstable",
+        "wrong-owner"
+      ]
+    }
+  },
+  "apiKey": {
+    "ceremony": "api-key",
+    "interfaces": ["collect"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "collect",
+      "success",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "collect": [
+        "collect",
+        "success",
+        "declined",
+        "not-permitted",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "httpBasic": {
+    "ceremony": "http-basic",
+    "interfaces": ["collect"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "collect",
+      "success",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "collect": [
+        "collect",
+        "success",
+        "declined",
+        "not-permitted",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "oauthAuthorizationCode": {
+    "ceremony": "oauth-authorization-code",
+    "interfaces": ["authorize"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "authorize",
+      "success",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "authorize": [
+        "authorize",
+        "success",
+        "declined",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "oauthDevice": {
+    "ceremony": "oauth-device",
+    "interfaces": ["approveOnDevice"],
+    "shows": { "approveOnDevice": { "deviceGrant": 160 } },
+    "endings": [
+      "success",
+      "declined",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "approveOnDevice",
+      "success",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "approveOnDevice": [
+        "approveOnDevice",
+        "success",
+        "declined",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "oauthClientCredentials": {
+    "ceremony": "oauth-client-credentials",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "oauthTokenExchange": {
+    "ceremony": "oauth-token-exchange",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "client-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "client-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "jwtAssertion": {
+    "ceremony": "jwt-assertion",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "client-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "client-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "passwordSignIn": {
+    "ceremony": "password-sign-in",
+    "interfaces": ["enterPassword", "enterOneTimeCode"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "human-challenge",
+      "locked-out",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "enterPassword",
+      "enterOneTimeCode",
+      "success",
+      "human-challenge",
+      "locked-out",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "enterPassword": [
+        "enterPassword",
+        "enterOneTimeCode",
+        "success",
+        "declined",
+        "human-challenge",
+        "locked-out",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ],
+      "enterOneTimeCode": [
+        "enterPassword",
+        "enterOneTimeCode",
+        "success",
+        "declined",
+        "human-challenge",
+        "locked-out",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "magicLink": {
+    "ceremony": "magic-link",
+    "interfaces": ["askAddress", "followLink"],
+    "shows": { "followLink": { "address": 254 } },
+    "endings": [
+      "success",
+      "declined",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "askAddress",
+      "followLink",
+      "success",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "askAddress": [
+        "askAddress",
+        "followLink",
+        "declined",
+        "unreachable",
+        "unstable"
+      ],
+      "followLink": [
+        "askAddress",
+        "followLink",
+        "success",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "passkey": {
+    "ceremony": "passkey",
+    "interfaces": ["signChallenge"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "origin-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "signChallenge",
+      "success",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "signChallenge": [
+        "signChallenge",
+        "success",
+        "declined",
+        "origin-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "federatedSignIn": {
+    "ceremony": "federated-sign-in",
+    "interfaces": ["signInAtProvider"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "identity-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "signInAtProvider",
+      "success",
+      "identity-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "signInAtProvider": [
+        "signInAtProvider",
+        "success",
+        "declined",
+        "identity-rejected",
+        "not-permitted",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "mutualTls": {
+    "ceremony": "mutual-tls",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "identity-rejected",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "identity-rejected",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "openidConnect": {
+    "ceremony": "openid-connect",
+    "interfaces": ["authenticate"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "identity-rejected",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "authenticate",
+      "success",
+      "identity-rejected",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "authenticate": [
+        "authenticate",
+        "success",
+        "declined",
+        "identity-rejected",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "accountChoice": {
+    "ceremony": "account-choice",
+    "interfaces": ["approveOnDevice", "chooseTarget"],
+    "shows": { "approveOnDevice": { "deviceGrant": 160 } },
+    "endings": [
+      "success",
+      "declined",
+      "identity-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "approveOnDevice",
+      "chooseTarget",
+      "success",
+      "identity-rejected",
+      "not-permitted",
+      "request-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "approveOnDevice": [
+        "approveOnDevice",
+        "chooseTarget",
+        "success",
+        "declined",
+        "identity-rejected",
+        "not-permitted",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ],
+      "chooseTarget": [
+        "approveOnDevice",
+        "chooseTarget",
+        "success",
+        "declined",
+        "identity-rejected",
+        "request-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "authMdAnonymous": {
+    "ceremony": "auth-md-anonymous",
+    "interfaces": [],
+    "shows": {},
+    "endings": ["success", "unobservable", "unreachable", "unstable"],
+    "first": ["success", "unobservable", "unreachable", "unstable"],
+    "follows": {}
+  },
+  "authMdClaim": {
+    "ceremony": "auth-md-claim",
+    "interfaces": ["askEmail", "approveClaim"],
+    "shows": { "approveClaim": { "claimAttempt": 240 } },
+    "endings": [
+      "success",
+      "already-claimed",
+      "declined",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "askEmail",
+      "approveClaim",
+      "success",
+      "already-claimed",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "askEmail": [
+        "askEmail",
+        "approveClaim",
+        "already-claimed",
+        "declined",
+        "unreachable",
+        "unstable"
+      ],
+      "approveClaim": [
+        "askEmail",
+        "approveClaim",
+        "success",
+        "already-claimed",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "authMdServiceAuth": {
+    "ceremony": "auth-md-service-auth",
+    "interfaces": ["askEmail", "approveAccess"],
+    "shows": { "approveAccess": { "accessAttempt": 240 } },
+    "endings": [
+      "success",
+      "declined",
+      "identity-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "askEmail",
+      "approveAccess",
+      "success",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "askEmail": [
+        "askEmail",
+        "approveAccess",
+        "declined",
+        "unreachable",
+        "unstable"
+      ],
+      "approveAccess": [
+        "askEmail",
+        "approveAccess",
+        "success",
+        "declined",
+        "identity-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "authMdIdentityAssertion": {
+    "ceremony": "auth-md-identity-assertion",
+    "interfaces": ["confirmIdentity", "approveLink"],
+    "shows": { "approveLink": { "linkAttempt": 240 } },
+    "endings": [
+      "success",
+      "contact-unverified",
+      "declined",
+      "identity-rejected",
+      "issuer-untrusted",
+      "not-permitted",
+      "reauthentication-required",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "confirmIdentity",
+      "approveLink",
+      "success",
+      "contact-unverified",
+      "identity-rejected",
+      "issuer-untrusted",
+      "not-permitted",
+      "reauthentication-required",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "confirmIdentity": [
+        "confirmIdentity",
+        "approveLink",
+        "success",
+        "contact-unverified",
+        "declined",
+        "identity-rejected",
+        "issuer-untrusted",
+        "not-permitted",
+        "reauthentication-required",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ],
+      "approveLink": [
+        "confirmIdentity",
+        "approveLink",
+        "success",
+        "contact-unverified",
+        "declined",
+        "identity-rejected",
+        "issuer-untrusted",
+        "not-permitted",
+        "reauthentication-required",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "accountRegistration": {
+    "ceremony": "account-registration",
+    "interfaces": ["enterDetails", "enterConfirmationCode"],
+    "shows": {},
+    "endings": [
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "declined",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "enterDetails",
+      "enterConfirmationCode",
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "enterDetails": [
+        "enterDetails",
+        "enterConfirmationCode",
+        "account-exists",
+        "choice-required",
+        "consent-required",
+        "declined",
+        "human-challenge",
+        "not-permitted",
+        "unreachable",
+        "unstable"
+      ],
+      "enterConfirmationCode": [
+        "enterDetails",
+        "enterConfirmationCode",
+        "success",
+        "account-exists",
+        "choice-required",
+        "consent-required",
+        "declined",
+        "human-challenge",
+        "not-permitted",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "accountRegistrationByLink": {
+    "ceremony": "account-registration-by-link",
+    "interfaces": ["enterDetails", "followConfirmationLink"],
+    "shows": {},
+    "endings": [
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "declined",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "enterDetails",
+      "followConfirmationLink",
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "enterDetails": [
+        "enterDetails",
+        "followConfirmationLink",
+        "account-exists",
+        "choice-required",
+        "consent-required",
+        "declined",
+        "human-challenge",
+        "not-permitted",
+        "unreachable",
+        "unstable"
+      ],
+      "followConfirmationLink": [
+        "enterDetails",
+        "followConfirmationLink",
+        "success",
+        "account-exists",
+        "choice-required",
+        "consent-required",
+        "declined",
+        "human-challenge",
+        "not-permitted",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "accountRegistrationUnconfirmed": {
+    "ceremony": "account-registration-unconfirmed",
+    "interfaces": ["enterDetails"],
+    "shows": {},
+    "endings": [
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "declined",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "enterDetails",
+      "success",
+      "account-exists",
+      "choice-required",
+      "consent-required",
+      "human-challenge",
+      "not-permitted",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "enterDetails": [
+        "enterDetails",
+        "success",
+        "account-exists",
+        "choice-required",
+        "consent-required",
+        "declined",
+        "human-challenge",
+        "not-permitted",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "totpEnrolment": {
+    "ceremony": "totp-enrolment",
+    "interfaces": ["addToAuthenticator"],
+    "shows": {},
+    "endings": [
+      "success",
+      "already-enrolled",
+      "declined",
+      "locked-out",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "addToAuthenticator",
+      "success",
+      "already-enrolled",
+      "locked-out",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "addToAuthenticator": [
+        "addToAuthenticator",
+        "success",
+        "already-enrolled",
+        "declined",
+        "locked-out",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "mcpAuthorization": {
+    "ceremony": "mcp-authorization",
+    "interfaces": ["authorize"],
+    "shows": {},
+    "endings": [
+      "success",
+      "declined",
+      "identity-rejected",
+      "not-permitted",
+      "pkce-unsupported",
+      "request-rejected",
+      "resource-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "authorize",
+      "success",
+      "identity-rejected",
+      "not-permitted",
+      "pkce-unsupported",
+      "request-rejected",
+      "resource-rejected",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "authorize": [
+        "authorize",
+        "success",
+        "declined",
+        "identity-rejected",
+        "not-permitted",
+        "pkce-unsupported",
+        "request-rejected",
+        "resource-rejected",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  },
+  "requestSigning": {
+    "ceremony": "request-signing",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "not-permitted",
+      "signature-rejected",
+      "unobservable",
+      "unreachable",
+      "unsignable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "not-permitted",
+      "signature-rejected",
+      "unobservable",
+      "unreachable",
+      "unsignable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "webBotAuth": {
+    "ceremony": "web-bot-auth",
+    "interfaces": [],
+    "shows": {},
+    "endings": [
+      "success",
+      "not-permitted",
+      "signature-malformed",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "success",
+      "not-permitted",
+      "signature-malformed",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {}
+  },
+  "publicAccess": {
+    "ceremony": "public-access",
+    "interfaces": ["confirmPublic"],
+    "shows": {},
+    "endings": [
+      "success",
+      "authorization-required",
+      "declined",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "first": [
+      "confirmPublic",
+      "success",
+      "authorization-required",
+      "unobservable",
+      "unreachable",
+      "unstable"
+    ],
+    "follows": {
+      "confirmPublic": [
+        "confirmPublic",
+        "success",
+        "authorization-required",
+        "declined",
+        "unobservable",
+        "unreachable",
+        "unstable"
+      ]
+    }
+  }
+}
