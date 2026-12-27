@@ -1,7 +1,13 @@
 {
   "extends": "./tsconfig.json",
   "include": ["tests"],
-  "exclude": ["tests/consumers", "tests/connectors"],
+  "exclude": [
+    "tests/consumers",
+    "tests/connectors",
+    "tests/kernel",
+    "tests/kernel-bind",
+    "tests/kernel-store"
+  ],
   "references": [
     { "path": "./tsconfig.core.json" },
     { "path": "./tsconfig.kernel.json" },
