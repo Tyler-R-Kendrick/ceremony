@@ -169,7 +169,13 @@ export async function startPageHost(port = 0) {
       return;
     }
     if (!address.startsWith("/api/")) {
-      if (personOf(request.headers.cookie) === undefined) {
+      // Only the page itself. When WebKit looks for a newer /sw.js it sends no
+      // cookie, and yet keeps the one it is given: the person would be somebody
+      // else from then on.
+      if (
+        new URL(address, page.origin).pathname === "/" &&
+        personOf(request.headers.cookie) === undefined
+      ) {
         response.setHeader("set-cookie", signIn());
       }
       vite.middlewares(request, response, () => {
