@@ -108,6 +108,8 @@ export type AuthorizationServerOptions = {
   exchangeAudiences?: string[];
   /** Enable RFC 8628 device authorization. */
   deviceFlow?: boolean;
+  /** Issue a refresh token with the access token of a device grant. */
+  deviceRefresh?: boolean;
   /** Enable the RFC 6749 §4.4 client credentials grant, for confidential clients only. */
   clientCredentials?: boolean;
   /** Device polling interval in seconds (default 1, to keep tests quick). */
@@ -869,10 +871,22 @@ export async function startAuthorizationServer(
           scope: grant.scope,
           resource: grant.resource,
         });
+        const refresh = options.deviceRefresh
+          ? `rt_${randomBytes(16).toString("hex")}`
+          : undefined;
+        if (refresh !== undefined)
+          refreshTokens.set(refresh, {
+            clientId: authenticated.clientId,
+            scope: grant.scope,
+            subject: grant.subject ?? subject,
+            resource: grant.resource,
+            active: true,
+          });
         return json(200, {
           access_token: issued.token,
           token_type: "Bearer",
           expires_in: 3600,
+          ...(refresh !== undefined ? { refresh_token: refresh } : {}),
           ...(bad.omitScope ? {} : { scope: grant.scope }),
         });
       }
