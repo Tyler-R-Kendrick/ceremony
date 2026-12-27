@@ -54,6 +54,7 @@ import {
 } from "./commands.js";
 import type { ModelConfiguration } from "./agent/model.js";
 import { createKernelGitHub, type KernelGitHub } from "./kernel/routes.js";
+import { wakesOf } from "./kernel/runs.js";
 import { AsyncPrivateCollectionBroker } from "./persistence/collections.js";
 import { boundedJson, assertRequestBoundary } from "./authorization.js";
 import { appendSemanticTransition } from "./demonstrations.js";
@@ -1450,7 +1451,7 @@ export function createGitHubRuntime(
     flushContinuations: async (actor: ActorContext) => {
       const passes = await Promise.allSettled([
         flushContinuations(actor),
-        deliverContinuations(store, actor, kernelGitHub.wakes(actor)),
+        deliverContinuations(store, actor, wakesOf([kernelGitHub], actor)),
       ]);
       for (const pass of passes)
         if (pass.status === "rejected") throw pass.reason;

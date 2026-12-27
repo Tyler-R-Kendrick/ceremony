@@ -1,4 +1,4 @@
-/** What a person sees on the way to GitHub and back, and nothing else. */
+/** What a person sees on the way to a provider and back, and nothing else. */
 import { createHash, randomUUID } from "node:crypto";
 import type { GitHubTarget } from "../../kernel/flows/github-app.js";
 
@@ -38,12 +38,13 @@ export const redirect = (location: string): Response =>
 
 /** A return the run did not go on with, and what the person can do then. */
 export const attention = (
+  service: string,
   text: string,
   returnUrl: string,
   status = 409,
 ): Response =>
   page(
-    "GitHub needs attention",
+    `${service} needs attention`,
     `<main><h1>The connection did not go on</h1><p>${escape(text)}</p><a href="${escape(returnUrl)}">Return to connection</a></main>`,
     "form-action 'none'; ",
     status,
