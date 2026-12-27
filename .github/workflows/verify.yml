@@ -456,14 +456,22 @@ jobs:
       - run: npm ci
       - run: npm run verify:models
   bombadil:
-    # Bombadil explores the kernel example in headless Chromium for 90 seconds
-    # in each of three font stacks, one after another, and fails on a violated
-    # property in examples/kernel/properties.ts.
-    # It then explores the application on the kernel's GitHub routes for 90
-    # seconds (tests/kernel-bind/page-properties.ts). That run comes second:
-    # the first one clears artifacts/bombadil when it starts.
+    # Bombadil explores the kernel example in headless Chromium and fails on a
+    # violated property in examples/kernel/properties.ts: every flow for 90
+    # seconds in one of three font stacks, and the GitHub App in all three. That
+    # is 30 explorations and 48 minutes. Each of these jobs has a quarter of
+    # them and takes at most 18 minutes, installing included, of the 20 a job
+    # may take. A flow more is 95 seconds more: past 36 explorations, add a part.
+    # The first job then explores the application on the kernel's GitHub routes
+    # for 90 seconds (tests/kernel-bind/page-properties.ts). That run comes
+    # second: the other one clears artifacts/bombadil when it starts.
+    name: bombadil (${{ matrix.part }}/4)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -472,12 +480,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: scripts/install-browsers.sh chromium
-      - run: npm run test:bombadil -- 90s
-      - run: npm run test:bombadil:page -- 90s
+      - run: npm run test:bombadil -- 90s --shard ${{ matrix.part }}/4
+      - if: matrix.part == 1
+        run: npm run test:bombadil:page -- 90s
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bombadil
+          name: bombadil-${{ matrix.part }}
           path: artifacts/bombadil/
   mutation:
     name: mutation (${{ matrix.target }})
