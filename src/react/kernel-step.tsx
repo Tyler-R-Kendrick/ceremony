@@ -43,7 +43,7 @@ export interface KernelStepProps {
   readonly shown: Readonly<
     Record<string, { readonly text: string; readonly longest: number }>
   >;
-  /** Whether an agent may answer the request. */
+  /** Whether an agent may answer the request. Without it, only a person may. */
   readonly agentAnswers?: boolean | undefined;
   /** Resolves to false where the answer was not taken and may be given again. */
   onAnswer(answer: StepAnswer): Promise<boolean>;
@@ -240,7 +240,7 @@ const around = (room: Room) =>
 
 const placed = ({ x, y, width, height }: Box): CSSProperties => ({
   position: "absolute",
-  left: `${x}px`,
+  insetInlineStart: `${x}px`,
   top: `${y}px`,
   width: `${width}px`,
   height: `${height}px`,
@@ -248,7 +248,11 @@ const placed = ({ x, y, width, height }: Box): CSSProperties => ({
 
 /** Draws one request. Give it the request's id as its `key`. */
 export function KernelStep(props: KernelStepProps) {
-  const { requestId, interface: spec, shown } = props;
+  const { requestId, interface: spec, shown, agentAnswers } = props;
+  const request = useMemo(
+    () => ({ requestId, interface: spec }),
+    [requestId, spec],
+  );
   const stage = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const root = useRef<CeremonyStepElement>(null);
@@ -324,19 +328,10 @@ export function KernelStep(props: KernelStepProps) {
     if (latest.current.takeFocus) title.current?.focus();
     const answered = (event: Event): void => {
       const { value } = (event as CustomEvent<{ value: StepAnswer }>).detail;
-      const { activeElement } = document;
-      const used = step.contains(activeElement)
-        ? (activeElement as HTMLElement)
-        : null;
       void latest.current.onAnswer(value).then((taken) => {
-        if (taken || !step.isConnected) return;
-        step.api.reopen();
-        // A control that is off has lost the focus.
-        requestAnimationFrame(() => {
-          if (document.activeElement === document.body) {
-            (step.querySelector("input") ?? used)?.focus();
-          }
-        });
+        // The step may be at another request by now.
+        const same = latest.current.requestId === value.requestId;
+        if (!taken && same && step.isConnected) step.api.reopen();
       });
     };
     step.addEventListener("answer", answered);
@@ -358,7 +353,6 @@ export function KernelStep(props: KernelStepProps) {
     height = at.height;
     const styles = stylesAt(room.scale);
     const { control } = SHEET_STYLE;
-    const primary = spec.actions.find(({ emphasis }) => emphasis === "primary");
     const box = (name: string) => ({
       key: name,
       "data-box": name,
@@ -405,12 +399,6 @@ export function KernelStep(props: KernelStepProps) {
                 borderWidth: "1px",
                 borderStyle: "solid",
               }}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.nativeEvent.isComposing) {
-                  return;
-                }
-                if (primary) root.current?.api.answer(primary.id);
-              }}
             />
           </label>,
         ),
@@ -434,7 +422,12 @@ export function KernelStep(props: KernelStepProps) {
     }
     step = createElement(
       "ceremony-step",
-      { ref: root, "data-request": requestId },
+      {
+        ref: root,
+        "data-request": requestId,
+        request,
+        agentAnswers: agentAnswers === true,
+      },
       // Tab follows the document, so the document follows the layout's order.
       layout.order.map((name) => parts.get(name)),
     );

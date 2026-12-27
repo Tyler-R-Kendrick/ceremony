@@ -10,11 +10,17 @@ import type { RunStatus } from "../kernel/run.js";
 
 type Awaiting = Extract<RunStatus, { readonly status: "awaiting" }>;
 
-/** What the routes answer: a `RunStatus`, with a bound for each shown value. */
+/**
+ * What the routes answer: a `RunStatus`, with a bound for each shown value and
+ * whether an agent on the page may answer.
+ */
 export type KernelRunStatus =
   | Exclude<RunStatus, Awaiting>
   | (Awaiting & {
-      readonly request: { readonly longest?: Readonly<Record<string, number>> };
+      readonly request: {
+        readonly longest?: Readonly<Record<string, number>>;
+        readonly agentAnswers?: boolean;
+      };
     });
 
 export interface KernelRunView {

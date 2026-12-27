@@ -192,6 +192,7 @@ export function KernelConnection(props: KernelConnectionProps) {
               return [name, { text, longest }];
             }),
           )}
+          agentAnswers={status.request.agentAnswers}
           takeFocus={lostFocus()}
           onAnswer={({ action, fields }) => {
             acted.current = true;
