@@ -359,7 +359,9 @@ jobs:
         include:
           - file: src/kernel/run.ts:1-757
             part: conditions
-          - file: src/kernel/run.ts:758-1124
+          - file: src/kernel/run.ts:758-1019
+            part: conditions
+          - file: src/kernel/run.ts:1020-1124
             part: conditions
           - file: src/kernel/run.ts:1125-9999
             part: conditions
@@ -369,7 +371,9 @@ jobs:
             part: comparisons
           - file: src/kernel/run.ts:1-837
             part: rest
-          - file: src/kernel/run.ts:838-9999
+          - file: src/kernel/run.ts:838-1162
+            part: rest
+          - file: src/kernel/run.ts:1163-9999
             part: rest
     steps:
       - uses: actions/checkout@v4
