@@ -1,8 +1,8 @@
 /**
  * The page: whatever interface the ceremony is waiting on, drawn by the UI
  * SDK primitive and placed by the layout program whose rules were proved. The
- * page knows nothing about GitHub and holds no secret; it shows a request and
- * sends back which action was chosen.
+ * page knows nothing about the flow it is on and holds no secret; it shows a
+ * request and sends back which action was chosen.
  */
 import {
   measure,
@@ -26,7 +26,8 @@ type Busy = { readonly status: "busy"; readonly until: number };
 
 type Status = Busy | Settled;
 
-type Settled =
+/** Where the run stands. `run` is another one after a new run is started. */
+type Settled = { readonly run: string } & (
   | {
       readonly status: "awaiting";
       readonly request: PageRequest;
@@ -38,7 +39,12 @@ type Settled =
       readonly status: "failed";
       readonly ending: string;
       readonly leftBehind: readonly string[];
-    };
+    }
+);
+
+/** The flow the page's address names, for what is sent. The host knows its own. */
+const named = new URLSearchParams(location.search).get("flow");
+const query = named === null ? "" : `?flow=${encodeURIComponent(named)}`;
 
 const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
 /** The text sizes the page offers, in the order its button goes through them. */
@@ -55,7 +61,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const ASK_AGAIN_MS = 500;
 
 async function send(path: string, body: unknown): Promise<Status> {
-  const response = await fetch(path, {
+  const response = await fetch(`${path}${query}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -83,6 +89,21 @@ async function post(
     status = await send("/api/advance", again);
   }
   return status;
+}
+
+/**
+ * Do something and draw where that leaves the run. An answer of the host that
+ * comes after something else was done is out of date, and may be of a run that
+ * is over: the answer to the later one is drawn instead.
+ */
+async function act(
+  path: "/api/advance" | "/api/world",
+  body: unknown,
+): Promise<void> {
+  const done = post(path, body);
+  const mine = acts;
+  const status = await done;
+  if (acts === mine) show(status);
 }
 
 /** Every printable character in ASCII but the space. */
@@ -199,11 +220,11 @@ function build(request: PageRequest): NonNullable<typeof step> {
   root.dataset.request = request.requestId;
   root.addEventListener("answer", (event) => {
     const answer = (event as CustomEvent<{ value: StepAnswer }>).detail.value;
-    void post("/api/advance", {
+    void act("/api/advance", {
       requestId: request.requestId,
       action: answer.action,
       fields: answer.fields,
-    }).then(show);
+    });
   });
 
   /** An element for each box, by the box's name. */
@@ -260,6 +281,7 @@ function draw(): void {
       ? Math.min(mostNarrow, narrowOf(status.request.interface.body))
       : mostNarrow;
   stage.style.setProperty("--scale", String(scale));
+  document.body.dataset.run = status.run;
   if (status.status !== "awaiting") {
     stage.replaceChildren();
     document.body.dataset.phase = "ended";
@@ -360,7 +382,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
   "[data-world]",
 )) {
   button.addEventListener("click", () => {
-    void post("/api/world", { event: button.dataset.world }).then(show);
+    void act("/api/world", { event: button.dataset.world });
   });
 }
 document.querySelector("#scale")?.addEventListener("click", () => {
@@ -369,4 +391,4 @@ document.querySelector("#scale")?.addEventListener("click", () => {
   draw();
 });
 
-void post("/api/advance", {}).then(show);
+void act("/api/advance", {});

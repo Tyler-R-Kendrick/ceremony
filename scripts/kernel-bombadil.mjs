@@ -1,41 +1,125 @@
-// Start the kernel harness and let Bombadil explore it in every font stack.
-//   node --import tsx scripts/kernel-bombadil.mjs [time-limit, default 45s] [font stack, default all]
-// The time limit is for each stack; the stacks are explored one after another.
+// Start the kernel harness and let Bombadil explore its flows, one exploration
+// after another.
+//   node --import tsx scripts/kernel-bombadil.mjs [time-limit, default 45s] [font stack]
+// The time limit is for each exploration. Every flow is explored in one font
+// stack, which takes turns, and the GitHub App in each of them. A font stack
+// leaves out the explorations in another one. An exploration stays on its flow,
+// but for the ones of the GitHub App in a further font stack: those have the
+// page's links to every flow and go where they lead.
+//   --flow <name>    explore this flow alone, in the font stack given or its own
+//   --shard <i>/<n>  explore part i of n
+//   --model <path>   hold the page against this file and not examples/kernel/flows.json
+//   --list           explore nothing: print each exploration as a line of JSON
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const port = Number(process.env.PORT ?? 4180);
-const limit = process.argv[2] ?? "45s";
-const only = process.argv[3];
+const example = `${root}examples/kernel`;
 const out = `${root}artifacts/bombadil`;
 
+function refuse(why) {
+  console.error(why);
+  process.exit(1);
+}
+
+const { values: given, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    flow: { type: "string" },
+    shard: { type: "string" },
+    model: { type: "string" },
+    list: { type: "boolean" },
+  },
+});
+const [limit = "45s", font] = positionals;
+const [, count, unit] = /^(\d+)([smh])$/.exec(limit) ?? [];
+if (count === undefined) refuse(`"${limit}" is no time, such as 90s or 2m`);
+const seconds = Number(count) * { s: 1, m: 60, h: 3600 }[unit];
+
 const { FONT_STACKS } = await import("../examples/kernel/fonts.ts");
-const names = Object.keys(FONT_STACKS);
-if (only !== undefined && !names.includes(only)) {
-  console.error(`no font stack "${only}"; there are ${names.join(", ")}`);
-  process.exit(1);
+const fonts = Object.keys(FONT_STACKS);
+if (font !== undefined && !fonts.includes(font)) {
+  refuse(`no font stack "${font}"; there are ${fonts.join(", ")}`);
 }
+const flows = Object.keys(
+  JSON.parse(readFileSync(`${example}/flows.json`, "utf8")),
+);
+const { flow } = given;
+if (flow !== undefined && !flows.includes(flow)) {
+  refuse(`no flow "${flow}"; there are ${flows.join(", ")}`);
+}
+
+/** Every flow in a font stack of its own, and the first flow in all of them. */
+const own = flows.map((name, index) => ({
+  flow: name,
+  font: fonts[index % fonts.length],
+}));
+const every = [
+  ...own,
+  ...fonts
+    .filter((name) => name !== own[0].font)
+    .map((name) => ({ flow: "githubAppAccess", font: name, roams: true })),
+];
+
+let chosen;
+if (flow === undefined) {
+  chosen = every.filter((one) => font === undefined || one.font === font);
+} else {
+  chosen = [{ flow, font: font ?? own.find((one) => one.flow === flow)?.font }];
+}
+if (given.shard !== undefined) {
+  const [, part, parts] = /^(\d+)\/(\d+)$/.exec(given.shard) ?? [];
+  if (!(Number(part) >= 1 && Number(part) <= Number(parts))) {
+    refuse(`"${given.shard}" is no part of a whole, such as 1/4`);
+  }
+  chosen = chosen.filter((_, at) => at % Number(parts) === Number(part) - 1);
+}
+
+if (given.list) {
+  for (const one of chosen) console.log(JSON.stringify({ ...one, seconds }));
+  process.exit(0);
+}
+if (chosen.length === 0) refuse("there is nothing to explore");
+
 const binary = `${root}node_modules/.bin/bombadil`;
-if (!existsSync(binary)) {
-  console.error("bombadil is not installed; run npm ci");
-  process.exit(1);
-}
+if (!existsSync(binary)) refuse("bombadil is not installed; run npm ci");
 rmSync(out, { recursive: true, force: true });
+
+// The properties read the file of flows beside them.
+let properties = `${example}/properties.ts`;
+if (given.model !== undefined) {
+  const beside = `${out}/properties`;
+  mkdirSync(beside, { recursive: true });
+  for (const name of ["properties.ts", "transitions.ts"]) {
+    copyFileSync(`${example}/${name}`, `${beside}/${name}`);
+  }
+  copyFileSync(resolve(given.model), `${beside}/flows.json`);
+  properties = `${beside}/properties.ts`;
+}
 
 // Short enough for requests to close while the page is explored.
 process.env.HAND_OFF_MS ??= "5000";
+const port = Number(process.env.PORT ?? 4180);
 const { start } = await import("../examples/kernel/server.ts");
 const server = await start(port);
 
-/** Exit codes by stack. 0: nothing violated. 2: a violation. 1: other error. */
+/** Exit codes by exploration. 0: nothing violated. 2: a violation. 1: other error. */
 const codes = {};
-for (const font of only === undefined ? names : [only]) {
-  console.log(`\nExploring in the ${font} font stack`);
+for (const one of chosen) {
+  const name = `${one.flow}-${one.font}`;
+  console.log(`\nExploring ${one.flow} in the ${one.font} font stack`);
   const began = Date.now();
-  mkdirSync(`${out}/${font}`, { recursive: true });
+  mkdirSync(`${out}/${name}`, { recursive: true });
   const child = spawn(
     binary,
     [
@@ -51,17 +135,17 @@ for (const font of only === undefined ? names : [only]) {
       "--height",
       "844",
       "--output-path",
-      `${out}/${font}`,
+      `${out}/${name}`,
       "--output-path-overwrite",
-      `http://127.0.0.1:${port}/?font=${font}`,
-      `${root}examples/kernel/properties.ts`,
+      `http://127.0.0.1:${port}/?font=${one.font}&flow=${one.flow}${one.roams ? "" : "&alone"}`,
+      properties,
     ],
     { stdio: "inherit", cwd: root },
   );
   const [code] = await once(child, "exit");
-  codes[font] = code ?? 1;
-  const seconds = ((Date.now() - began) / 1_000).toFixed(1);
-  console.log(`${font}: exit ${codes[font]} after ${seconds} s`);
+  codes[name] = code ?? 1;
+  const took = ((Date.now() - began) / 1_000).toFixed(1);
+  console.log(`${name}: exit ${codes[name]} after ${took} s`);
 }
 server.close();
 console.log(`\n${JSON.stringify(codes)}`);
