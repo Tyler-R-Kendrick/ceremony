@@ -15,6 +15,7 @@ import { hostedJiraOwnerDelivery } from "./a2h.js";
 import { modelConfigurationFromEnvironment } from "../agent/model.js";
 import { hostedTenancy, type HostedTenancy } from "./tenancy.js";
 import { createHostedConnectors, type HostedConnectors } from "./connectors.js";
+import { bindingProviders } from "../kernel/oauth-bindings.js";
 
 /** The teaching runtime plus what only the hosted carrier composes around it. */
 export type HostedRuntime = GitHubRuntime & {
@@ -50,6 +51,11 @@ export function hostedRunPolicy(policy: {
   tenancy: Pick<HostedTenancy, "accepts">;
   /** GitHub's authorized account; GitHub runs are refused without one. */
   account?: string;
+  /**
+   * Whether approved connectors are connected on the kernel. Which ones, and at
+   * which issuer, their approval says.
+   */
+  kernelOAuth?: boolean;
 }) {
   const targets: Readonly<Record<string, (run: RunRecord) => boolean>> = {
     stripe: (run) => run.target === "self",
@@ -70,7 +76,9 @@ export function hostedRunPolicy(policy: {
     run.origin === policy.origin &&
     (run.profile === "authored"
       ? run.target === run.provider
-      : Object.hasOwn(targets, run.provider) && targets[run.provider]!(run));
+      : run.profile === "oauth-authorization-code"
+        ? policy.kernelOAuth === true
+        : Object.hasOwn(targets, run.provider) && targets[run.provider]!(run));
 }
 
 export async function createHostedRuntime(
@@ -95,6 +103,8 @@ export async function createHostedRuntime(
       configurationVersion: z.string().min(1).max(100),
       /** The GitHub connection on the kernel: "1" or unset is on, "0" is off. */
       kernelGitHub: z.enum(["0", "1"]).default("1"),
+      /** Approved connectors on the kernel: "1" is on, "0" or unset is off. */
+      kernelOAuth: z.enum(["0", "1"]).default("0"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({
@@ -110,6 +120,9 @@ export async function createHostedRuntime(
       configurationVersion: env.CEREMONY_CONFIGURATION_VERSION,
       ...(env.CEREMONY_KERNEL_GITHUB
         ? { kernelGitHub: env.CEREMONY_KERNEL_GITHUB }
+        : {}),
+      ...(env.CEREMONY_KERNEL_OAUTH
+        ? { kernelOAuth: env.CEREMONY_KERNEL_OAUTH }
         : {}),
       ...(env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT
         ? { jiraSetupOwner: env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT }
@@ -183,6 +196,7 @@ export async function createHostedRuntime(
     origin: c.origin,
     tenancy,
     ...(c.account ? { account: c.account } : {}),
+    kernelOAuth: c.kernelOAuth === "1",
   });
   try {
     await store.migrate();
@@ -253,6 +267,9 @@ export async function createHostedRuntime(
         ? { expectedAccount: c.account }
         : { githubEnabled: false }),
       kernelGitHub: c.kernelGitHub === "1",
+      ...(c.kernelOAuth === "1" && connectors
+        ? { kernelOAuth: bindingProviders(connectors.runtime) }
+        : {}),
       ...(continuation ? { continuation } : {}),
       modelConfiguration: modelConfigurationFromEnvironment(env),
       // The provider registry has already matched the run to its provider's

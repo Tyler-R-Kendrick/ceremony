@@ -22,6 +22,7 @@ Supply configuration through the host's protected environment, not through the b
 | `CEREMONY_TENANT_ID`             | Pinned deployment tenant; with `CEREMONY_TENANT_CLAIM`, optional home tenant (see below).                                                                      |
 | `CEREMONY_GITHUB_ACCOUNT`        | Optional. Authorized GitHub target account; unset, GitHub is not offered.                                                                                      |
 | `CEREMONY_KERNEL_GITHUB`         | Optional. `1` or unset has the GitHub connection on the [kernel](kernel.md#the-github-routes); `0` has it on the path before. Any other value stops the start. |
+| `CEREMONY_KERNEL_OAUTH`          | Optional. `1` connects approved connectors on the [kernel](kernel.md#the-oauth-routes); `0` or unset does not. Any other value stops the start.                |
 | `CEREMONY_CONFIGURATION_VERSION` | Change when authority-relevant provider/origin/permission configuration changes.                                                                               |
 
 One of `CEREMONY_TENANT_ID` and `CEREMONY_TENANT_CLAIM` is required.

@@ -708,8 +708,11 @@ connector binds one to a provider by supplying adapters for its machine steps.
 request with a time limit well under the lease, and
 `tests/contracts/kernel-github.test.ts` has an answer for every outcome a step
 declares. `probes.ts` beside it asks GitHub what is true now, and `routes.ts`
-binds GitHub App access to a browser ([below](#the-github-routes)). GitHub user
-access is bound to no host, and no other flow to a live provider.
+binds GitHub App access to a browser ([below](#the-github-routes)). `oauth.ts` has
+the steps of the authorization code flow, with
+`tests/contracts/kernel-oauth.test.ts` for its answers, and `oauth-routes.ts` binds
+it to a browser ([below](#the-oauth-routes)). GitHub user access is bound to no
+host, and no other flow to a live provider.
 
 Every family in [the auth catalog](auth-catalog.md) has a declaration.
 `tests/kernel/flows.test.ts` states what each one promises: every ending and the
@@ -873,6 +876,62 @@ in `examples/web` shows it for the services that `/api/config` names in
 `tests/browser/kernel-page.spec.ts` holds the page to this in the application, and
 `npm run test:bombadil:page` explores it.
 
+## The OAuth routes
+
+A deployment with `CEREMONY_KERNEL_OAUTH=1` serves the authorization code flow
+under `/api/v1/kernel/oauth/`. It is off otherwise. The providers are the connectors
+somebody has approved: a run names a `bindingRef`, and is under the issuer policy,
+the configuration and the scopes of that approval. Only an imported OpenAPI
+description whose operations need one authorization code profile is offered. The
+connection is one of the kernel: the operations of the connector do not use it, and
+its own way to connect is as it was. An embedded host passes `kernelOAuth` to
+`createGitHubRuntime`, which names the providers itself, and needs no GitHub.
+
+| Route                      | What it does                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST runs`                | Takes `{ provider }`. Begins a run for it, or goes on with the one this session has open for it         |
+| `GET runs/{runId}`         | Goes on with the run if it can, and answers the same                                                    |
+| `POST runs/{runId}/answer` | Takes `{ requestId, action }` from a page, and answers the same                                         |
+| `GET runs/{runId}/human`   | Sends the person to the provider                                                                        |
+| `GET return`               | Where every provider sends the person back to. The host registers this address, under its public origin |
+
+What is said of runs, sessions, actions, `authorize` and wake-ups
+[of GitHub](#the-github-routes) holds here too. Beyond that:
+
+- Each visit to the provider has a `state` and an S256 verifier of its own, so a
+  person may be sent twice and come back by either. A provider that says it takes no
+  S256 is sent nobody. One that wants the request pushed (RFC 9126) gets it so, anew
+  for each visit.
+- A return is looked at before the run hears of it: the session, the `state`, that
+  the provider is still the one the person was sent to, the issuer in `iss`
+  (RFC 9207) where the provider says it names itself or the policy asks for it, and
+  one code or one error. Anything else is refused and changes nothing. An `iss` that
+  is there has to be right in any case.
+- What a person approved is kept for each provider and each configuration of it, so
+  another session of theirs finds it. A change of the configuration asks again.
+- An access token counts as there while it is good for another minute by the host's
+  clock. Nobody asks the provider whether it was withdrawn.
+- One run of a person refreshes at a time, and the others take what it got. That a
+  refresh token or a code is sent is written down first, and one that was sent is not
+  sent again unless the provider said that it did not take it. So where a reply is
+  lost the person approves once more, and a provider that watches for a token used
+  twice sees none. A provider may answer that approval with the refresh token there
+  was before, and refreshes go on with it.
+- A provider may keep one refresh token for an account and the client the host is, and
+  so give the same one to a run under another name for that provider, under another
+  configuration, or of another person who uses the account. What is written down of a
+  refresh token is for everybody of the tenant who has it from that issuer: one of
+  them sends it at a time, and the others go on with the one it was replaced with, up
+  to 1,000 replacements later. After that the person approves again.
+- The client is the one in the configuration, or one the host registers (RFC 7591)
+  where the policy allows it. It registers one for the whole tenant, and only in a
+  run that somebody with the `author` capability began. A client the provider says it
+  does not know is dropped, and the next such run registers another.
+- A provider that gives no refresh token, or does not say when an access token ends,
+  is not one this flow connects: the step fails.
+
+No page here shows these runs yet.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
@@ -884,7 +943,10 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel, but for the GitHub connection
   of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0`. An embedded host has
   that off unless it passes `kernelGitHub: true`.
+- The OAuth routes use no client that is a metadata document, since they serve
+  none, check no ID token, and offer no connector of an MCP server.
 - The journal of a run, its record and the `state` of its hand-offs stay in the
-  store after the run is over. Nothing deletes them.
+  store after the run is over, and so does the note that a code or a refresh token
+  was sent, with the refresh token that replaced it. Nothing deletes them.
 - The harness keeps its journal in memory and sets a timer for `wakeAt`. It sets
   its own deadline on the two steps at GitHub.
