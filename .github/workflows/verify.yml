@@ -458,6 +458,9 @@ jobs:
     # Bombadil explores the kernel example in headless Chromium for 90 seconds
     # in each of three font stacks, one after another, and fails on a violated
     # property in examples/kernel/properties.ts.
+    # It then explores the application on the kernel's GitHub routes for 90
+    # seconds (tests/kernel-bind/page-properties.ts). That run comes second:
+    # the first one clears artifacts/bombadil when it starts.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -469,6 +472,7 @@ jobs:
       - run: npm ci
       - run: scripts/install-browsers.sh chromium
       - run: npm run test:bombadil -- 90s
+      - run: npm run test:bombadil:page -- 90s
       - uses: actions/upload-artifact@v4
         if: always()
         with:
