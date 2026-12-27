@@ -29,6 +29,8 @@ export default defineConfig({
         "**/teaching-*.spec.ts",
         "**/workflow-studio.spec.ts",
         "**/connector-drawer.spec.ts",
+        "**/kernel-page*.spec.ts",
+        "**/kernel-ui.spec.ts",
       ],
       use: { browserName: "firefox" },
     },
@@ -38,6 +40,8 @@ export default defineConfig({
         "**/teaching-*.spec.ts",
         "**/workflow-studio.spec.ts",
         "**/connector-drawer.spec.ts",
+        "**/kernel-page*.spec.ts",
+        "**/kernel-ui.spec.ts",
       ],
       use: {
         browserName: "webkit",
