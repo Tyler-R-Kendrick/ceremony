@@ -296,6 +296,7 @@ const page = (
       #world { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; border-top: 1px solid #d8d6cd; }
       #world button { min-height: 44px; min-width: 44px; padding: 0 12px; font: inherit; font-size: 14px; border: 1px solid #77756c; border-radius: 6px; background: #f6f5f1; cursor: pointer; }
       #flows { padding: 16px; border-top: 1px solid #d8d6cd; }
+      body[data-phase="working"] #flows { visibility: hidden; }
       #flows ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
       #flows li { max-width: 100%; }
       #flows a { display: flex; align-items: center; min-height: 44px; min-width: 44px; padding: 4px 12px; font-size: 14px; overflow-wrap: anywhere; color: inherit; border: 1px solid transparent; border-radius: 6px; }
@@ -308,9 +309,9 @@ const page = (
 ${[...flow.events]
   .map(
     ([event, { label }]) =>
-      `      <button type="button" data-world="${event}">${label}</button>\n`,
+      `      <button type="button" data-world="${event}" disabled>${label}</button>\n`,
   )
-  .join("")}      <button type="button" id="scale">Larger text</button>
+  .join("")}      <button type="button" id="scale" disabled>Larger text</button>
     </section>
     ${alone ? "" : links(name, font)}
     <script type="module" src="/app.js"></script>

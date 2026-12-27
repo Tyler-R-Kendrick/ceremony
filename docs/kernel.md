@@ -651,6 +651,12 @@ no secret reaches the page, only derived interfaces and declared endings
 appear, each only where the kernel lets it come after the one before, an answer
 is final, and work settles.
 
+Bombadil chooses what to press in one state of the page and presses it a moment
+later. So that it never answers an interface it has not seen, nothing on the
+page can be pressed while the page is at work, and a step that closes by itself
+is off for a second before the next one is drawn. Two interfaces that Bombadil
+sees one after the other then also came one after the other.
+
 What each flow may show, and which interface or ending may come after which, is
 in `examples/kernel/flows.json`. It is generated from the kernel:
 `examples/kernel/generate.ts` listens to the controller while the model checker
