@@ -1,5 +1,5 @@
 /**
- * Approved connectors, as the providers of the authorization code flow.
+ * Approved connectors, as the providers of an OAuth flow.
  *
  * A provider has the name of its binding. Its issuer policy, its scopes and the
  * names of its configuration are those a person has approved in it, and requests
@@ -11,13 +11,15 @@ import {
   selectProfile,
 } from "../connectors/formats/openapi/authorize.js";
 import type { ConnectorRuntime } from "../connectors/runtime.js";
-import type { KernelOAuthHost } from "./oauth-routes.js";
+import type { KernelOAuthHost } from "./oauth-runs.js";
 import { digest } from "./runs.js";
 
-export function bindingProviders({
-  service,
-  fetch,
-}: Pick<ConnectorRuntime, "service" | "fetch">): KernelOAuthHost {
+/** Only connectors whose operations need the one profile, of this kind, count. */
+export function bindingProviders(
+  { service, fetch }: Pick<ConnectorRuntime, "service" | "fetch">,
+  kind:
+    "oauth-authorization-code" | "oauth-device" = "oauth-authorization-code",
+): KernelOAuthHost {
   return {
     fetch,
     provider: async (actor, name) => {
@@ -25,10 +27,7 @@ export function bindingProviders({
       if (approved === undefined) return undefined;
       const { binding, configuration } = approved;
       const selected = selectProfile(binding, undefined);
-      if (
-        selected.kind !== "profile" ||
-        selected.profile.kind !== "oauth-authorization-code"
-      ) {
+      if (selected.kind !== "profile" || selected.profile.kind !== kind) {
         return undefined;
       }
       const { profile } = selected;
