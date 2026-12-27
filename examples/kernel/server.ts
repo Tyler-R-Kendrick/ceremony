@@ -94,6 +94,7 @@ class Played {
   readonly #world: World;
   #entries: JournalEntry[] = [];
   #run = 1;
+  #answers = 0;
   /** Wakes the run when its open request closes. */
   #timer: ReturnType<typeof setTimeout> | undefined;
   #last: Promise<unknown> = Promise.resolve();
@@ -135,6 +136,11 @@ class Played {
         },
       ],
     ]);
+  }
+
+  /** How many answers the page gave to a request that was open. */
+  get answers(): number {
+    return this.#answers;
   }
 
   get title(): string {
@@ -194,6 +200,7 @@ class Played {
       open.status === "awaiting" && page.requestId === open.request.requestId
         ? await this.#world.answer(open.request.operator, page)
         : undefined;
+    if (answer !== undefined) this.#answers += 1;
     const status: RunStatus =
       answer === undefined ? open : await advance(this.#ceremony, deps, answer);
     const next =
@@ -318,7 +325,13 @@ ${[...flow.events]
   </body>
 </html>`;
 
-export async function start(port: number): Promise<{ close(): void }> {
+export interface Harness {
+  /** How many answers pages have given to open requests, in all flows. */
+  answers(): number;
+  close(): void;
+}
+
+export async function start(port: number): Promise<Harness> {
   const bundle = await build({
     entryPoints: [new URL("./app.ts", import.meta.url).pathname],
     bundle: true,
@@ -389,6 +402,8 @@ export async function start(port: number): Promise<{ close(): void }> {
     server.listen(port, "127.0.0.1", resolve),
   );
   return {
+    answers: () =>
+      [...played.values()].reduce((sum, { answers }) => sum + answers, 0),
     close: () => {
       for (const flow of played.values()) flow.close();
       server.close();

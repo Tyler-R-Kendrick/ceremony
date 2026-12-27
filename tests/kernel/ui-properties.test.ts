@@ -1,7 +1,8 @@
 /**
- * What `onlyTransitionsTheKernelAllows` of `examples/kernel/properties.ts` says
+ * What `onlyTransitionsTheKernelAllows` and
+ * `onlyDerivedInterfacesAndDeclaredEndings` of `examples/kernel/properties.ts` say
  * of a list of states, one after another. Bombadil's own library exists only
- * inside its program, so the part of it that the property uses is stood in for
+ * inside its program, so the part of it that they use is stood in for
  * here: a formula is asked at one place in the list, `always` asks at that place
  * and at every later one, and `next` asks at the one after.
  */
@@ -49,7 +50,7 @@ const STAND_IN = `
   };
 `;
 
-/** The part of a state that the property reads. */
+/** The part of a state that the properties read. */
 interface State {
   readonly here: boolean;
   readonly flow: string;
@@ -63,9 +64,14 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       import { holdsOf } from "@antithesishq/bombadil";
-      import { onlyTransitionsTheKernelAllows } from "./properties.ts";
+      import {
+        onlyDerivedInterfacesAndDeclaredEndings,
+        onlyTransitionsTheKernelAllows,
+      } from "./properties.ts";
       export const allowed = (states) =>
         holdsOf(onlyTransitionsTheKernelAllows, states);
+      export const ofTheFlow = (state) =>
+        holdsOf(onlyDerivedInterfacesAndDeclaredEndings, [state]);
     `,
     resolveDir: example,
   },
@@ -89,9 +95,12 @@ const { outputFiles } = await build({
     },
   ],
 });
-const { allowed } = new Function(
+const { allowed, ofTheFlow } = new Function(
   `${outputFiles[0]?.text}; return kernelProperties;`,
-)() as { allowed: (states: readonly State[]) => boolean };
+)() as {
+  allowed: (states: readonly State[]) => boolean;
+  ofTheFlow: (state: State) => boolean;
+};
 
 const FLOW = "githubAppAccess";
 const at = (operator: string, request: string, run = "1"): State => ({
@@ -140,4 +149,22 @@ test("another run begins where a run may begin", () => {
   assert.ok(models[FLOW]?.endings.includes("declined"));
   assert.ok(!models[FLOW]?.first.includes("declined"));
   assert.ok(!allowed([before, loading, ended("declined", "2")]));
+});
+
+test("a page shows an interface or an ending of its flow, never both, and never one of no flow", () => {
+  const asks = at("chooseTarget", "a");
+  for (const state of [asks, ended("success"), loading, away]) {
+    assert.ok(ofTheFlow(state), JSON.stringify(state));
+  }
+  for (const state of [
+    { ...asks, ending: "success" },
+    { ...asks, ending: "no such ending" },
+    { ...asks, operator: "no such step" },
+    ended("no such ending"),
+    { ...asks, flow: "" },
+    { ...asks, flow: "no such flow" },
+    { ...loading, flow: "" },
+  ]) {
+    assert.ok(!ofTheFlow(state), JSON.stringify(state));
+  }
 });

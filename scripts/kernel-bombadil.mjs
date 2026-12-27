@@ -51,9 +51,8 @@ const fonts = Object.keys(FONT_STACKS);
 if (font !== undefined && !fonts.includes(font)) {
   refuse(`no font stack "${font}"; there are ${fonts.join(", ")}`);
 }
-const flows = Object.keys(
-  JSON.parse(readFileSync(`${example}/flows.json`, "utf8")),
-);
+const models = JSON.parse(readFileSync(`${example}/flows.json`, "utf8"));
+const flows = Object.keys(models);
 const { flow } = given;
 if (flow !== undefined && !flows.includes(flow)) {
   refuse(`no flow "${flow}"; there are ${flows.join(", ")}`);
@@ -113,12 +112,17 @@ const port = Number(process.env.PORT ?? 4180);
 const { start } = await import("../examples/kernel/server.ts");
 const server = await start(port);
 
-/** Exit codes by exploration. 0: nothing violated. 2: a violation. 1: other error. */
+/**
+ * Exit codes by exploration. 0: nothing violated. 2: a violation. 1: other
+ * error, or a flow that asks for something and was never given an answer: the
+ * properties hold of a page that nobody could use.
+ */
 const codes = {};
 for (const one of chosen) {
   const name = `${one.flow}-${one.font}`;
   console.log(`\nExploring ${one.flow} in the ${one.font} font stack`);
   const began = Date.now();
+  const before = server.answers();
   mkdirSync(`${out}/${name}`, { recursive: true });
   const child = spawn(
     binary,
@@ -143,9 +147,14 @@ for (const one of chosen) {
     { stdio: "inherit", cwd: root },
   );
   const [code] = await once(child, "exit");
-  codes[name] = code ?? 1;
+  const answers = server.answers() - before;
+  const idle = models[one.flow].interfaces.length > 0 && answers === 0;
+  if (idle) console.error(`${name}: no step was ever answered`);
+  codes[name] = code || (code === null || idle ? 1 : 0);
   const took = ((Date.now() - began) / 1_000).toFixed(1);
-  console.log(`${name}: exit ${codes[name]} after ${took} s`);
+  console.log(
+    `${name}: exit ${codes[name]} after ${took} s, ${answers} answers`,
+  );
 }
 server.close();
 console.log(`\n${JSON.stringify(codes)}`);

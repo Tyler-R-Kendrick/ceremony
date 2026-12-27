@@ -225,8 +225,17 @@ export const onlyDerivedInterfacesAndDeclaredEndings = always(() => {
   if (!here) return true;
   if (models[flow] === undefined) return false;
   const { operator, ending } = page.current;
-  return (operator === "" && ending === "") || isOfFlow(models, page.current);
+  if (operator === "" && ending === "") return true;
+  // Never both at once.
+  return settled(page.current) && isOfFlow(models, page.current);
 });
+
+/** A page without the harness on it is one between two of its pages. */
+export const theHarnessComesBack = always(
+  now(() => !page.current.here).implies(
+    eventually(() => page.current.here).within(10, "seconds"),
+  ),
+);
 
 /**
  * Wait for what comes after `before`, and hold it against the model. Between
