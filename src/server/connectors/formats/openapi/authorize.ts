@@ -195,7 +195,8 @@ export function credentialRequired(binding: RuntimeBinding): boolean {
   return requiredProfileIds(binding).length > 0;
 }
 
-function requestedScopes(
+/** Scopes to ask for: what the intent names, else what the bound plans need. */
+export function requestedScopes(
   binding: RuntimeBinding,
   profile: AuthenticationProfile,
   intent: Pick<AuthorizationIntent, "requestedPermissions">,

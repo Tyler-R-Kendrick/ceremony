@@ -186,7 +186,18 @@ export function callbackUri(
   return `${origin}${path}`;
 }
 
-function assertHostRedirect(ctx: AdapterCallContext, redirectUri: string) {
+/** What it takes to send somebody to an issuer; the caller need be no adapter. */
+export type AuthorizationCodeContext = Pick<AdapterCallContext, "signal"> & {
+  readonly environment: Pick<
+    AdapterCallContext["environment"],
+    "fetch" | "now" | "origin"
+  >;
+};
+
+function assertHostRedirect(
+  ctx: AuthorizationCodeContext,
+  redirectUri: string,
+) {
   if (
     !URL.canParse(redirectUri) ||
     new URL(redirectUri).origin !== new URL(ctx.environment.origin).origin ||
@@ -198,7 +209,7 @@ function assertHostRedirect(ctx: AdapterCallContext, redirectUri: string) {
 }
 
 function wire(
-  ctx: AdapterCallContext,
+  ctx: AuthorizationCodeContext,
   allowLoopbackHttp: boolean,
 ): WireOptions {
   return {
@@ -252,7 +263,7 @@ export type BeginAuthorizationCodeInput = {
  * PAR round trip happens when the issuer requires it or policy prefers it.
  */
 export async function beginAuthorizationCode(
-  ctx: AdapterCallContext,
+  ctx: AuthorizationCodeContext,
   input: BeginAuthorizationCodeInput,
 ): Promise<AuthorizationStart> {
   const as = input.server.metadata;
