@@ -43,6 +43,8 @@ export interface KernelStepProps {
   readonly shown: Readonly<
     Record<string, { readonly text: string; readonly longest: number }>
   >;
+  /** Whether an agent may answer the request. */
+  readonly agentAnswers?: boolean | undefined;
   /** Resolves to false where the answer was not taken and may be given again. */
   onAnswer(answer: StepAnswer): Promise<boolean>;
   /** Put the focus on the title, for a person whose last control is gone. */

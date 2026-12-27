@@ -83,6 +83,10 @@
       "types": "./dist/kernel/interface/sheet.d.ts",
       "import": "./dist/kernel/interface/sheet.js"
     },
+    "./kernel/ui": {
+      "types": "./dist/kernel/ui/index.d.ts",
+      "import": "./dist/kernel/ui/index.js"
+    },
     "./kernel/flows": {
       "types": "./dist/kernel/flows/index.d.ts",
       "import": "./dist/kernel/flows/index.js"
