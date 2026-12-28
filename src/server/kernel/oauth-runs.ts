@@ -4,7 +4,7 @@
  *
  * What a person has approved is in a vault of their own, one for each flow, each
  * provider and each configuration of it. So their next run finds it, in another
- * session too. The client the host registers is the tenant's: everybody's runs of
+ * session too. A flow may say that what it gets is somebody else's (`holderOf`). The client the host registers is the tenant's: everybody's runs of
  * the flow use the one there is.
  *
  * A refresh token that rotates is good for once, and a provider that sees one again
@@ -124,7 +124,7 @@ export interface AdmittedOAuth extends Admitted<OAuthRun> {
   readonly provider: KernelOAuthProvider;
 }
 
-interface AccessToken {
+export interface AccessToken {
   readonly token: string;
   readonly expiresAt: string;
   readonly scope?: string | undefined;
@@ -179,8 +179,25 @@ export interface OAuthTools {
     ask: () => Promise<T>,
     refreshIn: (answer: T) => string | undefined,
   ): Promise<T>;
+  /**
+   * Has `ask` get an access token, as the only one of the runs that would share it,
+   * and keeps it for them. Where there is a good one by now nobody is asked, and
+   * `found` says so to the run.
+   */
+  tokenBy<T extends { readonly outcome: string }>(
+    admitted: AdmittedOAuth,
+    found: (accessToken: AccessToken) => T,
+    ask: () => Promise<T>,
+  ): Promise<T | typeof TAKEN>;
   vaultOf(admitted: AdmittedOAuth): Vault;
 }
+
+/** The answer of a step while another run is out: the provider was not asked. */
+const TAKEN = {
+  outcome: "unavailable",
+  // By then the other call is over.
+  retryAfter: LEASE_MS,
+} as const;
 
 /** A flow, and what is its own of its runs. */
 export interface OAuthFlow<F extends Facts, O extends Operators> {
@@ -194,6 +211,16 @@ export interface OAuthFlow<F extends Facts, O extends Operators> {
   readonly redirectUri: string;
   /** How the names begin of what a session does not share with the others. */
   readonly ownPrefixes: readonly string[];
+  /** Whose what it gets is, as a part of a name. Left out, the person's. */
+  holderOf?(admitted: AdmittedOAuth): unknown;
+  /**
+   * What tells whether its facts hold, but for the access token. Left out, that is
+   * for the client the host is.
+   */
+  probesOf?(
+    reached: Reached,
+    tools: OAuthTools,
+  ): Omit<Adapters<F, O>["probes"], "accessToken">;
   /** Its steps. */
   operatorsOf(reached: Reached, tools: OAuthTools): Adapters<F, O>["operators"];
   /** Its steps where the host cannot use what the provider says of itself. */
@@ -297,6 +324,15 @@ function grantedToken(vault: Vault) {
 }
 type GrantedToken = ReturnType<typeof grantedToken>;
 
+/** Whether a token has every scope that was asked for. */
+const isEnough = (
+  { scope }: AccessToken,
+  scopes: readonly string[],
+): boolean => {
+  const got = scope === undefined ? scopes : splitScope(scope);
+  return scopes.every((each) => got.includes(each));
+};
+
 /**
  * Stores what a caller has just been given, in place of the version it knew. One
  * that was given up on may find another value here by now, which stays. Where the
@@ -329,6 +365,8 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     path,
     redirectUri,
     ownPrefixes,
+    holderOf = ({ run }) => run.subjectId,
+    probesOf,
     operatorsOf,
     unreached,
   }: OAuthFlow<F, O>,
@@ -342,15 +380,17 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
       audience: provider.policy.resource,
     });
 
-  /** Names what is kept of what the person has approved. */
-  const placeOf = ({ run, provider }: AdmittedOAuth): string =>
-    JSON.stringify([
+  /** Names what is kept of what the runs have got. */
+  const placeOf = (admitted: AdmittedOAuth): string => {
+    const { run, provider } = admitted;
+    return JSON.stringify([
       flow.id,
-      run.subjectId,
+      holderOf(admitted),
       run.provider,
       run.configurationVersion,
       provider.policy.issuer,
     ]);
+  };
 
   /** What the person has approved, and what each of their sessions has of its own. */
   const vaultOf = (admitted: AdmittedOAuth): Vault => {
@@ -585,9 +625,6 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     const place = digest(placeOf(admitted));
     const view = askedOf(admitted).view(vault);
     const { registerClient } = operatorsBy(options.fetch);
-    // Nothing was asked of the provider. By then the other call is over.
-    const taken = { outcome: "unavailable", retryAfter: LEASE_MS } as const;
-
     /**
      * Refreshes with `token`, as the only one who does, and keeps what it gets.
      * Answers `replaced` where another run had it replaced in the meantime.
@@ -663,7 +700,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
                 outcome: "registered" as const,
                 values: { client: { clientId: there.client.client_id } },
               };
-        })) ?? taken,
+        })) ?? TAKEN,
 
       refresh: async (context) => {
         const done = await alone(store, admitted, vault, async () => {
@@ -685,10 +722,8 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
             };
           }
           const keepAll = async (values: Refreshed): Promise<void> => {
-            const { scope } = values.accessToken;
-            const got = scope === undefined ? scopes : splitScope(scope);
             // With less than was asked for the person is asked again.
-            if (!scopes.every((each) => got.includes(each))) return;
+            if (!isEnough(values.accessToken, scopes)) return;
             // Before another run may refresh.
             for (const fact of ["refreshToken", "accessToken"] as const) {
               await keep(view, fact, values[fact], known[fact]);
@@ -706,7 +741,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
         if (done?.outcome === "clientRejected") {
           await clients.forget(context.values.client.clientId);
         }
-        return done ?? taken;
+        return done ?? TAKEN;
       },
     };
   };
@@ -738,6 +773,32 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     return answer;
   };
 
+  const tokenBy: OAuthTools["tokenBy"] = async (admitted, found, ask) => {
+    const vault = vaultOf(admitted);
+    const view = askedOf(admitted).view(vault);
+    const done = await alone(store, admitted, vault, async () => {
+      const known = await view.version("accessToken");
+      const there = await freshIn(view);
+      if (there !== undefined) return found(there);
+      const answer = await ask();
+      const { accessToken } =
+        (answer as { readonly values?: { readonly accessToken: AccessToken } })
+          .values ?? {};
+      if (
+        accessToken !== undefined &&
+        isEnough(accessToken, admitted.provider.scopes)
+      ) {
+        // Before another run may ask. If the store fails, the run is still to keep
+        // it itself.
+        await keep(view, "accessToken", accessToken, known).catch(
+          () => undefined,
+        );
+      }
+      return answer;
+    });
+    return done ?? TAKEN;
+  };
+
   const adaptersOf = async (
     admitted: AdmittedOAuth,
   ): Promise<Adapters<F, O>> => {
@@ -756,42 +817,45 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     });
     if (server === undefined) {
       return {
-        probes: { client: async () => ({ held: false }), accessToken },
+        probes: {
+          ...Object.fromEntries(
+            Object.entries(flow.facts)
+              .filter(([, { observable }]) => observable)
+              .map(([fact]) => [fact, async () => ({ held: false })]),
+          ),
+          accessToken,
+        },
         operators: unreached,
       } as unknown as Adapters<F, O>;
     }
     const clients = clientsOf(admitted, server);
-    return {
-      probes: {
-        client: async () => {
-          const there = await clients.held();
-          return there === undefined
-            ? { held: false }
-            : { held: true, value: { clientId: there.client.client_id } };
-        },
-        accessToken,
+    const reached: Reached = {
+      admitted,
+      server,
+      clients,
+      calls: {
+        server,
+        clients: await clients.calls(),
+        redirectUri,
+        scopes: admitted.provider.scopes,
+        resource: admitted.provider.policy.resource,
+        registration: admitted.provider.policy.registration,
+        fetch: options.fetch,
       },
-      operators: operatorsOf(
-        {
-          admitted,
-          server,
-          clients,
-          calls: {
-            server,
-            clients: await clients.calls(),
-            redirectUri,
-            scopes: admitted.provider.scopes,
-            resource: admitted.provider.policy.resource,
-            registration: admitted.provider.policy.registration,
-            fetch: options.fetch,
-          },
-        },
-        tools,
-      ),
+    };
+    const client = async () => {
+      const there = await clients.held();
+      return there === undefined
+        ? { held: false }
+        : { held: true, value: { clientId: there.client.client_id } };
+    };
+    return {
+      probes: { ...(probesOf?.(reached, tools) ?? { client }), accessToken },
+      operators: operatorsOf(reached, tools),
     } as unknown as Adapters<F, O>;
   };
 
-  const tools: OAuthTools = { stepsOf, approvedBy, vaultOf };
+  const tools: OAuthTools = { stepsOf, approvedBy, tokenBy, vaultOf };
 
   const runs = createRuns<OAuthRun, AdmittedOAuth>({
     name,

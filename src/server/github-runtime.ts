@@ -54,6 +54,10 @@ import {
 } from "./commands.js";
 import type { ModelConfiguration } from "./agent/model.js";
 import {
+  createKernelClientCredentials,
+  type KernelClientCredentialsHost,
+} from "./kernel/client-credentials-routes.js";
+import {
   createKernelDevice,
   type KernelDeviceHost,
 } from "./kernel/device-routes.js";
@@ -65,6 +69,10 @@ import {
 } from "./kernel/oauth-routes.js";
 import { createKernelGitHub, type KernelGitHub } from "./kernel/routes.js";
 import { wakesOf } from "./kernel/runs.js";
+import {
+  createKernelTokenExchange,
+  type KernelExchangeHost,
+} from "./kernel/token-exchange-routes.js";
 import { AsyncPrivateCollectionBroker } from "./persistence/collections.js";
 import { boundedJson, assertRequestBoundary } from "./authorization.js";
 import { appendSemanticTransition } from "./demonstrations.js";
@@ -132,6 +140,16 @@ export interface GitHubRuntimeOptions {
   kernelOAuth?: KernelOAuthHost;
   /** The same for device authorization, under `/api/v1/kernel/device/`. */
   kernelDevice?: KernelDeviceHost;
+  /**
+   * The same for client credentials, under `/api/v1/kernel/client-credentials/`.
+   * The token is the tenant's, for everybody whom `authorize` allows a run.
+   */
+  kernelClientCredentials?: KernelClientCredentialsHost;
+  /**
+   * The same for token exchange, under `/api/v1/kernel/token-exchange/`. The host
+   * has to have a token of the signed-in person to trade.
+   */
+  kernelTokenExchange?: KernelExchangeHost;
   modelConfiguration?: ModelConfiguration;
   browser?: AuthorizationBrowser;
   /**
@@ -220,6 +238,8 @@ export type GitHubRuntime = TeachingRuntime & {
   kernelGitHub?: KernelGitHub;
   kernelOAuth?: KernelOAuth;
   kernelDevice?: KernelOAuth;
+  kernelClientCredentials?: KernelOAuth;
+  kernelTokenExchange?: KernelOAuth;
 };
 const escape = (text: string) =>
   text.replace(
@@ -654,6 +674,18 @@ export function createGitHubRuntime(
   const kernelDevice =
     options.kernelDevice &&
     createKernelDevice(kernelOAuthOptions(options.kernelDevice));
+  const kernelClientCredentials =
+    options.kernelClientCredentials &&
+    createKernelClientCredentials(
+      kernelOAuthOptions(options.kernelClientCredentials),
+    );
+  const exchanges = options.kernelTokenExchange;
+  const kernelTokenExchange =
+    exchanges &&
+    createKernelTokenExchange({
+      ...kernelOAuthOptions(exchanges),
+      subjectToken: (actor, name) => exchanges.subjectToken(actor, name),
+    });
   const runtime = createTeachingRuntime({
     store,
     identity,
@@ -1483,16 +1515,22 @@ export function createGitHubRuntime(
       if (result.state !== "complete") break;
     }
   }
-  const families = [kernelGitHub, kernelOAuth, kernelDevice].filter(
-    (family) => family !== undefined,
-  );
+  const families = [
+    kernelGitHub,
+    kernelOAuth,
+    kernelDevice,
+    kernelClientCredentials,
+    kernelTokenExchange,
+  ].filter((family) => family !== undefined);
   if (families.length === 0) return runtime;
   const { flushContinuations } = runtime;
   return Object.assign(runtime, {
     ...(kernelGitHub ? { kernelGitHub } : {}),
     ...(kernelOAuth ? { kernelOAuth } : {}),
     ...(kernelDevice ? { kernelDevice } : {}),
-    // The two have different tasks, and one that fails does not stop the other.
+    ...(kernelClientCredentials ? { kernelClientCredentials } : {}),
+    ...(kernelTokenExchange ? { kernelTokenExchange } : {}),
+    // Each pass has tasks of its own, and one that fails does not stop the other.
     flushContinuations: async (actor: ActorContext) => {
       const passes = await Promise.allSettled([
         flushContinuations(actor),
