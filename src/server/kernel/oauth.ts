@@ -22,7 +22,7 @@ import {
   tooLargeAfterSend,
 } from "../connectors/auth/response-bound.js";
 import { requestOptions } from "../connectors/auth/wire.js";
-import { CALL_MS, neverSent, within } from "./calls.js";
+import { CALL_MS, neverSent, restIn, within } from "./calls.js";
 
 /** How long one step may take. */
 export const OAUTH_CALL_MS = CALL_MS;
@@ -139,15 +139,6 @@ const registeredSchema = z.object({
   registration_access_token: z.string().max(4096).optional(),
   registration_client_uri: z.string().max(2048).optional(),
 });
-
-/** How long the provider asked to be left alone, in milliseconds from `now`. */
-function restIn(headers: Headers, now: number): number | undefined {
-  const text = headers.get("retry-after") ?? "";
-  const rest = /^\d+$/.test(text)
-    ? Number(text) * 1000
-    : Date.parse(text) - now;
-  return rest > 0 ? rest : undefined;
-}
 
 /** An answer nobody has declared. It says nothing of what was in it. */
 export const unexpected = (step: string): Error =>

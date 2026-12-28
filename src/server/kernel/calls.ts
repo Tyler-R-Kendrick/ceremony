@@ -6,6 +6,9 @@
  */
 export const CALL_MS = 15_000;
 
+/** The longest a provider is left alone, whatever it asks for. */
+export const LONGEST_REST_MS = 24 * 60 * 60_000;
+
 /** Whether `error` came before there was a connection to send anything on. */
 export function neverSent(error: unknown): boolean {
   const cause = (error as { readonly cause?: unknown } | undefined)?.cause;
@@ -26,6 +29,18 @@ export function neverSent(error: unknown): boolean {
       );
     })
   );
+}
+
+/**
+ * How long the provider asked to be left alone, in milliseconds from `now`
+ * (RFC 9110, section 10.2.3).
+ */
+export function restIn(headers: Headers, now: number): number | undefined {
+  const text = headers.get("retry-after") ?? "";
+  const rest = /^\d+$/.test(text)
+    ? Number(text) * 1000
+    : Date.parse(text) - now;
+  return rest > 0 ? rest : undefined;
 }
 
 /**
