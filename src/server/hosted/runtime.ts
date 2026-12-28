@@ -15,6 +15,10 @@ import { hostedJiraOwnerDelivery } from "./a2h.js";
 import { modelConfigurationFromEnvironment } from "../agent/model.js";
 import { hostedTenancy, type HostedTenancy } from "./tenancy.js";
 import { createHostedConnectors, type HostedConnectors } from "./connectors.js";
+import {
+  apiKeyBindings,
+  httpBasicBindings,
+} from "../kernel/credential-bindings.js";
 import { bindingProviders } from "../kernel/oauth-bindings.js";
 
 /** The teaching runtime plus what only the hosted carrier composes around it. */
@@ -60,7 +64,19 @@ export function hostedRunPolicy(policy: {
   kernelDevice?: boolean;
   /** The same for those the deployment connects as itself. */
   kernelClientCredentials?: boolean;
+  /** The same for those that take an API key of the person. */
+  kernelApiKey?: boolean;
+  /** The same for those that take a username and a password of the person. */
+  kernelHttpBasic?: boolean;
 }) {
+  /** The flows of the kernel for approved connectors, by the profile of a run. */
+  const kernelFlows: Readonly<Record<string, boolean | undefined>> = {
+    "oauth-authorization-code": policy.kernelOAuth,
+    "oauth-device": policy.kernelDevice,
+    "oauth-client-credentials": policy.kernelClientCredentials,
+    "api-key": policy.kernelApiKey,
+    "http-basic": policy.kernelHttpBasic,
+  };
   const targets: Readonly<Record<string, (run: RunRecord) => boolean>> = {
     stripe: (run) => run.target === "self",
     supabase: (run) => run.target === "self",
@@ -80,14 +96,9 @@ export function hostedRunPolicy(policy: {
     run.origin === policy.origin &&
     (run.profile === "authored"
       ? run.target === run.provider
-      : run.profile === "oauth-authorization-code"
-        ? policy.kernelOAuth === true
-        : run.profile === "oauth-device"
-          ? policy.kernelDevice === true
-          : run.profile === "oauth-client-credentials"
-            ? policy.kernelClientCredentials === true
-            : Object.hasOwn(targets, run.provider) &&
-              targets[run.provider]!(run));
+      : Object.hasOwn(kernelFlows, run.profile)
+        ? kernelFlows[run.profile] === true
+        : Object.hasOwn(targets, run.provider) && targets[run.provider]!(run));
 }
 
 export async function createHostedRuntime(
@@ -118,6 +129,10 @@ export async function createHostedRuntime(
       kernelDevice: z.enum(["0", "1"]).default("0"),
       /** The same for approved connectors with client credentials. */
       kernelClientCredentials: z.enum(["0", "1"]).default("0"),
+      /** The same for approved connectors that take an API key. */
+      kernelApiKey: z.enum(["0", "1"]).default("0"),
+      /** The same for approved connectors with HTTP Basic. */
+      kernelHttpBasic: z.enum(["0", "1"]).default("0"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({
@@ -142,6 +157,12 @@ export async function createHostedRuntime(
         : {}),
       ...(env.CEREMONY_KERNEL_CLIENT_CREDENTIALS
         ? { kernelClientCredentials: env.CEREMONY_KERNEL_CLIENT_CREDENTIALS }
+        : {}),
+      ...(env.CEREMONY_KERNEL_API_KEY
+        ? { kernelApiKey: env.CEREMONY_KERNEL_API_KEY }
+        : {}),
+      ...(env.CEREMONY_KERNEL_HTTP_BASIC
+        ? { kernelHttpBasic: env.CEREMONY_KERNEL_HTTP_BASIC }
         : {}),
       ...(env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT
         ? { jiraSetupOwner: env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT }
@@ -218,6 +239,8 @@ export async function createHostedRuntime(
     kernelOAuth: c.kernelOAuth === "1",
     kernelDevice: c.kernelDevice === "1",
     kernelClientCredentials: c.kernelClientCredentials === "1",
+    kernelApiKey: c.kernelApiKey === "1",
+    kernelHttpBasic: c.kernelHttpBasic === "1",
   });
   try {
     await store.migrate();
@@ -301,6 +324,12 @@ export async function createHostedRuntime(
               "oauth-client-credentials",
             ),
           }
+        : {}),
+      ...(c.kernelApiKey === "1" && connectors
+        ? { kernelApiKey: apiKeyBindings(connectors.runtime) }
+        : {}),
+      ...(c.kernelHttpBasic === "1" && connectors
+        ? { kernelHttpBasic: httpBasicBindings(connectors.runtime) }
         : {}),
       ...(continuation ? { continuation } : {}),
       modelConfiguration: modelConfigurationFromEnvironment(env),
