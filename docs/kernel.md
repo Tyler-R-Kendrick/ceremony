@@ -713,7 +713,10 @@ the steps of the authorization code flow, with
 `tests/contracts/kernel-oauth.test.ts` for its answers, and `oauth-routes.ts` binds
 it to a browser ([below](#the-oauth-routes)). `device.ts` and `device-routes.ts` do
 the same for device authorization ([below](#the-device-routes)), with
-`tests/contracts/kernel-device.test.ts`, and what the two share is in
+`tests/contracts/kernel-device.test.ts`. `client-credentials.ts` and
+`token-exchange.ts` have the steps of the two OAuth flows in which no person takes
+part, with `tests/contracts/kernel-machine.test.ts`, and the `-routes.ts` beside each
+binds it ([below](#the-routes-without-a-person)). What all of these share is in
 `oauth-runs.ts`. GitHub user access is bound to no host, and no other flow to a live
 provider.
 
@@ -983,6 +986,58 @@ token is shared with those routes. Beyond that:
 
 No page here shows these runs yet.
 
+## The routes without a person
+
+Two OAuth flows end with a token that nobody approves. Client credentials (RFC 6749,
+4.4) are under `/api/v1/kernel/client-credentials/`, and token exchange (RFC 8693)
+is under `/api/v1/kernel/token-exchange/`. Both are off by default.
+
+A deployment with `CEREMONY_KERNEL_CLIENT_CREDENTIALS=1` serves the first. The
+providers are the approved connectors whose operations need one client credentials
+profile. An embedded host passes `kernelClientCredentials` to `createGitHubRuntime`.
+A deployment has no flag for token exchange, since it keeps no token of the person who
+is signed in. An embedded host passes `kernelTokenExchange`, which also answers with
+the token to trade.
+
+| Route              | What it does                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `POST runs`        | Takes `{ provider }`. Begins a run for it, or goes on with the one this session has open for it |
+| `GET runs/{runId}` | Goes on with the run if it can, and answers the same                                            |
+
+No run is ever `awaiting`. It is over, or says when to come again, and a timer wakes
+it as well. What is said of runs, sessions, `authorize` and wake-ups
+[of GitHub](#the-github-routes) holds here too. Beyond that:
+
+- A signed-in person with the `executor` capability begins a run where `authorize`
+  allows it, and an agent does not. The token of client credentials is the tenant's:
+  whoever is allowed a run has the one there is. A token that was traded is the
+  person's. Both are kept for each provider and each configuration of it.
+- A second begin goes on with the run that is open. Where there is a token that is
+  good for another minute, the run is connected with it and the provider is not asked.
+  Of several runs that need one at a time, one asks, and the others take what it got.
+- Both requests may be repeated, so one whose reply was lost is made again, a few
+  times at most. A token that has ended is replaced by asking once more. A refresh
+  token in an answer is dropped.
+- The secret of the client and the token that is traded are written down nowhere. An
+  answer with either of them in its access token or its scope is refused, whatever
+  stands around it and whichever of its characters are escaped as a form does it. So a
+  provider that answers an exchange with the token it was sent is not one this connects.
+  Any other encoding of a secret is not noticed. The
+  host is asked for the token each time one is to be sent, also by a run that a timer
+  has woken, with `actorKind` "system".
+- What the provider refused is not sent again in the same run. A digest of it with the
+  id of the run is kept for that. The next run may send it.
+- An exchange is asked for only where `tokenExchange` of the issuer policy allows its
+  audience, its resource and the types of both tokens. Before it is sent, it is settled
+  for whom the new token has to be: the `subject` the host names, or that of the token
+  to trade, which has to be a JWT of the same issuer then. The new token is checked
+  against that, the audience and the issuer, by its signature or by introspection,
+  before it is kept.
+- A provider that does not say when a token ends is not one these flows connect: the
+  step fails.
+
+No page here shows these runs yet.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
@@ -994,8 +1049,8 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel, but for the GitHub connection
   of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0`. An embedded host has
   that off unless it passes `kernelGitHub: true`.
-- The OAuth and device routes use no client that is a metadata document, since they serve
-  none, check no ID token, and offer no connector of an MCP server.
+- The OAuth and device routes, and those without a person, use no client that is a
+  metadata document, since they serve none, check no ID token, and offer no connector of an MCP server.
 - The journal of a run, its record and the `state` of its hand-offs stay in the
   store after the run is over, and so does the note that a code or a refresh token
   was sent, with the refresh token that replaced it. Nothing deletes them. What is

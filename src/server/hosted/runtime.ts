@@ -58,6 +58,8 @@ export function hostedRunPolicy(policy: {
   kernelOAuth?: boolean;
   /** The same for those whose person approves on another device. */
   kernelDevice?: boolean;
+  /** The same for those the deployment connects as itself. */
+  kernelClientCredentials?: boolean;
 }) {
   const targets: Readonly<Record<string, (run: RunRecord) => boolean>> = {
     stripe: (run) => run.target === "self",
@@ -82,8 +84,10 @@ export function hostedRunPolicy(policy: {
         ? policy.kernelOAuth === true
         : run.profile === "oauth-device"
           ? policy.kernelDevice === true
-          : Object.hasOwn(targets, run.provider) &&
-            targets[run.provider]!(run));
+          : run.profile === "oauth-client-credentials"
+            ? policy.kernelClientCredentials === true
+            : Object.hasOwn(targets, run.provider) &&
+              targets[run.provider]!(run));
 }
 
 export async function createHostedRuntime(
@@ -112,6 +116,8 @@ export async function createHostedRuntime(
       kernelOAuth: z.enum(["0", "1"]).default("0"),
       /** The same for approved connectors with device authorization. */
       kernelDevice: z.enum(["0", "1"]).default("0"),
+      /** The same for approved connectors with client credentials. */
+      kernelClientCredentials: z.enum(["0", "1"]).default("0"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({
@@ -133,6 +139,9 @@ export async function createHostedRuntime(
         : {}),
       ...(env.CEREMONY_KERNEL_DEVICE
         ? { kernelDevice: env.CEREMONY_KERNEL_DEVICE }
+        : {}),
+      ...(env.CEREMONY_KERNEL_CLIENT_CREDENTIALS
+        ? { kernelClientCredentials: env.CEREMONY_KERNEL_CLIENT_CREDENTIALS }
         : {}),
       ...(env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT
         ? { jiraSetupOwner: env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT }
@@ -208,6 +217,7 @@ export async function createHostedRuntime(
     ...(c.account ? { account: c.account } : {}),
     kernelOAuth: c.kernelOAuth === "1",
     kernelDevice: c.kernelDevice === "1",
+    kernelClientCredentials: c.kernelClientCredentials === "1",
   });
   try {
     await store.migrate();
@@ -283,6 +293,14 @@ export async function createHostedRuntime(
         : {}),
       ...(c.kernelDevice === "1" && connectors
         ? { kernelDevice: bindingProviders(connectors.runtime, "oauth-device") }
+        : {}),
+      ...(c.kernelClientCredentials === "1" && connectors
+        ? {
+            kernelClientCredentials: bindingProviders(
+              connectors.runtime,
+              "oauth-client-credentials",
+            ),
+          }
         : {}),
       ...(continuation ? { continuation } : {}),
       modelConfiguration: modelConfigurationFromEnvironment(env),
