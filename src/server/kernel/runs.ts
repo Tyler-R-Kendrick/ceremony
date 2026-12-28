@@ -113,12 +113,19 @@ export interface Family<R extends Run, A extends Admitted<R>> {
   readonly service: string;
   /** The flow: what a page may show of it, and which steps an agent may answer. */
   readonly flow: Asking;
+  /** The most bytes a request may have. Left out, 4,096. */
+  readonly maxBytes?: number;
   /** Where the person goes on after the provider. */
   returnUrl(runId: string): string;
   /** Refuses a run the host does not allow now. That it is the actor's is known. */
   admit(actor: ActorContext, run: R): Promise<A>;
   /** Whether what the run was begun under is still what the host has. */
   isCurrent(actor: ActorContext, run: R): Promise<boolean>;
+  /**
+   * Called for a run that was to be woken, and that is not current any more or that
+   * the host refuses.
+   */
+  lapsed?(actor: ActorContext, run: R): Promise<void>;
   /** One call of `advance`. */
   advance(admitted: A, answer?: HumanAnswer): Promise<RunStatus>;
 }
@@ -144,8 +151,12 @@ export interface Beginning<R extends Run, A extends Admitted<R>> {
    * how that one ended, where it could still be asked.
    */
   next(begun: Run, last: R | undefined, ended: RunStatus | undefined): R;
-  /** What has to be so before the run is there. */
-  ready?(admitted: A, last: R | undefined): Promise<void>;
+  /** What has to be so before the run is there. The rest is as for `next`. */
+  ready?(
+    admitted: A,
+    last: R | undefined,
+    ended: RunStatus | undefined,
+  ): Promise<void>;
 }
 
 type Deliver = (input: { runId: string; deliveryId: string }) => Promise<void>;
@@ -410,7 +421,7 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
         ended,
       );
       const admitted = await admit(actor, run);
-      await beginning.ready?.(admitted, last);
+      await beginning.ready?.(admitted, last, ended);
       try {
         await store.transaction(async (tx) => {
           await tx.put(key, { runId: run.id }, latest?.revision ?? null);
@@ -554,8 +565,8 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     request: Request,
     routes: Routes<A>,
   ): Promise<Response> => {
-    const { origin, identity } = family;
-    assertRequestBoundary(request, { origin, maxBytes: 4096 });
+    const { origin, identity, maxBytes = 4096 } = family;
+    assertRequestBoundary(request, { origin, maxBytes });
     const actor = await authenticatedActor(request, identity);
     requirePerson(actor);
     await reserveRequest(store, actor);
@@ -601,11 +612,16 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     };
     // A run whose configuration is gone goes on for nobody, so its moments
     // pass. The person who asks for a connection then gets another run.
-    if (await family.isCurrent(actor, run)) {
-      await wakeRuns(store, tenantId, async () =>
-        goOn(await admit(actor, run)),
-      )(input);
+    if (!(await family.isCurrent(actor, run))) {
+      await family.lapsed?.(actor, run);
+      return true;
     }
+    await wakeRuns(store, tenantId, async () => {
+      const admitted = await stillAdmitted(actor, run);
+      if (admitted !== undefined) return goOn(admitted);
+      await family.lapsed?.(actor, run);
+      throw denied();
+    })(input);
     return true;
   };
 

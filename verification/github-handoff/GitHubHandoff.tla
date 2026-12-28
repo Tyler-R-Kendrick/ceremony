@@ -27,7 +27,7 @@ CONSTANTS
   WrongAccountPossible,     \* you may create the app while signed in to another GitHub account than
                             \*   the one you chose: for a user the form posts to /settings/apps/new
                             \*   (github.ts:610-616), and the page only names the account
-                            \*   (github-runtime.ts:1492)
+                            \*   (github-runtime.ts:1527)
   RequestsDie,              \* the process handling a return or a recovery may die between transactions
   RequestsOverlap,          \* requests and timers may fall between another request's transactions
                             \*   (FALSE only in Chart.cfg, to draw the flow one request at a time)
@@ -39,7 +39,7 @@ CONSTANTS
   ReturnChecksInstallation, \* github.ts:737  checkInstallation before the installation is recorded
   RerunUncertain,           \* github.ts:348  the steps registered replay "read-only": the engine runs
                             \*   such a step again from "uncertain" (commands.ts:927-937)
-  RefusalLeavesRun,         \* github-runtime.ts:1439  the return route does not advance the run after
+  RefusalLeavesRun,         \* github-runtime.ts:1474  the return route does not advance the run after
                             \*   a refused return (GitHubCallbackRefused, github.ts:647, 678, 730)
   ExpiryRetriesOnConflict,  \* github.ts:457-463  prepare() reads the record again when its expiry
                             \*   write meets PersistenceConflict
@@ -179,7 +179,7 @@ RunRefuses == StoreChecksRun /\ run = "cancelled"
 (* THE RUN ENGINE RUNS A STEP.  commands.ts:757-1255.                      *)
 (* Anyone may ask for it at any time: the connection page (teaching.tsx:   *)
 (* 1733-1757), the assistant's advance tool, and the return and hand-off   *)
-(* routes themselves (github-runtime.ts:1440, 1454, 1465), each under a    *)
+(* routes themselves (github-runtime.ts:1475, 1489, 1500), each under a    *)
 (* new command id.  The return route asks for it after a return that       *)
 (* failed once admitted or arrived after the hour, never after a refused   *)
 (* return (RefusalAnswered).  A step marked "complete" is                  *)
@@ -397,8 +397,8 @@ AccessStepRefused ==
 
 (***************************************************************************)
 (* THE HAND-OFF PAGE "Continue at GitHub".  human(), github.ts:537-595,    *)
-(* behind github-runtime.ts:1464-1501.  The route serves it only for an    *)
-(* active run (github-runtime.ts:1001-1006).                               *)
+(* behind github-runtime.ts:1499-1536.  The route serves it only for an    *)
+(* active run (github-runtime.ts:1036-1041).                               *)
 (***************************************************************************)
 \* read(), the expiry check, then GET /users/{target}. github.ts:538-551
 PageOpens ==
@@ -431,7 +431,7 @@ PageFails ==
 
 (***************************************************************************)
 (* GITHUB SENDS YOU BACK WITH A MANIFEST CODE.  callback(), registration   *)
-(* branch, github.ts:637-728, behind github-runtime.ts:1433-1462.          *)
+(* branch, github.ts:637-728, behind github-runtime.ts:1468-1497.          *)
 (***************************************************************************)
 \* You created the app; the URL carries the current nonce, which only a
 \* rendered page gave you.  read() and the checks at github.ts:638-649.
@@ -466,8 +466,8 @@ ReturnAdmitted(c) ==
 
 \* What the return route does after a refused return.  callback() throws
 \* GitHubCallbackRefused and the route answers 409 without advancing the
-\* run (github-runtime.ts:1436-1440).  With RefusalLeavesRun = FALSE the
-\* route calls advance() (github-runtime.ts:1503-1517), whose first
+\* run (github-runtime.ts:1471-1475).  With RefusalLeavesRun = FALSE the
+\* route calls advance() (github-runtime.ts:1538-1552), whose first
 \* transaction starts the first step not yet complete, as StepStarts does.
 \* refusedMoved records that the refusal started the engine.
 RefusalAnswered ==
@@ -596,7 +596,7 @@ ReturnDies(c) ==
 (***************************************************************************)
 (* GITHUB SENDS YOU BACK AFTER THE INSTALLATION.  callback(), installation *)
 (* branch, github.ts:729-761, reached through the installation-return      *)
-(* route (github.ts:70-99, github-runtime.ts:854-867).                     *)
+(* route (github.ts:70-99, github-runtime.ts:889-902).                     *)
 (***************************************************************************)
 \* The installation id in the URL is whatever the browser sends.
 InstallReturnArrives(c, id) ==
@@ -633,8 +633,8 @@ InstallReturnRefused(c) ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 (***************************************************************************)
-(* THE RECOVERY PAGE.  github-runtime.ts:1186-1431.  Served only while     *)
-(* step "app" is "uncertain" (1124-1125).                                  *)
+(* THE RECOVERY PAGE.  github-runtime.ts:1221-1466.  Served only while     *)
+(* step "app" is "uncertain" (1233-1234).                                  *)
 (***************************************************************************)
 \* You enter the app's id and private key.  recover() accepts only the
 \* phases "uncertain" and "converting". github.ts:811-820
@@ -669,7 +669,7 @@ RecoveryFails ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* A second transaction lets the engine run step "app" again: node state
-\* "uncertain" -> "verifying". github-runtime.ts:1303-1385
+\* "uncertain" -> "verifying". github-runtime.ts:1338-1420
 RecoveryReleasesStep ==
   /\ rec = "stored"
   /\ step' = IF run = "active" /\ step.app = "uncertain"
@@ -701,8 +701,8 @@ RestartApp ==
 \* (github.ts:831-879) needs RestartPhase, RestartApp and no live claim
 \* (its own claim, github.ts:849-853, fails while one is live); it drops
 \* the app, keeping its identity as orphaned.  The same transaction
-\* releases step "app" (github-runtime.ts:1305-1385).  It claims the run
-\* key (github-runtime.ts:1330-1334), which the engine holds while it runs
+\* releases step "app" (github-runtime.ts:1340-1420).  It claims the run
+\* key (github-runtime.ts:1365-1369), which the engine holds while it runs
 \* a step (commands.ts:964-968), so it does not go through while the engine
 \* runs one.  A return still in flight was admitted for the old nonce.
 RegistrationRestarted ==
@@ -723,7 +723,7 @@ RegistrationRestarted ==
 
 (***************************************************************************)
 (* CANCEL.  Two transactions: the run (commands.ts:443-473), then the      *)
-(* hand-off (github-runtime.ts:869-889 calling github.ts:856-900).         *)
+(* hand-off (github-runtime.ts:904-924 calling github.ts:856-900).         *)
 (***************************************************************************)
 YouCancel ==
   /\ run = "active" /\ step.access # "complete"
@@ -922,7 +922,7 @@ ExpiryWrittenByTheStep ==
         /\ step'.app = "uncertain" )
       => ~(setup' = "registration" /\ expired') ]_vars
 \*   3. step "inst" or "access" is "uncertain"; the recovery page serves only
-\*      step "app" (github-runtime.ts:1186-1199)
+\*      step "app" (github-runtime.ts:1221-1234)
 LaterStepsNeverStranded ==
   ~(DeadEnd /\ (step.inst = "uncertain" \/ step.access = "uncertain"))
 \*   4. the app was created under another account: it can never be
