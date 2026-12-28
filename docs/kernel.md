@@ -164,6 +164,41 @@ A caller that fails without dying, because its journal or vault rejected a call,
 gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
+**A run is over when its journal says so.** Once the values of the goal are in the
+vault, and before `advance` answers `success`, the journal gets the entry
+`{ kind: "over" }`. `advance` on a run whose last entry is that one asks no probe about
+what it holds and adds no entry, however old its values are. If the vault has lost a
+value the run has to get it again. It is open from that entry on, until the next `over`.
+Only the lost value is asked for then: the other goal facts are not looked at, for
+success or for a step that uses one, though one of them may have ended since.
+
+Whoever comes to any other journal goes on from the middle of somebody's work, and what
+the caller before knew may have ended since. The first entry of the next caller says
+that it goes on from there (`resumes: true`, or the claim). From that entry on no goal
+fact counts for success until a step has made it anew or its probe has looked at it.
+Every goal fact is observable, so each can be looked at. One that a step uses, or that
+something it uses `requires`, is looked at before that step begins: the step need not
+notice that it has ended, and what it made would count as made anew. A caller that dies
+between two of these looks, or after the last one and before `over`, has not ended the
+run, so the next one looks at all of them again. A probe that finds the fact gone sends
+the run on to get another. One that fails says nothing: it is asked again within
+`probeAttempts`, and where nobody answers the run fails and the value stays. Any other
+fact is not looked at: the step that uses it can say that it is bad (`invalidates`), and
+that holds for one no probe can check too. So where such a fact has ended and the step
+that uses it answers that all is well, what it made counts.
+
+Two other journals ask for no look, as the caller before may have answered with what they
+show: one with an open request and no answer staged for it, and one whose last entry is
+the rest that the next step waits for. The journal does not say whether that caller got to
+answer. So where it died just then, what it had looked at or made before still counts when
+the run goes on, however old it is by then.
+
+A journal written before there was such an entry does not say that its run is over. The
+next call looks at each goal fact once and adds the entry. Code from before then cannot
+read a journal with the entry: `advance` rejects with a `TypeError`, and changes
+neither the journal nor the vault. So while two versions run side by side, a run that the
+newer one has ended is answered by that one only.
+
 **The lease is the store's.** A journal may have a lease of its own on the whole
 run, and `storeJournal` does. It is the store's claim on the run's record, ended
 by the database's clock, so the clocks of the callers do not matter. `advance`

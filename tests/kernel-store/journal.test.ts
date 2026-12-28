@@ -69,6 +69,7 @@ const everyEntry: {
     probe: {
       seq: 0,
       kind: "begin",
+      resumes: true,
       work: { kind: "probe", fact: "token" },
       lease: { owner: "one", until: 1_700_000_060_000 },
       closesAt: 1_700_000_900_000,
@@ -77,6 +78,7 @@ const everyEntry: {
     act: {
       seq: 0,
       kind: "begin",
+      resumes: true,
       work: { kind: "act", operator: "mint", attempt: 2 },
       lease: { owner: "two", until: 1_700_000_060_001 },
       closesAt: 1_700_000_900_001,
@@ -87,6 +89,7 @@ const everyEntry: {
     probe: {
       seq: 0,
       kind: "end",
+      resumes: true,
       result: { kind: "probe", fact: "token", result: "held" },
       stage: "#staged:run:token:0:one",
       lease: { owner: "one", until: 1_700_000_060_002 },
@@ -95,6 +98,7 @@ const everyEntry: {
     act: {
       seq: 0,
       kind: "end",
+      resumes: true,
       result: { kind: "act", operator: "mint", outcome: "minted" },
       stage: "#staged:run:mint:1:two",
       lease: { owner: "two", until: 1_700_000_060_003 },
@@ -103,6 +107,7 @@ const everyEntry: {
     lost: {
       seq: 0,
       kind: "end",
+      resumes: true,
       result: { kind: "lost", fact: "token" },
       stage: "#staged:run:token:3:one",
       lease: { owner: "one", until: 1_700_000_060_004 },
@@ -111,6 +116,7 @@ const everyEntry: {
     custody: {
       seq: 0,
       kind: "end",
+      resumes: true,
       result: { kind: "custody", facts: ["target", "app"] },
       stage: "#staged:run:none:0:one",
       lease: { owner: "one", until: 1_700_000_060_005 },
@@ -124,6 +130,7 @@ const everyEntry: {
       lease: { owner: "three", until: 1_700_000_060_006 },
     },
   },
+  over: { only: { seq: 0, kind: "over" } },
 };
 
 /** The entries of `everyEntry` as one journal. */
@@ -207,17 +214,17 @@ for (const open of [onSqlite, onPostgres]) {
     }
     await t.test("met every ending, disturbance, kind and field", async () => {
       // Some come up once in a hundred runs, so a seed may need more of them.
-      for (let more = 1; more <= 10 && unreached().length > 0; more += 1) {
+      const fields = new Set(allEntries.flatMap((entry) => fieldsOf(entry)));
+      const isShort = () =>
+        unreached().length > 0 || written.size < fields.size;
+      for (let more = 1; more <= 10 && isShort(); more += 1) {
         const seed = options.seed + more;
         for (const property of Object.values(scriptedRuns)) {
           await property({ runs, seed, journals });
         }
       }
       assert.deepEqual(unreached(), []);
-      assert.deepEqual(
-        [...written].sort(),
-        [...new Set(allEntries.flatMap((entry) => fieldsOf(entry)))].sort(),
-      );
+      assert.deepEqual([...written].sort(), [...fields].sort());
     });
 
     await t.test("refuses an entry out of turn and keeps nothing", async () => {

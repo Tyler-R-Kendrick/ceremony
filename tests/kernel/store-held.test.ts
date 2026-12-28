@@ -176,7 +176,7 @@ test("the owner in an entry is the one that held the run", async () => {
   await s.call();
   const [owner] = s.lease.owners;
   const named = s.entries.flatMap((entry) =>
-    entry.lease === undefined ? [] : [entry.lease.owner],
+    "lease" in entry && entry.lease ? [entry.lease.owner] : [],
   );
   assert.ok(named.length > 2);
   assert.deepEqual(new Set(named), new Set([owner]));
