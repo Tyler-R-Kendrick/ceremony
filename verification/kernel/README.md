@@ -144,7 +144,7 @@ for it, and `tests/kernel-store/held.test.ts` checks that a renewal that fails o
 never answered keeps no later one from being asked for. Work staged without a
 lease in the journal, which is found through a list: `tests/kernel/store-held.test.ts`
 drops what was staged for a missing value by a caller that lost the run. That the
-record says when a run is over (`Held.ended`), which adds no entry: `Wakes.tla`.
+record says when a run is over (`Held.ended`), which adds no entry of its own: `Wakes.tla`.
 
 ## Stages.tla: what is staged without a lease
 
@@ -205,7 +205,7 @@ pass is still at it.
 | `Reject`, `Failed`           | the `catch` around `go` there                                                                     |
 | `Take`, `Answer`             | `hold` and `release` around `proceed` in `advance`, and what the handler makes of the answer       |
 | `Leave`, `Wait`, `End`       | `append` in `src/kernel/store/journal.ts`; in `Wait` with `addWake`, in one transaction           |
-| `Note`                       | `ended` in `src/kernel/store/journal.ts`; after it `proceed` in `run.ts` only answers              |
+| `Note`                       | `ended` in `src/kernel/store/journal.ts`, after the `over` entry of a run that succeeded; after it `proceed` in `run.ts` only answers |
 | `Reopen`                     | an ending with a value missing: `inCustody` in `run.ts`, and the entry it appends                  |
 | `Delete`                     | the host: `tx.delete` on the run's `kernel-journal` record                                         |
 | `Come`, `Due`                | the clock of the run and that of the store                                                        |
@@ -244,7 +244,8 @@ under a name of its own, and is delivered as the others of that kind.
 A run is left alone once its record says that it is over. A pass that has looked at
 the record before that goes on with the run all the same (`ReachWakesOverMeanwhile`).
 So does one after a process that died between the last entry and `Note`: nobody has
-been told then that the run is over. The same goes for a pass that has looked just
+been told then that the run is over. Where it died before the `over` entry the goal is
+looked at again, which is a `Reopen` here. The same goes for a pass that has looked just
 before the journal is deleted: `advance` then begins the run anew. A run that is
 begun anew under its old name, by such a pass or by a caller, is not in the model.
 `tests/kernel-store/wakes-over.test.ts` plays one that a caller begins.
@@ -258,9 +259,15 @@ revision it has listed.
 
 ## Custody.tla: values the vault should hold
 
-One caller, one fact, the step that makes it, which is not idempotent, and a
-reader of its value. The vault may drop the value at any moment, as often as
-it likes; a probe may fail; the environment may take the fact away once.
+One caller at a time, one fact that may go, the step that makes it, which is not idempotent,
+and a reader of its value. A caller may die, and the next one goes on from the journal
+and from what is staged. The vault may drop the value at any moment, as often as
+it likes; a probe may fail; the environment may take the fact away once. A second goal
+fact is held from the start. It is there so that a caller can die between
+two looks. The step may use it, and it may end while nobody is at the run: a step that is
+given it then answers as always and makes nothing. Another run may drop its value from the vault once, so that a caller can also
+die when it has fetched one of the two values and not the other. A run may have to ask a
+person something before it can end, and then one caller opens the page and another goes on.
 
 | Rule         | What it says                                             |
 | ------------ | -------------------------------------------------------- |
@@ -268,19 +275,71 @@ it likes; a probe may fail; the environment may take the fact away once.
 | `NeverBlank` | Whoever reads the value is given one                     |
 | `ReportsBelieved` | A fact reported gone is not believed any more, also not by a run that ends with that report |
 | `Ends`       | The run ends, whatever the vault keeps dropping          |
+| `NeverLapsed` | A run is over only when the last entry of its journal says so. Any other is not told over on a fact that a dead caller knew of and that has gone since |
 
 | Action                                         | Code                                                                       |
 | ---------------------------------------------- | -------------------------------------------------------------------------- |
-| `Decide`                                       | `decide` in `policy.ts`                                                     |
+| `Decide`                                       | `decide` in `policy.ts`; for a fact that is held, `unseen` and `resumes` at `succeed` in `drive` |
 | `Act`                                          | the adapter and `settle` in `run.ts`; `established` and `unsure` in `learn` |
 | `ProbeFinds`, `ProbeFindsNothing`, `ProbeFails` | `probe` in `run.ts`; the three answers in `learn`                          |
+| `Stage`, `Journal`, `Store`, `Unstage`         | `commit` in `run.ts`, and `apply` for its last two                          |
+| `Die`, `Resume`                                | a process that stops; `isInterrupted`, `due` and `if (mind.pending !== null)` in `drive` |
+| `Entry`, `EntrySeen`                           | `resumes` in `write`; what `unseen` in `run.ts` makes of an entry            |
+| `LookAtOther`                                  | the same `probe`, for another goal fact that is `unseen`: at `succeed`, or as `used` before a step |
+| `OtherSeen`                                    | that probe, and where the fact has ended the step that makes it again       |
 | `Find`                                         | `together` in `inCustody`, before and after a probe                         |
+| `FetchOther`                                   | the same `probe`, for a value of the other goal fact that is missing in `inCustody` |
 | `Dropped`                                      | the `lost` result in `inCustody`, and in `learn`                            |
+| `Ask`, `Reply`                                 | the `begin` entry of a person's step and `awaiting`; the next call, with the answer |
+| `SayOver`                                      | the `over` entry at `succeed` in `drive`                                    |
+| `TakenForOver`                                 | `isInterrupted`, turned round                                               |
 | `AfterReport`                                  | `reportStale` in `policy.ts`                                                |
 | `Give`                                         | what a step's adapter is given, or success                                  |
 
-**Left out.** What a page shows, which the vault keeps apart from the facts while
-its request is open (`keep` and `forgetPage` in `run.ts`). A lost reply takes
+**Over.** `said` is true while the last entry of the journal is `over`. `owed` says that a
+caller died in a run that was not over, and that nobody has looked at the fact or made it
+since, wherever that caller died. A caller that died when all was done but the entry has
+left an open run (`ReachCustodyGoneWhenDone`). One that died after it has not, and the
+next one answers without a look (`ReachCustodyOverAndGone`). Where a value is gone by
+then, the entry of its probe opens the run again (`ReachCustodyOpenedAgain`).
+
+**What a dead caller knew.** `unseen` is what the journal says of it and `owed` is what is
+true, which the code cannot read. Five `Broken` variants take a check out:
+
+- `LooksAtWhatWasLeft`: the probe of an `unseen` goal fact before success.
+- `LooksBeforeUse`: the probe of an `unseen` goal fact before a step that uses it. What the
+  step made on one that has ended would count as made anew, and be missed once that one
+  is made again (`BrokenUsedUnseen`; `ReachCustodyUsesGone` shows the run gets there).
+- `SaysItResumes`: `resumes` in the journal. A caller that resumes and opens a page before
+  it has looked would leave a run that nobody knows was resumed (`BrokenResumesUnsaid`).
+- `OverOnlyWhenSaid`: `isInterrupted`. A run in which all is held and seen would count as
+  over without the entry, so a caller that died before it wrote that would leave one
+  that nobody looks at (`BrokenOverUnsaid`).
+- `BetweenLooksIsNotOver`: the same for a run in which all is held and not all is seen. A
+  caller that looked at one goal fact and died before it looked at the other would leave a
+  look that still counts, however old it is (`BrokenOverBetweenLooks`).
+
+**The limit.** A caller that dies once it has opened a page, or journaled a provider's rest,
+leaves what one leaves that has answered with it. So `Die` is not played while a run waits,
+and what that caller itself knew is not `owed`.
+
+A caller may also die between two steps with a goal fact in hand and another still to be
+made. The second fact here is held from the start, so this model has no such run:
+`tests/kernel/run-lapsed.test.ts` plays it.
+`tests/kernel/run-over-made-on.test.ts` has the runs of `BrokenUsedUnseen`, with a caller
+that dies at each write, and `tests/kernel/run-over-page.test.ts` those where the step
+that uses the fact is a page.
+
+Only a fact a probe can find is looked at. A goal fact always is one, and for the other
+kind `CustodyUnfindableDies` does not ask for `NeverLapsed`.
+
+**Left out.** The stage of a probe's answer, and a caller that dies while its probe is out:
+what a probe says is taken as journaled and stored at once. A probe of the second goal
+fact that fails, the budget spent where it is found gone, and a value of it that is dropped
+twice. That it goes while a caller is at the run, or in a run where the step does not use
+it, and that a run which was over is opened again on it: nobody looks at it then.
+`tests/kernel/run-lapsed.test.ts` has a caller die at each write of a probe too. What a page shows, which the vault keeps apart from the facts while
+its request is open, and a page that expires or is asked again (`keep` and `forgetPage` in `run.ts`). A lost reply takes
 effect at once or never; `model.ts` plays the ones that land late, and plays
 missing values for whole ceremonies.
 
@@ -343,7 +402,8 @@ description is in both.
 ## Configs
 
 - `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Wakes`,
-  `WakesCaller`, `Custody`, `CustodyUnfindable`: the rules hold.
+  `WakesCaller`, `Custody`, `CustodyUnfindable`, `CustodyDies`, `CustodyUnfindableDies`: the
+  rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
   break, or the rule proves nothing about that check.
 - `Reach*`: a statement that must be false. It shows the runs explored get as
@@ -366,6 +426,16 @@ lease in memory, through the race of `BrokenHeldDropsStage` too.
 `tests/kernel-store/held.test.ts` lets time pass for the leases in the store between
 a begin entry, the renewal and its answer, as `BrokenHeldRenewsNothing` and
 `BrokenHeldNoAgeCheck` do.
+
+`tests/kernel/run-lapsed.test.ts` and `tests/kernel-store/lapsed.test.ts` have the callers of
+the real `advance` die at every write, and hours pass: `NeverLapsed` on the code.
+In the model one of two goal facts can go. `tests/kernel/run-lapsed-each.test.ts` has a goal
+of three, of which two end, in every order of declaration. In
+`tests/kernel/run-lapsed-between.test.ts` two or three callers die in turn, and short and
+long waits come between them, so that a fact ends between two looks at the goal.
+`tests/kernel/run-over.test.ts` generates ceremonies and has two callers die at every
+write, between two looks, between two fetches and on either side of the entry that says
+that the run is over.
 
 `tests/kernel/model-two-controllers.test.ts` drives the real `advance` with a
 journal that takes its time, on either side of a lease, and ties `OneOwner` to the

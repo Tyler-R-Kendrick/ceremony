@@ -81,15 +81,31 @@ Wakes|ReachWakesSlowPass|NotStranded|the limit: a pass held up for a minute befo
 Wakes|ReachWakesCallerDied|NotStranded|the limit: a caller that is no pass dies in the middle of its work
 Custody|Custody|holds|the four rules, a fact a probe can find
 Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
+Custody|CustodyDies|holds|the same and a fifth, callers die: no run ends on what a dead one knew and that is gone
+Custody|CustodyUnfindableDies|holds|the four rules, callers die, a value only its reply carried
 Custody|BrokenFailedProbeIsAbsent|OneEffect|broken variant: a failed probe is read as absent
 Custody|BrokenDroppedIsAbsent|OneEffect|broken variant: a value dropped after its probe is read as absent
 Custody|BrokenDroppedNotCounted|Ends|broken variant: a dropped value spends no budget
 Custody|BrokenLastReportIgnored|ReportsBelieved|broken variant: the report that ends the run leaves the belief as it was
 Custody|BrokenReadsAgain|NeverBlank|broken variant: a found value is read from the vault again
+Custody|BrokenNotLookedAt|NeverLapsed|broken variant: nobody looks at what a dead caller knew
+Custody|BrokenResumesUnsaid|NeverLapsed|broken variant: the journal does not say that a caller resumed the work of a dead one
+Custody|BrokenUsedUnseen|NeverLapsed|broken variant: a step is given a goal fact that only a dead caller knew, and nobody has looked
+Custody|BrokenOverUnsaid|NeverLapsed|broken variant: a run counts as over though its journal does not say so
+Custody|BrokenOverBetweenLooks|NeverLapsed|broken variant: a caller that died between two looks is taken to have ended the run
 Custody|ReachCustodyDroppedAfterProbe|NeverDroppedAfterProbe|reached: a probe finds the fact and the vault drops its value
 Custody|ReachCustodyFailedOnHeld|NeverFailedOnHeld|reached: a probe for a missing value fails
 Custody|ReachCustodyMadeAgain|NeverMadeAgain|reached: a fact really gone is made again
 Custody|ReachCustodyUnfindableMadeAgain|NeverMadeAgain|reached: a value nobody can find is made again
+Custody|ReachCustodyAdoptedGone|NeverAdoptedGone|reached: what a dead caller staged is journaled once it is gone
+Custody|ReachCustodyStoredGone|NeverStoredGone|reached: what a dead caller journaled is stored once it is gone
+Custody|ReachCustodyGoneBetweenLooks|NeverGoneBetweenLooks|reached: a caller dies between two looks, and what it had looked at goes
+Custody|ReachCustodyGoneBetweenFetches|NeverGoneBetweenFetches|reached: a caller dies between fetching two values, and the fact goes
+Custody|ReachCustodyGoneWhenDone|NeverGoneWhenDone|reached: a caller dies when all is done, and the fact goes
+Custody|ReachCustodyUsesGone|NeverUsesGone|reached: a step is to run on a fact that a dead caller knew and that has gone
+Custody|ReachCustodyWaitsAndGone|NeverWaitsAndGone|reached: a run waits for a person, and what a dead caller knew has gone
+Custody|ReachCustodyOverAndGone|NeverOverAndGone|reached: a run that is over is answered for after the fact went
+Custody|ReachCustodyOpenedAgain|NeverOpenedAgain|reached: a run that was over has lost a value and goes on
 '
 
 status=0
