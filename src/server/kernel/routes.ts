@@ -464,14 +464,21 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       status.request.operator === "registerApp" &&
       (await holdsApp(admitted).catch(() => false))
     ) {
-      const next = await admit(admitted.actor, await replace(admitted));
+      const next = await admit(
+        admitted.actor,
+        await replace(admitted, status.request.requestId),
+      );
       return json(next.run.id, await goOnSoon(next));
     }
     return json(admitted.run.id, status);
   };
 
-  const replace = (admitted: AdmittedGitHub): Promise<GitHubRun> =>
-    handOver(admitted, latestKey(admitted.actor));
+  /** The run that goes on in place of this one, if it waits for this request still. */
+  const replace = (
+    admitted: AdmittedGitHub,
+    requestId: string,
+  ): Promise<GitHubRun> =>
+    handOver(admitted, latestKey(admitted.actor), requestId);
 
   const silent = (runId: string): Response =>
     says(
@@ -496,7 +503,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         return silent(run.id);
       }
       if (exists) {
-        const { id } = await replace(admitted);
+        const { id } = await replace(admitted, requestId);
         return redirect(options.returnUrl(id));
       }
       return manifestPage({
@@ -612,7 +619,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         return redirect(options.returnUrl(run.id));
       }
       // The app another run has made is in use, and this one would replace it.
-      return notUsed((await replace(admitted)).id);
+      return notUsed((await replace(admitted, handOff.requestId)).id);
     });
     // Another run may have made its app since the look above.
     return taken !== undefined && spared.has(taken)

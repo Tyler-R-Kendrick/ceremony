@@ -21,6 +21,7 @@ import {
   type Vault,
 } from "../../kernel/index.js";
 import { storeJournal, WAKE_TASK, wakeRuns } from "../../kernel/store/index.js";
+import { keptOf } from "../../kernel/store/journal.js";
 import { agentMayAnswer, type Asking } from "../../kernel/ui/agent.js";
 import {
   assertRequestBoundary,
@@ -36,6 +37,7 @@ import {
 import {
   PersistenceConflict,
   type AsyncCeremonyStore,
+  type AsyncTransaction,
   type RecordKey,
 } from "../persistence/index.js";
 import { attention, PRIVATE_HEADERS } from "./pages.js";
@@ -91,6 +93,22 @@ export const waitsFor = (
   requestId: string,
 ): status is Awaiting =>
   status.status === "awaiting" && status.request.requestId === requestId;
+
+/** `waitsFor`, by what the journal of the run says in this transaction. */
+const waitsIn = async (
+  tx: AsyncTransaction,
+  tenant: string,
+  runId: string,
+  requestId: string,
+): Promise<boolean> => {
+  const { entries } = await keptOf(tx, tenant, runId);
+  const last = entries.at(-1);
+  return (
+    last?.kind === "begin" &&
+    last.work.kind === "act" &&
+    requestId === `${runId}:${last.work.operator}:${last.seq}`
+  );
+};
 
 export const unavailable = (status: 404 | 405): Response =>
   Response.json({ error: "unavailable" }, { status, headers: PRIVATE_HEADERS });
@@ -438,9 +456,15 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
 
   /**
    * Has a new run go on in place of this one, and answers the new one. `place` is
-   * the one the run was begun with.
+   * the one the run was begun with. With a `requestId`, the run gives way only while
+   * it waits for that request, and otherwise is answered itself: it may have ended
+   * since the caller looked, and its session have begun another.
    */
-  const handOver = async ({ actor, run }: A, place: RecordKey): Promise<R> => {
+  const handOver = async (
+    { actor, run }: A,
+    place: RecordKey,
+    requestId?: string,
+  ): Promise<R> => {
     const key = runKey(actor.tenantId, run.id);
     for (;;) {
       try {
@@ -452,6 +476,12 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
             const there = await tx.get<R>(runKey(actor.tenantId, next));
             if (there === undefined) throw denied();
             return there.value;
+          }
+          if (
+            requestId !== undefined &&
+            !(await waitsIn(tx, actor.tenantId, run.id, requestId))
+          ) {
+            return record.value;
           }
           const following = { ...begun, id: randomUUID() } as unknown as R;
           const latest = await tx.get<{ runId: string }>(place);
