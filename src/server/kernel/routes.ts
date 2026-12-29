@@ -238,15 +238,28 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     return admitted;
   };
 
+  const appOf = async (admitted: AdmittedGitHub) =>
+    (await vaultOf(admitted).get("app")) as GitHubAppCredentials | undefined;
+
   /**
-   * Whether the person has an app that GitHub knows and the connection can use,
-   * whichever run made it. Rejects where GitHub does not say.
+   * Whether GitHub knows this app of the person, and the connection can use it.
+   * Rejects where GitHub does not say.
    */
-  const holdsApp = async (admitted: AdmittedGitHub): Promise<boolean> => {
+  const isUsable = async (
+    admitted: AdmittedGitHub,
+    app: GitHubAppCredentials,
+  ): Promise<boolean> => {
     const vault = vaultOf(admitted);
-    if ((await vault.get("app")) === undefined) return false;
-    const { app } = factsOf(admitted).probes;
-    return (await app({ read: (fact) => vault.get(fact) })).held;
+    const { held } = await factsOf(admitted).probes.app({
+      read: async (fact) => (fact === "app" ? app : vault.get(fact)),
+    });
+    return held;
+  };
+
+  /** Whether the person has such an app, whichever run made it. */
+  const holdsApp = async (admitted: AdmittedGitHub): Promise<boolean> => {
+    const app = await appOf(admitted);
+    return app !== undefined && isUsable(admitted, app);
   };
 
   /** Those whose code was not traded, as the person had an app by then. */
@@ -268,7 +281,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       const vault = vaultOf(admitted);
       const existing = async () => ({
         outcome: "converted" as const,
-        values: { app: (await vault.get("app")) as GitHubAppCredentials },
+        values: { app: (await appOf(admitted)) as GitHubAppCredentials },
       });
       const tradeOnce = async () => {
         const over = await vault.version("app");
@@ -289,7 +302,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         const kept = await vault
           .put("app", traded.values.app, over)
           .catch(() => true);
-        return kept || (await vault.get("app")) === undefined
+        return kept || (await appOf(admitted)) === undefined
           ? traded
           : existing();
       };
@@ -527,11 +540,14 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       });
     }
     if (operator !== "installApp") return back();
-    const app = (await vaultOf(admitted).get("app")) as
-      GitHubAppCredentials | undefined;
-    // At the address of an app that is gone the person would find nothing. Where
-    // GitHub does not say, they go there.
-    if (app === undefined || !(await holdsApp(admitted).catch(() => true))) {
+    // At the address of an app that is gone the person would find nothing. So GitHub
+    // is asked about the one whose address it is: another run may keep another one
+    // meanwhile. Where GitHub does not say, they go there.
+    const app = await appOf(admitted);
+    if (
+      app === undefined ||
+      !(await isUsable(admitted, app).catch(() => true))
+    ) {
       await goOnSoon(admitted, { requestId, outcome: "appMissing" });
       return back();
     }
@@ -654,8 +670,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       }
       const claimed = only(url, "installation_id") ?? "";
       if (!/^[1-9][0-9]{0,14}$/.test(claimed)) return undefined;
-      const vault = vaultOf(admitted);
-      const app = (await vault.get("app")) as GitHubAppCredentials | undefined;
+      const app = await appOf(admitted);
       const target = await targetOf(admitted);
       if (app === undefined || target === undefined) return undefined;
       // Anybody can write a number into an address, so GitHub is asked.
