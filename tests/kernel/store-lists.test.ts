@@ -303,3 +303,121 @@ test("a run that finds a value the vault keeps without its empty field changes n
   assert.equal(sameKept({ c: null }, { c: undefined }), false);
   assert.equal(sameKept([undefined], []), false);
 });
+
+/** Opens once, for whoever waits. */
+function gate() {
+  let open = (): void => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
+}
+
+const isAnswer = (entry: JournalEntry) =>
+  entry.kind === "end" && entry.result.kind === "act";
+
+test("a caller that was refused does not put back the list that the other has dropped", async () => {
+  const { values, vault, call } = namingRun();
+  assert.equal((await call()).status, "awaiting");
+  const first = { looked: gate(), taken: gate(), done: gate() };
+  const late = { staged: gate(), leaving: gate() };
+  let looked = false;
+  const winning = call(
+    {
+      vault: {
+        ...vault,
+        // It has found no answer yet, so it does not take the late one's.
+        version: async (name) => {
+          if (!looked && name.startsWith("#staged")) {
+            looked = true;
+            first.looked.open();
+            await late.staged.opened;
+          }
+          return vault.version(name);
+        },
+      },
+      append: async (entry, write) => {
+        await write();
+        if (!isAnswer(entry)) return;
+        first.taken.open();
+        await late.leaving.opened;
+      },
+    },
+    "first",
+  );
+  winning.catch(() => {});
+  await first.looked.opened;
+  let lists = 0;
+  const refused = call(
+    {
+      append: async (entry, write) => {
+        if (isAnswer(entry)) {
+          late.staged.open();
+          await first.taken.opened;
+        }
+        return write();
+      },
+      vault: {
+        ...vault,
+        put: async (name, value, over) => {
+          // It lists itself, and then takes itself off the list again.
+          if (Array.isArray(value) && (lists += 1) === 2) {
+            assert.equal(value.length, 1, "the other one is listed too");
+            late.leaving.open();
+            await first.done.opened;
+          }
+          return vault.put(name, value, over);
+        },
+      },
+    },
+    "late",
+  );
+  refused.catch(() => {});
+  assert.equal((await winning).status, "success");
+  assert.deepEqual(staged(values), []);
+  first.done.open();
+  await refused.catch((error: unknown) =>
+    assert.ok(error instanceof JournalConflict),
+  );
+  assert.equal(lists, 2);
+  assert.equal(values.get("name"), "first");
+  assert.deepEqual(staged(values), []);
+});
+
+test("a caller that was overtaken before it staged its answer stages nothing", async () => {
+  const { values, vault, call } = namingRun();
+  assert.equal((await call()).status, "awaiting");
+  const late = gate();
+  const first = gate();
+  let looked = false;
+  const puts: string[] = [];
+  const overtaken = call(
+    {
+      vault: {
+        ...vault,
+        version: async (name) => {
+          if (!looked && name.startsWith("#staged")) {
+            looked = true;
+            late.open();
+            await first.opened;
+          }
+          return vault.version(name);
+        },
+        // If it died after such a change, nobody would look for what it left.
+        put: async (name, value, over) => {
+          if (name.startsWith("#staged")) puts.push(name);
+          return vault.put(name, value, over);
+        },
+      },
+    },
+    "late",
+  );
+  overtaken.catch(() => {});
+  await late.opened;
+  assert.equal((await call({}, "first")).status, "success");
+  first.open();
+  await overtaken.catch((error: unknown) =>
+    assert.ok(error instanceof JournalConflict),
+  );
+  assert.deepEqual(puts, []);
+  assert.equal(values.get("name"), "first");
+  assert.deepEqual(staged(values), []);
+});
