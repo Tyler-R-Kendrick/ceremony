@@ -228,6 +228,26 @@ export interface GitHubRuntimeOptions {
     run: RunRecord,
     operationId: string,
   ): Promise<boolean>;
+  /**
+   * `configuration` and `authorize` in one answer about one moment: the version and
+   * the app this actor has, and whether the policy allows the run. Only the GitHub
+   * connection on the kernel asks this, and where it is given nothing else about a run.
+   *
+   * Without it, that connection asks for the configuration, then the policy, then the
+   * configuration once more. A host that moves on to another configuration in between
+   * and back again may then have a run gone on with that it never allowed. So give
+   * this, or have `authorize` answer for the `configurationVersion` of the run, where
+   * a configuration can be rolled back.
+   */
+  admission?(
+    actor: ActorContext,
+    run: RunRecord,
+    operationId: string,
+  ): Promise<{
+    configurationVersion: string;
+    app?: AsyncGitHubOptions["app"];
+    allowed: boolean;
+  }>;
   /** Explicit host policy for a human-chosen account; never a model-generated wildcard. */
   allowTarget?(actor: ActorContext, target: string): Promise<boolean>;
   continuation?: TeachingRuntimeOptions["continuation"];
@@ -664,6 +684,12 @@ export function createGitHubRuntime(
           returnUrl: (runId) => returnUrl(runId, "kernelRun"),
           configuration,
           authorize,
+          ...(options.admission
+            ? {
+                admission: (actor, run, operationId) =>
+                  options.admission!(actor, run, operationId),
+              }
+            : {}),
           ...(options.allowTarget
             ? {
                 allowTarget: (actor, login) =>
