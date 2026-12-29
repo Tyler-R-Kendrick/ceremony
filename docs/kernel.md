@@ -868,6 +868,10 @@ that address at GitHub for good. Its `state` says which path it is for.
 
 - A run belongs to the browser session that began it. Another session of the same
   person begins a run of its own, and finds what the person has made before.
+- A session has one open run. Where the host refuses the last one, or has another
+  configuration by now, `POST runs` begins a run that takes its place, and the address of
+  the old one answers for the new one from then on. A run that is over keeps its
+  address, which says how it ended, and no other run is made in its place.
 - Where the host names no account, the person names one, and an app, its
   installation and its token are kept for each account. The name is for the runs
   of one session, so two sessions may connect two accounts. The first run of a
@@ -882,7 +886,9 @@ that address at GitHub for good. Its `state` says which path it is for.
   already, its code is not traded, and they are told that they can delete the app.
   Of the runs of one person only one trades a code at a time, under the lease of
   that run, and only where there is no app. A run that comes to that step later
-  takes the app there is. A return that comes while another run's trade is out for
+  takes the app there is. A caller that has lost its lease leaves a trade that the next
+  caller of its run has begun. It may still send its own code, which GitHub trades once.
+  A return that comes while another run's trade is out for
   more than a few seconds is answered with a page that asks to load it again.
 - A hand-off has a `state` of 32 random bytes, for one request of one run. The
   return becomes an outcome the host reports for that request, so it counts once
@@ -898,7 +904,10 @@ that address at GitHub for good. Its `state` says which path it is for.
   there, and the one value a page may name, the account, is checked against the
   host's `allowTarget` and with GitHub.
 - The host's `authorize` is asked before anything is begun, taken or gone on with.
-  A run whose configuration version is not the current one goes on for nobody.
+  A run whose configuration version is not the current one goes on for nobody. The
+  configuration is asked for before the policy and once more after it, as the host may
+  move on in between. A host that may also move back gives both answers at once, with
+  `admission`, and is then asked nothing else about a run.
 - `flushContinuations` wakes the runs of a subject, each under the session that
   began it. So the timer that calls `/api/internal/continuations` closes a hand-off
   nobody came back from and ends a rest GitHub asked for.
