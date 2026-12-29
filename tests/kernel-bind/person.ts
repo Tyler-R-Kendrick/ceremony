@@ -47,6 +47,9 @@ export function gate(github: GitHub) {
   return { say, waiting, release };
 }
 
+/** What the person reads in an answer of the host. */
+export const textOf = (response: Response): Promise<string> => response.text();
+
 /**
  * Whoever has a run is given up on, as when a minute has passed since they last
  * said they were there. The store measures that by its own clock, which `later`
