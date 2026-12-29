@@ -58,8 +58,9 @@ Stages|BrokenNoClaimForLost|NamedIsThere|broken variant: such a stage goes befor
 Stages|ReachStagesThree|NeverThreeStaged|reached: three callers have staged an answer
 Stages|ReachStagesEndedAfterThree|NeverEndedAfterThree|reached: a run ends after three deaths
 Stages|ReachStagesLeft|NothingLeft|the limit: a caller overtaken while it stages dies and leaves its stage
-Wakes|Wakes|holds|the four rules: two passes over the outbox at once
+Wakes|Wakes|holds|the rules: two passes over the outbox at once
 Wakes|WakesCaller|holds|the same, a pass beside another caller and one wait more
+Wakes|WakesCallerDies|holds|the same, also when a caller that is no pass dies in the middle of its work or as it takes an answer
 Wakes|BrokenWakesEntryLater|NotStranded|broken variant: the entry of a moment is made after the journal names it
 Wakes|BrokenWakesNoLook|OldIsLeft|broken variant: a pass goes on with a run that has left that wait
 Wakes|BrokenWakesNotArmed|NotStranded|broken variant: a pass goes on with a run and has made no other entry before
@@ -71,6 +72,13 @@ Wakes|BrokenWakesNotOver|OverIsLeft|broken variant: a pass goes on with a run wh
 Wakes|BrokenWakesDeleted|OldIsLeft|broken variant: the first entry of a wait begins a run whose journal is deleted
 Wakes|BrokenWakesDeletedAgain|OverIsLeft|broken variant: the same, by an entry that a pass has made for itself
 Wakes|BrokenWakesStaysOver|NotStranded|broken variant: the record goes on to say so when the run was opened again
+Wakes|BrokenWakesNoWork|Woken|broken variant: the work of a run has no entry of its own
+Wakes|BrokenWakesSameName|Woken|broken variant: all work of a run has one entry, which a pass may be about to close
+Wakes|BrokenWakesNoAnswer|AnswerWoken|broken variant: an answer is put in the vault and nothing wakes the run
+Wakes|BrokenWakesAnyRest|Woken|broken variant: a rest that no step waits for counts as a wait
+Wakes|BrokenWakesOldWork|OldIsLeft|broken variant: the entry of work that is done goes on with a run that waits
+Wakes|BrokenWakesWorkStays|WorkClosed|broken variant: the entry of work that is done is not closed
+Wakes|BrokenWakesDropsLast|NothingKept|broken variant: what is kept for a run goes after its record says that it is over
 Wakes|ReachWakesTakenUp|NeverTakenUp|reached: a run is found in the middle of its work
 Wakes|ReachWakesTwice|NeverTwice|reached: two passes deliver one entry
 Wakes|ReachWakesAfterEnd|NeverAfterEnd|reached: a run that is over is looked at once more
@@ -78,7 +86,9 @@ Wakes|ReachWakesOverMeanwhile|NeverAfterNoted|reached: a pass that looked just b
 Wakes|ReachWakesDeleted|NeverFirstAfterDelete|reached: the first entry of a wait outlives the journal
 Wakes|ReachWakesDeletedAgain|NeverMoreAfterDelete|reached: an entry that a pass has made for itself outlives the journal
 Wakes|ReachWakesSlowPass|NotStranded|the limit: a pass held up for a minute before it takes the run
-Wakes|ReachWakesCallerDied|NotStranded|the limit: a caller that is no pass dies in the middle of its work
+Wakes|ReachWakesByWork|NeverByWork|reached: a run whose caller died is gone on with by the entry of its work
+Wakes|ReachWakesAnswer|NeverAnswerTakenUp|reached: a pass takes up the answer of a caller that died
+Wakes|ReachWakesAsked|NeverAsked|reached: a caller that finds the run busy asks for it to be woken
 Custody|Custody|holds|the four rules, a fact a probe can find
 Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
 Custody|CustodyDies|holds|the same and a fifth, callers die: no run ends on what a dead one knew and that is gone
