@@ -40,7 +40,7 @@ DeadEndGitHubSilent` (the last word is the `.cfg` name; leave it out for
 | Configuration | What it checks | Recorded result |
 | --- | --- | --- |
 | `GitHubHandoff.cfg` | The code as written; two returns, GitHub may fail anywhere, processes may die, wrong account possible. Rules: `TypeOK`, `ConvertedAtMostOnce`, `CancelledStaysCancelled`, `InstallationCheckedBeforeToken`, `RefusedReturnLeavesRun`, `AppReadyNeverStranded`, `ExpiredHandoffNeverStranded`, `LaterStepsNeverStranded`, `WrongAccountNeverStranded`, `NoDeadEnd`, `RestartWithoutWaiting`, `TimersNeverRescue`, `NothingStoredAfterCancel`, `ExpiryWrittenByTheStep` | No error. 170,218 states, depth 48, 8 s |
-| `NoDeadEndOneAtATime.cfg` | The code as written with none of the findings' triggers: one request at a time, GitHub fails only while a return is handled, right account, no process dies. Rule: `NoDeadEnd` | No error. 338 states |
+| `NoDeadEndOneAtATime.cfg` | The code as written with none of the findings' triggers: one request at a time, GitHub fails only while a return is handled, right account, no process dies. Rule: `NoDeadEnd` | No error. 287 states, depth 30 |
 | `DeadEndGitHubSilent.cfg` | The code as written; `AppReadyNeverStranded` | No error: `prepare-app` is replay `read-only`, so an `uncertain` app step runs again |
 | `DeadEndReplayedReturn.cfg` | The code as written; `AppReadyNeverStranded`, `RefusedReturnLeavesRun` | No error: the replayed return is refused and the route does not advance the run (`github-runtime.ts:1474`); the first return alone moves it on. Should the app step become `uncertain` another way, `prepare-app` is replay `read-only` and runs again |
 | `DeadEndExpiry.cfg` | The code as written; `ExpiredHandoffNeverStranded`, `ExpiryWrittenByTheStep` | No error: the step that finds the hand-off expired writes phase `uncertain` (or a new hour) even when the page was served after it read the record, and "Start a new registration" is offered |
@@ -48,13 +48,13 @@ DeadEndGitHubSilent` (the last word is the `.cfg` name; leave it out for
 | `DeadEndWrongAccount.cfg` | The code as written; `WrongAccountNeverStranded` | No error: an app stored under another account fails the owner check, and "Start a new registration" replaces it, recording the orphaned app (`github.ts:822-878`) |
 | `RestartAtOnce.cfg` | The code as written, widest surroundings; `RestartWithoutWaiting` | No error: a failed return ends its claim (`github.ts:769`) |
 | `CancelStoresNothing.cfg` | The code as written, widest surroundings; `NothingStoredAfterCancel` | No error: every write of an app or an artifact reads the run's record in its transaction (`github.ts:203-214`) |
-| `BrokenAdmit.cfg` | `github.ts:663` without the revision; `ConvertedAtMostOnce` | Violated, as it must be |
-| `BrokenFence.cfg` | `github.ts:689` removed; `CancelledStaysCancelled` | Violated, as it must be |
-| `BrokenSave.cfg` | `github.ts:316-317` removed, with the run check at `319`; `CancelledStaysCancelled` | Violated, as it must be |
-| `BrokenInstallCheck.cfg` | `github.ts:724` removed; `InstallationCheckedBeforeToken` | Violated, as it must be |
-| `BrokenReplay.cfg` | `github.ts:348` removed; `LaterStepsNeverStranded` | Violated, as it must be |
+| `BrokenAdmit.cfg` | `github.ts:712-716` without the revision; `ConvertedAtMostOnce` | Violated, as it must be |
+| `BrokenFence.cfg` | `github.ts:745` removed; `CancelledStaysCancelled` | Violated, as it must be |
+| `BrokenSave.cfg` | `github.ts:316-318` removed, with the run check at `319`; `CancelledStaysCancelled` | Violated, as it must be |
+| `BrokenInstallCheck.cfg` | `github.ts:783` removed; `InstallationCheckedBeforeToken` | Violated, as it must be |
+| `BrokenReplay.cfg` | `github.ts:377` removed; `LaterStepsNeverStranded` | Violated, as it must be |
 | `BrokenRefusal.cfg` | `github-runtime.ts:1474` removed; `RefusedReturnLeavesRun` | Violated, as it must be |
-| `BrokenExpiryRetry.cfg` | `github.ts:428-433` (at the fix commit) removed; `ExpiryWrittenByTheStep` | Violated, as it must be |
+| `BrokenExpiryRetry.cfg` | `github.ts:457-463` removed; `ExpiryWrittenByTheStep` | Violated, as it must be |
 | `BrokenRestart.cfg` | `github.ts:822-828` reduced to phase `uncertain` and no app; `WrongAccountNeverStranded` | Violated, as it must be |
 | `BrokenRelease.cfg` | `github.ts:769` removed; `RestartWithoutWaiting` | Violated, as it must be |
 | `BrokenRunCheck.cfg` | `github.ts:203-214` removed; `NothingStoredAfterCancel` | Violated, as it must be |
@@ -65,10 +65,10 @@ DeadEndGitHubSilent` (the last word is the `.cfg` name; leave it out for
 | Rule | In plain words |
 | --- | --- |
 | `ConvertedAtMostOnce` | For one nonce, `POST /app-manifests/{code}/conversions` is sent at most once. |
-| `CancelledStaysCancelled` | After `cancel()` (`github.ts:843-887`) has committed, the run's record stays `cancelled`, a cancelled setup record keeps its phase and app, and no app, installation or connection artifact is written. |
-| `InstallationCheckedBeforeToken` | The installation artifact, and so the installation a token is minted for, is one that `checkInstallation` (`github.ts:888-920`) accepted. |
+| `CancelledStaysCancelled` | After `cancel()` (`github.ts:927-971`) has committed, the run's record stays `cancelled`, a cancelled setup record keeps its phase and app, and no app, installation or connection artifact is written. |
+| `InstallationCheckedBeforeToken` | The installation artifact, and so the installation a token is minted for, is one that `checkInstallation` (`github.ts:972-1004`) accepted. |
 | `RefusedReturnLeavesRun` | A return that `callback()` refuses (`GitHubCallbackRefused`: wrong or consumed state, admission lost to another return, hand-off already past its installation return) does not make the engine run a step. The route answers 409 and the run stays as it was. |
-| `ExpiryWrittenByTheStep` | When `prepare()` finds the registration hand-off's hour over (`github.ts:409-428`), the step that found it moves the hand-off on, even when the record moved since `prepare()` read it: step `prepare-app` never settles `uncertain` with the hand-off still an expired `registration`. An action property. |
+| `ExpiryWrittenByTheStep` | When `prepare()` finds the registration hand-off's hour over (`github.ts:438-456`), the step that found it moves the hand-off on, even when the record moved since `prepare()` read it: step `prepare-app` never settles `uncertain` with the hand-off still an expired `registration`. An action property. |
 | `NoDeadEnd` | While the run is active and not connected, some request, return or step other than Cancel can still change something. The four `...NeverStranded` rules are its parts for the four findings. |
 | `RestartWithoutWaiting` | Once a return that wrote `uncertain` has ended, it leaves no claim on the setup key: "Start a new registration" goes through at once, not after the 60-second claim lapses. |
 | `NothingStoredAfterCancel` | Once the run's cancel (`commands.ts`, the first of the two cancel transactions) has committed, no app is written into the setup record and no app, installation or connection artifact is written. An action property. |
@@ -159,8 +159,8 @@ GitHub; the hour ends; `prepare()` reads; `human()` writes `handoffIssued`;
 `prepare()` writes and conflicts.
 
 Fixed: `prepare()` catches `PersistenceConflict` on its expiry write and
-starts again from its reads, at most twice (`github.ts:428-433` at the fix
-commit), as the creation transaction does. Reading again it finds
+starts again from its reads, at most twice (`github.ts:457-463`),
+as the creation transaction does. Reading again it finds
 `handoffIssued` and writes phase `uncertain`, nonce `consumed`, so "Start a
 new registration" is offered. `DeadEndExpiry.cfg` checks
 `ExpiryWrittenByTheStep` with `ExpiredHandoffNeverStranded`, and
@@ -216,12 +216,12 @@ runtime's routes.
 ### What Cancel does afterwards
 
 Replayed for findings 1 and 2: after Cancel, `cancel()` leaves the setup
-record `cancelled` and not `restartable` (`github.ts:858-871`), the next
+record `cancelled` and not `restartable` (`github.ts:942-958`), the next
 run's `prepare()` throws "GitHub setup requires reconciliation"
-(`github.ts:437-441`), and that run is `uncertain` at once with a recovery
+(`github.ts:480-484`), and that run is `uncertain` at once with a recovery
 page that fails. Finding 4 takes the same path (not replayed). After finding
 3 the next run completed the app step from the saved artifact. The refusal
-itself is intended (`tests/github-children.test.ts:436-450`); together with
+itself is intended (`tests/github-children.test.ts:509-524`); together with
 a dead end it blocks the account until the configuration changes.
 
 ### Replays
@@ -260,23 +260,23 @@ not in the repo.
 ## Broken variants
 
 Each removes one check through a constant and must fail. Paths are TLC's
-shortest.
+shortest, and the starting state is not counted as a step.
 
 | Configuration | Constant = FALSE | Code | What TLC finds |
 | --- | --- | --- | --- |
-| `BrokenAdmit.cfg` | `AdmitComparesRevision` | `github.ts:663` | Two deliveries of one return both pass `read()`. The first claims the fence, writes `converting` and converts the code. Its 60-second claim lapses. The second claims the fence, its put is no longer compared with the revision it read, and it converts the code again. 11 steps |
-| `BrokenFence.cfg` | `AppReadyAssertsFence` | `github.ts:689` | A return has stored the app. The person cancels; `cancel()` marks both records `cancelled` and ends the fence. The return's last transaction writes `app-ready` over `cancelled`. 10 steps |
-| `BrokenSave.cfg` | `SaveChecksCancelled`, and `StoreChecksRun`, which refuses the same writes since the hand-off is cancelled only after the run | `github.ts:316-317`, `319` | `prepare()` has read the stored app. The person cancels and `cancel()` commits. `saveArtifact` writes the app artifact afterwards. 11 steps |
-| `BrokenInstallCheck.cfg` | `ReturnChecksInstallation` | `github.ts:724` | A return carries an installation id GitHub would reject; it is recorded as `installed` with an installation artifact. 13 steps |
-| `BrokenReplay.cfg` | `RerunUncertain = {}` | `github.ts:348` | The app is created, confirmed and stored, and the app step completes. The engine runs `authorize-installation`; GitHub does not answer `verifyApp`, the step is `uncertain`, and the engine never runs it again. 12 steps |
-| `BrokenRefusal.cfg` | `RefusalLeavesRun` | `github-runtime.ts:1474` | The engine prepares the hand-off. A return whose state is not the current nonce arrives and is refused; the route advances the run and the engine starts the app step. 4 steps |
-| `BrokenRestart.cfg` | `RestartReplacesForeignApp` | `github.ts:822-828` | You create the app under another account; the return stores it, `verifyApp` rejects its owner and the catch block writes `uncertain`; the app step runs again and fails again; "Start a new registration" refuses because an app is stored. 11 steps |
-| `BrokenRelease.cfg` | `ReturnReleasesClaim` | `github.ts:769` | A return is admitted and GitHub does not answer the conversion; the catch block writes `uncertain` and the return ends with its claim still live. 8 steps |
-| `BrokenRunCheck.cfg` | `StoreChecksRun` | `github.ts:203-214` | A return is admitted; you cancel and the run's cancel commits; the conversion answers and the app is stored in the setup record before the hand-off's cancel. 9 steps |
-| `BrokenExpiryRetry.cfg` | `ExpiryRetriesOnConflict` | `github.ts:428-433` (at the fix commit) | The engine prepares the hand-off and runs the app step again; `prepare()` reads `registration`, page not shown. The person opens the page and `human()` writes `handoffIssued`. The hour ends. `prepare()` writes with the revision it read, gets `PersistenceConflict`, and the step settles `uncertain` with the hand-off still an expired `registration`. 8 steps |
+| `BrokenAdmit.cfg` | `AdmitComparesRevision` | `github.ts:712-716` | Two deliveries of one return both pass `read()`. The first claims the fence, writes `converting` and converts the code. Its 60-second claim lapses. The second claims the fence, its put is no longer compared with the revision it read, and it converts the code again. 11 steps |
+| `BrokenFence.cfg` | `AppReadyAssertsFence` | `github.ts:745` | A return has stored the app. The person cancels; `cancel()` marks both records `cancelled` and ends the fence. The return's last transaction writes `app-ready` over `cancelled`. 10 steps |
+| `BrokenSave.cfg` | `SaveChecksCancelled`, and `StoreChecksRun`, which refuses the same writes since the hand-off is cancelled only after the run | `github.ts:316-318`, `319` | `prepare()` has read the stored app. The person cancels and `cancel()` commits. `saveArtifact` writes the app artifact afterwards. 11 steps |
+| `BrokenInstallCheck.cfg` | `ReturnChecksInstallation` | `github.ts:783` | A return carries an installation id GitHub would reject; it is recorded as `installed` with an installation artifact. 13 steps |
+| `BrokenReplay.cfg` | `RerunUncertain = {}` | `github.ts:377` | The app is created, confirmed and stored, and the app step completes. The engine runs `authorize-installation`; GitHub does not answer `verifyApp`, the step is `uncertain`, and the engine never runs it again. 12 steps |
+| `BrokenRefusal.cfg` | `RefusalLeavesRun` | `github-runtime.ts:1474` | The engine prepares the hand-off. A return whose state is not the current nonce arrives and is refused; the route advances the run and the engine starts the app step. 3 steps |
+| `BrokenRestart.cfg` | `RestartReplacesForeignApp` | `github.ts:822-828` | You create the app under another account; the return stores it, `verifyApp` rejects its owner and the catch block writes `uncertain`; the app step runs again and fails again; "Start a new registration" refuses because an app is stored. 10 steps |
+| `BrokenRelease.cfg` | `ReturnReleasesClaim` | `github.ts:769` | A return is admitted and GitHub does not answer the conversion; the catch block writes `uncertain` and the return ends with its claim still live. 7 steps |
+| `BrokenRunCheck.cfg` | `StoreChecksRun` | `github.ts:203-214` | A return is admitted; you cancel and the run's cancel commits; the conversion answers and the app is stored in the setup record before the hand-off's cancel. 8 steps |
+| `BrokenExpiryRetry.cfg` | `ExpiryRetriesOnConflict` | `github.ts:457-463` | The engine prepares the hand-off and runs the app step again; `prepare()` reads `registration`, page not shown. The person opens the page and `human()` writes `handoffIssued`. The hour ends. `prepare()` writes with the revision it read, gets `PersistenceConflict`, and the step settles `uncertain` with the hand-off still an expired `registration`. 7 steps |
 
 In the `BrokenFence` and `BrokenSave` paths the cancel must land between an
-`authorize` call (`github.ts:687`, `285`) and the transaction after it. The
+`authorize` call (`github.ts:743`, and `313` for `BrokenSave`) and the transaction after it. The
 model allows that; see Assumptions.
 
 ## Model and code
@@ -285,60 +285,69 @@ One action is one store transaction, or one GitHub call together with the
 transaction that follows it. Whatever an awaited call separates in the code
 is a separate action.
 
+An action that ends a step of the engine joins more. The transaction that
+settles the step (`Settle`, `commands.ts:1083-1135`) goes with what the handler
+wrote before it, and in `AppConfirmed` and `TokenStored` so does the engine's
+`verify`, which calls GitHub between the two. So the model has no state in which
+an artifact is saved and its step not settled yet, and nothing that another
+request does in between. `AppCheckUnanswered` has the ending where the app
+artifact is saved and `verify` then gets no answer. For the connection artifact
+that ending is not modelled.
+
 | Action | Code |
 | --- | --- |
-| `StepStarts` | `commands.ts:640-869` (step state check `799-805`, run lease `822-826`); for `prepare-app` also the reads at `github.ts:381-392` |
-| `HandoffPrepared` | `github.ts:430-474` |
-| `AppConfirmed` | `github.ts:393-401`, `284-295`, engine verify `344-372`; step state written at `commands.ts:919-967` |
-| `AppCheckUnanswered` | `github.ts:394` or `352` throws (`230-238`, `257-264`); `commands.ts:891-894` |
-| `HandoffLapsed` | `github.ts:403-422`; at the fix commit `409-436`, with the retry on `PersistenceConflict` at `428-433` (`ExpiryRetriesOnConflict`, the field `eng.tries` counts `admissionAttempt`) |
-| `StepStillWaiting`, `StepMarkedUnclear` | `github.ts:423-429` |
-| `AppStepRefused` | `github.ts:390-391`, `433-434`, `289-290` |
-| `InstallHandoffPrepared` | `github.ts:476-529` |
-| `InstallConfirmed` | `github.ts:484-489`, engine verify `353-358` |
-| `InstallStepRefused` | `github.ts:483`, `497-498` |
-| `TokenStored` | `github.ts:921-977` |
-| `AccessStepRefused` | `github.ts:933-967`, `289-290` |
-| `PageOpens` | `github-runtime.ts:969-1052`, `1527`; `github.ts:531-545` |
-| `PageRenders` | `github.ts:546-581`; `github-runtime.ts:1521-1532` |
-| `PageFails` | `github.ts:548-559`; `github-runtime.ts:1495-1511` |
-| `ReturnArrives` | `github-runtime.ts:1467-1469`; `github.ts:631-642` |
-| `ReturnAdmitted`, `ReturnRefused` | `github.ts:643-666` (at the fix commit `663-681`; a lost admission throws `GitHubCallbackRefused`, `678-680`) |
+| `StepStarts` | `commands.ts:757-1015` (step state check `927-937`, run lease `964-968`); for `prepare-app` also the reads at `github.ts:415-427` |
+| `HandoffPrepared` | `github.ts:473-517` |
+| `AppConfirmed` | `github.ts:428-437`, `312-324`, engine verify `379-408`; step state written at `commands.ts:1083-1135` |
+| `AppCheckUnanswered` | `github.ts:429` or `387` throws (`238-268`, `276-293`); `commands.ts:1055-1058` |
+| `HandoffLapsed` | `github.ts:438-465`, with the retry on `PersistenceConflict` at `457-463` (`ExpiryRetriesOnConflict`, the field `eng.tries` counts `admissionAttempt`) |
+| `StepStillWaiting`, `StepMarkedUnclear` | `github.ts:466-472` |
+| `AppStepRefused` | `github.ts:425-426`, `476-477`, `316-319` |
+| `InstallHandoffPrepared` | `github.ts:519-572` |
+| `InstallConfirmed` | `github.ts:527-532`, engine verify `388-393` |
+| `InstallStepRefused` | `github.ts:526`, `540-541` |
+| `TokenStored` | `github.ts:1005-1061` |
+| `AccessStepRefused` | `github.ts:1017-1053`, `316-319` |
+| `PageOpens` | `github-runtime.ts:970-1053`, `1499`; `github.ts:574-588` |
+| `PageRenders` | `github.ts:589-629`; `github-runtime.ts:1525-1536` |
+| `PageFails` | `github.ts:590-602`; `github-runtime.ts:1499-1515` |
+| `ReturnArrives` | `github-runtime.ts:1468-1470`; `github.ts:680-691` |
+| `ReturnAdmitted`, `ReturnRefused` | `github.ts:693-721` (a lost admission throws `GitHubCallbackRefused`, `719-721`) |
 | `RefusalAnswered` | `github-runtime.ts:1471-1475`: no `advance` after `GitHubCallbackRefused`; with `RefusalLeavesRun = FALSE`, `advance` (`github-runtime.ts:1538-1552`) |
-| `DuplicateReturnRefused` | `github.ts:638-647` and `729-730` (at the fix commit) throw `GitHubCallbackRefused`; then `RefusalAnswered`. In `Next` only, not in `Acts` |
+| `DuplicateReturnRefused` | `github.ts:680-689` and `775-776` throw `GitHubCallbackRefused`; then `RefusalAnswered`. In `Next` only, not in `Acts` |
 | `ConversionSaved` | `github.ts:722-741`; with the run cancelled the run check (`734`) throws and the catch block (`753-771`) runs |
 | `ConversionDropped` | `github.ts:733`, `753-759` |
 | `ConversionFails` | `github.ts:722-730`, `753-771` |
 | `CatchWrites` | `github.ts:753-771`: `uncertain` under the fence, and the return's claim ended (`769`) |
 | `AppVerified` | `github.ts:742-752` |
 | `AppVerifyFails` | `github.ts:742`, `753-771` |
-| `InstallReturnArrives` | `github-runtime.ts:889-902`; `github.ts:70-99`, `631-642`, `716-723` |
+| `InstallReturnArrives` | `github-runtime.ts:889-902`; `github.ts:73-102`, `680-691`, `775-782` |
 | `InstallReturnRecorded` | `github.ts:785-808`, run check `786` |
-| `InstallReturnRefused` | `github.ts:724` (`888-920`), `726-731` |
-| `RecoveryStarts` | `github-runtime.ts:1220-1283`; `github.ts:798-807` |
-| `RecoveryStoresApp` | `github-runtime.ts:1286-1335`; `github.ts:881-923`, run check `916` |
-| `RecoveryFails` | `github.ts:827-830`, `834-838` |
-| `RecoveryReleasesStep` | `github-runtime.ts:1337-1419` |
-| `RegistrationRestarted` | `github-runtime.ts:1339-1419` with `github.ts:822-878` (`restartable`, `RestartPhase`, `RestartApp`); the run claim at `github-runtime.ts:1365-1369` waits for the engine's (`commands.ts:964-968`) |
-| `YouCancel` | `commands.ts:419-444` |
-| `CancelReachesHandoff` | `github-runtime.ts:903-923`; `github.ts:843-887` |
-| `HandoffExpires` | `expires` set at `github.ts:417`, `453`, `789`; read at `405`, `533`, `640` |
-| `InstallHandoffExpires` | `expires` set at `github.ts:505`; read at `501`, `533`, `640` |
-| `ClaimLapses` | `github.ts:707-711`; `persistence/index.ts:399-456` |
+| `InstallReturnRefused` | `github.ts:783` (`972-1004`), `785-791` |
+| `RecoveryStarts` | `github-runtime.ts:1221-1284`; `github.ts:881-890` |
+| `RecoveryStoresApp` | `github-runtime.ts:1285-1337`; `github.ts:881-923`, run check `916` |
+| `RecoveryFails` | `github.ts:904-913`, `915-923` |
+| `RecoveryReleasesStep` | `github-runtime.ts:1338-1420` |
+| `RegistrationRestarted` | `github-runtime.ts:1340-1420` with `github.ts:822-878` (`restartable`, `RestartPhase`, `RestartApp`); the run claim at `github-runtime.ts:1365-1369` waits for the engine's (`commands.ts:964-968`) |
+| `YouCancel` | `commands.ts:443-473` |
+| `CancelReachesHandoff` | `github-runtime.ts:904-924`; `github.ts:927-971` |
+| `HandoffExpires` | `expires` set at `github.ts:453`, `496`, `872`; read at `440`, `576`, `690` |
+| `InstallHandoffExpires` | `expires` set at `github.ts:548`; read at `544`, `576`, `690` |
+| `ClaimLapses` | `github.ts:707-711`; `persistence/index.ts:403-444` |
 | `ReturnDies`, `RecoveryDies` | The process dies between two awaited calls |
 | `Done` | Nothing; lets TLC end in a finished state |
 
 | Variable | Code |
 | --- | --- |
-| `run` | Run record `status` (`commands.ts:437-441`, `932-936`) |
-| `step` | Node records of `prepare-app`, `authorize-installation`, `verify-access` (`commands.ts:955-967`). `open` stands for every state the engine may run |
-| `eng` | The command in flight (`commands.ts:822-869`) and what `prepare()` read (`github.ts:381-392`) |
-| `setup`, `issued`, `app` | `State.phase`, `handoffIssued`, `app` of the record `github-setup:{scope}` (`github.ts:27-49`, `175-181`). The `orphaned` list a restart writes is not modelled |
+| `run` | Run record `status` (`commands.ts:461-465`, `1096-1100`) |
+| `step` | Node records of `prepare-app`, `authorize-installation`, `verify-access` (`commands.ts:1119-1135`). `open` stands for every state the engine may run |
+| `eng` | The command in flight (`commands.ts:964-1015`) and what `prepare()` read (`github.ts:415-427`) |
+| `setup`, `issued`, `app` | `State.phase`, `handoffIssued`, `app` of the record `github-setup:{scope}` (`github.ts:29-49`, `178-184`). The `orphaned` list a restart writes is not modelled |
 | `expired`, `instExpired` | `State.expires` compared with the clock |
-| `claim` | Row of `ceremony_claims` for the setup key (`persistence/index.ts:142-145`) |
-| `local` | The record `github:{runId}` (`github.ts:168-174`). `shared` means it carries `sharedSetup`, so `read()` returns the setup record (`github.ts:194-209`) |
-| `appArt`, `instArt`, `token` | Artifact records (`github.ts:47-54`, `182-193`) |
-| `ret`, `page`, `rec` | Where a `callback()`, a `human()` and a recovery request stand between their transactions. `...Stale` means the record moved since the request read it, so its compare-and-set fails (`persistence/index.ts:223-243`). `ret[c].old` is bookkeeping: the return was admitted for a nonce a restart has replaced, so its conversion does not count for `ConvertedAtMostOnce` |
+| `claim` | Row of `ceremony_claims` for the setup key (`persistence/index.ts:208-211`) |
+| `local` | The record `github:{runId}` (`github.ts:171-177`). `shared` means it carries `sharedSetup`, so `read()` returns the setup record (`github.ts:222-237`) |
+| `appArt`, `instArt`, `token` | Artifact records (`github.ts:50-57`, `185-196`) |
+| `ret`, `page`, `rec` | Where a `callback()`, a `human()` and a recovery request stand between their transactions. `...Stale` means the record moved since the request read it, so its compare-and-set fails (`persistence/index.ts:349-364`). `ret[c].old` is bookkeeping: the return was admitted for a nonce a restart has replaced, so its conversion does not count for `ConvertedAtMostOnce` |
 | `converted`, `created`, `haveRight`, `frozen`, `deadSeen`, `refusedMoved` | Bookkeeping for the rules; not in the code |
 
 ## Bounds
@@ -356,25 +365,26 @@ is a separate action.
 ## Assumptions
 
 - A store transaction is atomic and serial against the others
-  (`persistence/index.ts:322-362`).
+  (`persistence/index.ts:489-530`, `739-766`).
 - GitHub converts a manifest code once.
-- `authorize` (`github-runtime.ts:346-357`) is not a guard in the model: a
+- `authorize` (`github-runtime.ts:347-358`) is not a guard in the model: a
   request may have passed it just before a cancel lands. The model therefore
   allows more than is likely, never less.
-- The engine behaves as `commands.ts` reads: an `uncertain` or `complete`
-  step is not run again, and a step's state is written only while the run
-  is active and the lease holds.
+- The engine behaves as `commands.ts` reads: a `complete` step is not run
+  again, an `uncertain` one only when its operation is registered replay
+  `read-only`, and a step's state is written only while the run is active
+  and the lease holds.
 - For recovery the person has only the apps this flow made them create.
 
 ## Left out
 
 - Several runs that share one setup record: subscribers, the 32-run limit,
-  `activeSetupSubscriber` (`github.ts:591-630`), the `restartable` flag.
-- Artifacts and tokens expiring, and `revalidate` (`commands.ts:446-548`).
-- An engine worker dying and the lease takeover (`commands.ts:694-770`).
+  `activeSetupSubscriber` (`github.ts:639-678`), the `restartable` flag.
+- Artifacts and tokens expiring, and `revalidate` (`commands.ts:546-665`).
+- An engine worker dying and the lease takeover (`commands.ts:811-899`).
 - A configured app (`options.app`) and configuration rotation.
 - Scope, origin, account and URL checks, the recovery ticket and collector
-  (`github-runtime.ts:1244-1335`), and the routing record of the
+  (`github-runtime.ts:1245-1337`), and the routing record of the
   installation return beyond "the return reaches the run".
 - Cancel after the connection is complete.
 - GitHub-side changes after a return, such as uninstalling the app.
@@ -402,7 +412,7 @@ it shows none of the findings.
 ## Sync
 
 The model describes these files at commit
-`2eed4a05901ef745f53e9fc9a615dcb892b033bb`:
+`8c5e3baf793917d3192431731219d90d6c244328`:
 
 - `src/server/recipes/github.ts`: all of `AsyncGitHubChildren`
 - `src/server/github-runtime.ts`: `childOptions.authorize`, `humanReturn`,

@@ -33,14 +33,14 @@ CONSTANTS
                             \*   (FALSE only in Chart.cfg, to draw the flow one request at a time)
 
   \* --- the code as written is TRUE; FALSE removes one check (see Broken*.cfg) ---
-  AdmitComparesRevision,    \* github.ts:673  put(callbackKey, ..., record.revision)
-  AppReadyAssertsFence,     \* github.ts:702  assertFence before "app-ready" is written
-  SaveChecksCancelled,      \* github.ts:289-290  saveArtifact refuses a cancelled run
-  ReturnChecksInstallation, \* github.ts:737  checkInstallation before the installation is recorded
-  RerunUncertain,           \* github.ts:348  the steps registered replay "read-only": the engine runs
+  AdmitComparesRevision,    \* github.ts:712-716  put(callbackKey, ..., record.revision)
+  AppReadyAssertsFence,     \* github.ts:745  assertFence before "app-ready" is written
+  SaveChecksCancelled,      \* github.ts:316-318  saveArtifact refuses a cancelled run
+  ReturnChecksInstallation, \* github.ts:783  checkInstallation before the installation is recorded
+  RerunUncertain,           \* github.ts:377  the steps registered replay "read-only": the engine runs
                             \*   such a step again from "uncertain" (commands.ts:927-937)
   RefusalLeavesRun,         \* github-runtime.ts:1474  the return route does not advance the run after
-                            \*   a refused return (GitHubCallbackRefused, github.ts:647, 678, 730)
+                            \*   a refused return (GitHubCallbackRefused, github.ts:689, 719-721, 776)
   ExpiryRetriesOnConflict,  \* github.ts:457-463  prepare() reads the record again when its expiry
                             \*   write meets PersistenceConflict
   RestartReplacesForeignApp,\* github.ts:822-828  restartRegistration() takes the phases "uncertain"
@@ -57,20 +57,20 @@ VARIABLES
                 \*   "open" = pending, awaiting-human, verifying or failed: the engine may run it
   eng,          \* the step the engine is running now, with what prepare() read
 
-  \* the shared setup record  handoff github-setup:{scope}  (github.ts:175-181)
+  \* the shared setup record  handoff github-setup:{scope}  (github.ts:178-184)
   setup,        \* phase: "none" | "registration" | "converting" | "uncertain" | "app-ready" | "cancelled"
   issued,       \* handoffIssued: a hand-off page carrying the current nonce was rendered
   expired,      \* the registration hand-off's hour has passed (expires <= now)
   app,          \* the app and private key the record holds: "none" | "right" | "wrong"
                 \*   "wrong" = an app of another account than the chosen one; verifyApp
-                \*   (github.ts:248-265) rejects it every time
+                \*   (github.ts:276-293) rejects it every time
   claim,        \* returns holding the live fence on the setup key; {} when none
 
-  \* the run's own record  handoff github:{runId}  (github.ts:168-174)
+  \* the run's own record  handoff github:{runId}  (github.ts:171-177)
   local,        \* "none" | "shared" (points at the setup record) | "installation" | "installed" | "cancelled"
   instExpired,  \* the installation hand-off's hour has passed
 
-  \* artifacts (github.ts:182-193, 284-295)
+  \* artifacts (github.ts:185-196, 312-324)
   appArt,       \* app artifact saved
   instArt,      \* installation artifact: "none" | "good" | "bad"
   token,        \* connection artifact with a token: "none" | "good" | "bad"
@@ -101,7 +101,7 @@ Idle == [node |-> "none", sPhase |-> "none", sApp |-> "none", sIssued |-> FALSE,
 \* current one (bookkeeping for ConvertedAtMostOnce only).
 RetIdle == [pc |-> "idle", id |-> "none", old |-> FALSE]
 
-\* The phase read() returns (github.ts:194-209): the setup record while the
+\* The phase read() returns (github.ts:222-237): the setup record while the
 \* run points at it, the run's own record afterwards.
 Phase == IF local = "shared" THEN setup ELSE local
 
@@ -151,7 +151,7 @@ Init ==
 
 (***************************************************************************)
 (* Every put to a record moves its revision on (persistence/index.ts:      *)
-(* 345-360).  A request that read the record earlier and writes with the   *)
+(* 349-364).  A request that read the record earlier and writes with the   *)
 (* revision it read then gets PersistenceConflict.  The model keeps no     *)
 (* numbers: a writer marks the readers still holding the old revision.     *)
 (***************************************************************************)
@@ -161,7 +161,7 @@ StaleInst(r) == [c \in Returns |->
                    IF r[c].pc = "instRead" THEN [r[c] EXCEPT !.pc = "instStale"] ELSE r[c]]
 StaleEng == IF eng.node = "app" THEN [eng EXCEPT !.fresh = FALSE] ELSE eng
 StaleRec == IF rec = "read" THEN "stale" ELSE rec
-\* The page handler compares the nonce it read, not the revision (github.ts:560-565).
+\* The page handler compares the nonce it read, not the revision (github.ts:597-602).
 StalePage == IF page = "open" THEN "stale" ELSE page
 
 \* The engine's last transaction writes the step's state only while the run
@@ -178,17 +178,17 @@ RunRefuses == StoreChecksRun /\ run = "cancelled"
 (***************************************************************************)
 (* THE RUN ENGINE RUNS A STEP.  commands.ts:757-1255.                      *)
 (* Anyone may ask for it at any time: the connection page (teaching.tsx:   *)
-(* 1733-1757), the assistant's advance tool, and the return and hand-off   *)
+(* 1765-1790), the assistant's advance tool, and the return and hand-off   *)
 (* routes themselves (github-runtime.ts:1475, 1489, 1500), each under a    *)
 (* new command id.  The return route asks for it after a return that       *)
 (* failed once admitted or arrived after the hour, never after a refused   *)
 (* return (RefusalAnswered).  A step marked "complete" is                  *)
 (* never run again; one marked "uncertain" is run again only when its      *)
 (* operation is registered replay "read-only" (commands.ts:927-937), which *)
-(* all three are (github.ts:348).                                          *)
+(* all three are (github.ts:377).                                          *)
 (***************************************************************************)
 \* What the engine holds when it starts step n: prepare() reads the
-\* artifact and the hand-off first (github.ts:387-398).
+\* artifact and the hand-off first (github.ts:416-427).
 Start(n) == [node |-> n,
              sPhase |-> IF n = "app" THEN Phase ELSE "none",
              sApp |-> IF n # "app" THEN "none"
@@ -242,9 +242,9 @@ RerunMoves(n) ==
     \/ InstallConfirmedOn(e) /\ instArt = "good"
     \/ TokenStoredOn(e)
 
-\* --- step "app": prepare(), github.ts:382-481 ---
+\* --- step "app": prepare(), github.ts:411-518 ---
 
-\* First time: create the setup record and the run's pointer to it. github.ts:436-480
+\* First time: create the setup record and the run's pointer to it. github.ts:473-517
 HandoffPrepared ==
   /\ HandoffPreparedOn(eng)
   /\ setup' = "registration" /\ local' = "shared"
@@ -254,7 +254,7 @@ HandoffPrepared ==
                   ret, page, rec, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* An app is known: verify it with GitHub, save the artifact, then the
-\* engine's own verify passes. github.ts:399-407, 284-295, 350-378
+\* engine's own verify passes. github.ts:428-437, 312-324, 379-408
 AppConfirmed ==
   /\ AppConfirmedOn(eng)
   /\ appArt' = TRUE
@@ -263,8 +263,8 @@ AppConfirmed ==
                   instExpired, instArt, token, ret, page, rec, converted,
                   created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* GitHub does not answer verifyApp (github.ts:400), or the engine's verify
-\* after the artifact was saved (github.ts:358), or verifyApp rejects an app
+\* GitHub does not answer verifyApp (github.ts:429), or the engine's verify
+\* after the artifact was saved (github.ts:387), or verifyApp rejects an app
 \* of another account.  prepare() throws and the engine records "uncertain"
 \* (commands.ts:1055-1058).
 AppCheckUnanswered ==
@@ -279,14 +279,14 @@ AppCheckUnanswered ==
                   instExpired, instArt, token, ret, page, rec, converted,
                   created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* The registration hand-off's hour is over. github.ts:409-436
+\* The registration hand-off's hour is over. github.ts:438-465
 \*   page was rendered  -> "uncertain", nonce consumed (an app may exist)
 \*   page never rendered -> a new nonce and a new hour
-\* The put uses the revision prepare() read (github.ts:426).  If the record
+\* The put uses the revision prepare() read (github.ts:455).  If the record
 \* moved since, PersistenceConflict makes prepare() start again from its
-\* reads (github.ts:428-432), at most twice (admissionAttempt < 2); then the
+\* reads (github.ts:457-463), at most twice (admissionAttempt < 2); then the
 \* exception leaves prepare() and the step becomes "uncertain".  Starting
-\* again is one action: the failed put and the reads at github.ts:386-393
+\* again is one action: the failed put and the reads at github.ts:415-422
 \* change nothing another request can see.
 \* With ExpiryRetriesOnConflict = FALSE the conflict always leaves prepare().
 HandoffLapsed ==
@@ -308,7 +308,7 @@ HandoffLapsed ==
   /\ UNCHANGED << run, issued, app, claim, local, instExpired, appArt,
                   instArt, token, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* Nothing to do but wait for you. github.ts:429-435 -> "awaiting-human"
+\* Nothing to do but wait for you. github.ts:466-472 -> "awaiting-human"
 StepStillWaiting ==
   /\ StepStillWaitingOn(eng)
   /\ Settle("app", "open")
@@ -316,7 +316,7 @@ StepStillWaiting ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* prepare() saw "converting" or "uncertain" and no app. github.ts:429-435 -> "uncertain"
+\* prepare() saw "converting" or "uncertain" and no app. github.ts:466-472 -> "uncertain"
 StepMarkedUnclear ==
   /\ eng.node = "app" /\ eng.sApp = "none" /\ eng.sPhase \in {"converting", "uncertain"}
   /\ Settle("app", "uncertain")
@@ -324,7 +324,7 @@ StepMarkedUnclear ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* prepare() throws because the run was cancelled. github.ts:396-397, 439-440, 289-290,
+\* prepare() throws because the run was cancelled. github.ts:425-426, 476-477, 316-318,
 \* and the run check in saveArtifact (github.ts:319)
 AppStepRefused ==
   /\ eng.node = "app"
@@ -337,7 +337,7 @@ AppStepRefused ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* --- step "inst": install(), github.ts:482-535 ---
+\* --- step "inst": install(), github.ts:519-572 ---
 
 \* Write the installation hand-off into the run's own record (or keep a
 \* live one).  From here the run no longer points at the setup record.
@@ -351,7 +351,7 @@ InstallHandoffPrepared ==
                   instArt, token, page, rec, converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* The installation artifact exists: done, if the engine's verify accepts
-\* it (checkInstallation again, github.ts:359-364). github.ts:490-495
+\* it (checkInstallation again, github.ts:388-393). github.ts:527-532
 InstallConfirmed ==
   /\ InstallConfirmedOn(eng)
   /\ Settle("inst", IF instArt = "good" THEN "complete" ELSE "uncertain")
@@ -359,8 +359,8 @@ InstallConfirmed ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* install() throws: the run was cancelled (github.ts:503-504), or GitHub
-\* does not answer verifyApp (github.ts:489).
+\* install() throws: the run was cancelled (github.ts:540-541), or GitHub
+\* does not answer verifyApp (github.ts:526).
 InstallStepRefused ==
   /\ eng.node = "inst"
   /\ \/ instArt = "none" /\ local = "cancelled"
@@ -370,10 +370,10 @@ InstallStepRefused ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* --- step "access": verifyAccess(), github.ts:934-990 ---
+\* --- step "access": verifyAccess(), github.ts:1005-1061 ---
 
-\* Check the recorded installation again (939-943), mint the token
-\* (950-963), read the repositories, save the connection artifact (976).
+\* Check the recorded installation again (1017-1021), mint the token
+\* (1028-1041), read the repositories, save the connection artifact (1054-1059).
 TokenStored ==
   /\ TokenStoredOn(eng)
   /\ token' = instArt
@@ -396,11 +396,11 @@ AccessStepRefused ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 (***************************************************************************)
-(* THE HAND-OFF PAGE "Continue at GitHub".  human(), github.ts:537-595,    *)
+(* THE HAND-OFF PAGE "Continue at GitHub".  human(), github.ts:574-637,    *)
 (* behind github-runtime.ts:1499-1536.  The route serves it only for an    *)
 (* active run (github-runtime.ts:1036-1041).                               *)
 (***************************************************************************)
-\* read(), the expiry check, then GET /users/{target}. github.ts:538-551
+\* read(), the expiry check, then GET /users/{target}. github.ts:575-588
 PageOpens ==
   /\ MayStart
   /\ run = "active" /\ page = "idle"
@@ -410,7 +410,7 @@ PageOpens ==
                   local, instExpired, appArt, instArt, token, ret, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* Mark handoffIssued and send the form that posts the manifest. github.ts:552-587
+\* Mark handoffIssued and send the form that posts the manifest. github.ts:589-629
 PageRenders ==
   /\ page = "open" /\ local = "shared" /\ setup = "registration"
   /\ issued' = TRUE /\ page' = "idle"
@@ -419,7 +419,7 @@ PageRenders ==
                   instExpired, appArt, instArt, token, converted, created, haveRight,
                   frozen, deadSeen, refusedMoved >>
 
-\* The hand-off moved on meanwhile (github.ts:554-565), or GitHub did not answer.
+\* The hand-off moved on meanwhile (github.ts:590-602), or GitHub did not answer.
 PageFails ==
   /\ \/ page = "stale"
      \/ page = "open" /\ ~(local = "shared" /\ setup = "registration")
@@ -431,10 +431,10 @@ PageFails ==
 
 (***************************************************************************)
 (* GITHUB SENDS YOU BACK WITH A MANIFEST CODE.  callback(), registration   *)
-(* branch, github.ts:637-728, behind github-runtime.ts:1468-1497.          *)
+(* branch, github.ts:679-774, behind github-runtime.ts:1468-1497.          *)
 (***************************************************************************)
 \* You created the app; the URL carries the current nonce, which only a
-\* rendered page gave you.  read() and the checks at github.ts:638-649.
+\* rendered page gave you.  read() and the checks at github.ts:680-691.
 ReturnArrives(c) ==
   /\ MayStart
   /\ run = "active" /\ ret[c].pc = "idle"
@@ -451,7 +451,7 @@ ReturnArrives(c) ==
 
 \* One transaction claims the fence and consumes the nonce: phase
 \* "converting", nonce "consumed", written with the revision that was read.
-\* github.ts:661-679.  With AdmitComparesRevision = FALSE the put takes
+\* github.ts:703-721.  With AdmitComparesRevision = FALSE the put takes
 \* whatever revision is there, and writes the phase it read over it.
 ReturnAdmitted(c) ==
   /\ \/ ret[c].pc = "regRead"
@@ -482,7 +482,7 @@ RefusalAnswered ==
 
 \* The claim is taken, or the record moved since it was read:
 \* PersistenceConflict, which callback() turns into GitHubCallbackRefused.
-\* github.ts:663-681
+\* github.ts:705-721
 ReturnRefused(c) ==
   /\ \/ ret[c].pc = "regStale" /\ AdmitComparesRevision
      \/ ret[c].pc \in {"regRead", "regStale"} /\ claim # {}
@@ -495,8 +495,8 @@ ReturnRefused(c) ==
 \* A return whose state is not the hand-off's current nonce arrives: the
 \* same return again after another delivery consumed the nonce, or a return
 \* from an earlier hand-off page.  The state check refuses it before
-\* anything is written: read() and github.ts:638-647, or "already consumed"
-\* at github.ts:729-730.  With the code as written this changes nothing,
+\* anything is written: read() and github.ts:680-689, or "already consumed"
+\* at github.ts:775-776.  With the code as written this changes nothing,
 \* so it is left out of Acts: it opens no way forward.
 DuplicateReturnRefused(c) ==
   /\ MayStart
@@ -524,7 +524,7 @@ CatchWrites(c) ==
 Count(c) == IF ret[c].old THEN converted ELSE converted + 1
 
 \* POST /app-manifests/{code}/conversions answers with the app; it is kept
-\* at once, under the fence. github.ts:731-740.  When the run's cancel has
+\* at once, under the fence. github.ts:731-741.  When the run's cancel has
 \* committed, the run check in that transaction (github.ts:734) throws and
 \* the catch block runs instead.
 ConversionSaved(c) ==
@@ -542,7 +542,7 @@ ConversionSaved(c) ==
                   refusedMoved >>
 
 \* The answer came but the fence is gone (cancelled, recovered, or 60 s
-\* over): nothing is written. github.ts:691, 712-716
+\* over): nothing is written. github.ts:733, 753-759
 ConversionDropped(c) ==
   /\ ret[c].pc = "admitted" /\ claim # {c}
   /\ converted' = Count(c)
@@ -551,7 +551,7 @@ ConversionDropped(c) ==
                   local, instExpired, appArt, instArt, token, page, rec,
                   created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* The conversion throws: no answer, or an answer that cannot be used. github.ts:710-725
+\* The conversion throws: no answer, or an answer that cannot be used. github.ts:723-730, 753-771
 ConversionFails(c) ==
   /\ GitHubFailsInReturn
   /\ ret[c].pc = "admitted"
@@ -561,7 +561,7 @@ ConversionFails(c) ==
                   instExpired, appArt, instArt, token, page, created, haveRight, frozen,
                   deadSeen, refusedMoved >>
 
-\* verifyApp passes; "app-ready" is written under the fence. github.ts:699-709
+\* verifyApp passes; "app-ready" is written under the fence. github.ts:742-752
 AppVerified(c) ==
   /\ ret[c].pc = "saved" /\ created = "right"
   /\ IF claim = {c} \/ ~AppReadyAssertsFence
@@ -575,7 +575,7 @@ AppVerified(c) ==
                   created, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* verifyApp throws after the app was kept: no answer, or the app belongs
-\* to another account. github.ts:699, 710-725
+\* to another account. github.ts:742, 753-771
 AppVerifyFails(c) ==
   /\ GitHubFailsInReturn \/ created = "wrong"
   /\ ret[c].pc = "saved"
@@ -595,8 +595,8 @@ ReturnDies(c) ==
 
 (***************************************************************************)
 (* GITHUB SENDS YOU BACK AFTER THE INSTALLATION.  callback(), installation *)
-(* branch, github.ts:729-761, reached through the installation-return      *)
-(* route (github.ts:70-99, github-runtime.ts:889-902).                     *)
+(* branch, github.ts:775-808, reached through the installation-return      *)
+(* route (github.ts:73-102, github-runtime.ts:889-902).                    *)
 (***************************************************************************)
 \* The installation id in the URL is whatever the browser sends.
 InstallReturnArrives(c, id) ==
@@ -608,8 +608,8 @@ InstallReturnArrives(c, id) ==
                   local, instExpired, appArt, instArt, token, page, rec,
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
-\* checkInstallation (730), then one transaction: phase "installed" with
-\* the revision that was read, and the installation artifact. github.ts:739-761
+\* checkInstallation (783), then one transaction: phase "installed" with
+\* the revision that was read, and the installation artifact. github.ts:785-808
 InstallReturnRecorded(c) ==
   /\ ret[c].pc = "instRead"
   /\ ret[c].id = "good" \/ ~ReturnChecksInstallation
@@ -633,11 +633,11 @@ InstallReturnRefused(c) ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 (***************************************************************************)
-(* THE RECOVERY PAGE.  github-runtime.ts:1221-1466.  Served only while     *)
+(* THE RECOVERY PAGE.  github-runtime.ts:1221-1467.  Served only while     *)
 (* step "app" is "uncertain" (1233-1234).                                  *)
 (***************************************************************************)
 \* You enter the app's id and private key.  recover() accepts only the
-\* phases "uncertain" and "converting". github.ts:811-820
+\* phases "uncertain" and "converting". github.ts:881-890
 RecoveryStarts ==
   /\ MayStart
   /\ run = "active" /\ rec = "idle" /\ step.app = "uncertain" /\ haveRight
@@ -648,7 +648,7 @@ RecoveryStarts ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* GitHub confirms the app; one transaction cancels the fence and writes
-\* "app-ready" with the revision that was read. github.ts:821-852
+\* "app-ready" with the revision that was read. github.ts:904-923
 RecoveryStoresApp ==
   /\ rec = "read" /\ ~RunRefuses
   /\ setup' = "app-ready" /\ app' = "right" /\ claim' = {}
@@ -669,7 +669,7 @@ RecoveryFails ==
                   converted, created, haveRight, frozen, deadSeen, refusedMoved >>
 
 \* A second transaction lets the engine run step "app" again: node state
-\* "uncertain" -> "verifying". github-runtime.ts:1338-1420
+\* "uncertain" -> "verifying". github-runtime.ts:1340-1420
 RecoveryReleasesStep ==
   /\ rec = "stored"
   /\ step' = IF run = "active" /\ step.app = "uncertain"
@@ -698,7 +698,7 @@ RestartApp ==
   IF RestartReplacesForeignApp THEN app \in {"none", "wrong"} ELSE app = "none"
 
 \* "Start a new registration": one transaction. restartRegistration()
-\* (github.ts:831-879) needs RestartPhase, RestartApp and no live claim
+\* (github.ts:831-878) needs RestartPhase, RestartApp and no live claim
 \* (its own claim, github.ts:849-853, fails while one is live); it drops
 \* the app, keeping its identity as orphaned.  The same transaction
 \* releases step "app" (github-runtime.ts:1340-1420).  It claims the run
@@ -723,7 +723,7 @@ RegistrationRestarted ==
 
 (***************************************************************************)
 (* CANCEL.  Two transactions: the run (commands.ts:443-473), then the      *)
-(* hand-off (github-runtime.ts:904-924 calling github.ts:856-900).         *)
+(* hand-off (github-runtime.ts:904-924 calling github.ts:927-971).         *)
 (***************************************************************************)
 YouCancel ==
   /\ run = "active" /\ step.access # "complete"
@@ -734,7 +734,7 @@ YouCancel ==
 
 \* The run's record becomes "cancelled".  While it still pointed at the
 \* setup record and no other run subscribes, that record is cancelled too
-\* and its fence is ended (github.ts:863-889).
+\* and its fence is ended (github.ts:934-960).
 CancelReachesHandoff ==
   /\ run = "cancelled" /\ local # "cancelled"
   /\ local' = "cancelled"
@@ -790,7 +790,7 @@ DeadEnd == Open /\ ~ENABLED Acts /\ ~WaitThenRestart
 (* TIMERS.  They only run while the run is active; afterwards nothing      *)
 (* reads them.                                                             *)
 (***************************************************************************)
-\* expires = now + 3600000, github.ts:423, 459, 802
+\* expires = now + 3600000, github.ts:453, 496, 872
 HandoffExpires ==
   /\ MayStart
   /\ run = "active" /\ local = "shared" /\ setup = "registration" /\ ~expired
@@ -800,7 +800,7 @@ HandoffExpires ==
                   instExpired, appArt, instArt, token, ret, page, rec,
                   converted, created, haveRight, frozen, refusedMoved >>
 
-\* github.ts:511
+\* github.ts:548
 InstallHandoffExpires ==
   /\ MayStart
   /\ run = "active" /\ local = "installation" /\ ~instExpired
@@ -811,7 +811,7 @@ InstallHandoffExpires ==
                   created, haveRight, frozen, refusedMoved >>
 
 \* The return's claim lasts 60 s (github.ts:707-711; persistence/index.ts:
-\* 399-440).  A return that ends in its catch block ends it itself
+\* 403-444).  A return that ends in its catch block ends it itself
 \* (github.ts:769); one whose process dies leaves it to lapse.
 ClaimLapses ==
   /\ MayStart
@@ -902,15 +902,15 @@ NoDeadEnd == ~DeadEnd
 \* from "uncertain" (github.ts:377), part 4 since a restart replaces an app
 \* of another account (github.ts:822-828):
 \*   1. the app is stored, but step "app" is "uncertain" and recover() refuses
-\*      the phase "app-ready" (github.ts:819-820)
+\*      the phase "app-ready" (github.ts:889-890)
 AppReadyNeverStranded ==
   ~(DeadEnd /\ step.app = "uncertain" /\ local = "shared" /\ setup = "app-ready")
 \*   2. the hand-off expired, but step "app" is "uncertain" and only prepare()
-\*      moves the phase "registration" on (github.ts:409-428)
+\*      moves the phase "registration" on (github.ts:438-456)
 ExpiredHandoffNeverStranded ==
   ~(DeadEnd /\ step.app = "uncertain" /\ local = "shared" /\ setup = "registration")
 \* The step that finds the hand-off's hour over moves the hand-off on
-\* (github.ts:409-436), even when the record moved since prepare() read it:
+\* (github.ts:438-465), even when the record moved since prepare() read it:
 \* step "app" never settles "uncertain" while the hand-off is still an
 \* expired "registration".  A rerun of the step may move it on later; this
 \* rule asks that the step which found the expiry does not leave it to one.
@@ -922,7 +922,7 @@ ExpiryWrittenByTheStep ==
         /\ step'.app = "uncertain" )
       => ~(setup' = "registration" /\ expired') ]_vars
 \*   3. step "inst" or "access" is "uncertain"; the recovery page serves only
-\*      step "app" (github-runtime.ts:1221-1234)
+\*      step "app" (github-runtime.ts:1222-1234)
 LaterStepsNeverStranded ==
   ~(DeadEnd /\ (step.inst = "uncertain" \/ step.access = "uncertain"))
 \*   4. the app was created under another account: it can never be

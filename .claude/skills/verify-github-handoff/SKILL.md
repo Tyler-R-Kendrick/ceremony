@@ -28,7 +28,7 @@ The model describes these files and functions. A change to any of them touches i
 To see what changed since the model was last confirmed:
 
 ```sh
-git diff 2eed4a05901ef745f53e9fc9a615dcb892b033bb -- src/server/recipes/github.ts src/server/recipes/registry.ts src/server/github-runtime.ts src/server/commands.ts src/server/persistence/index.ts
+git diff 8c5e3baf793917d3192431731219d90d6c244328 -- src/server/recipes/github.ts src/server/recipes/registry.ts src/server/github-runtime.ts src/server/commands.ts src/server/persistence/index.ts
 ```
 
 No output means the model still describes the code; run the check anyway if your working tree changes these files. The store and the engine have their own checks, `verify-persistence` and `verify-commands`. This model takes their behaviour as given, so a change there needs those skills too.
@@ -96,7 +96,7 @@ Change the rule only when the promise itself changes, for example a second conve
 The model was last confirmed against the code at:
 
 ```
-2eed4a05901ef745f53e9fc9a615dcb892b033bb
+8c5e3baf793917d3192431731219d90d6c244328
 ```
 
 Move this commit forward, here and in the README's "Sync" section, only after you have compared every changed function in the table above with its actions and the check gives its recorded results at the new commit. If covered code changed and nobody did that, use `/maintain-formal-verification-skill` to bring the model back in line.
