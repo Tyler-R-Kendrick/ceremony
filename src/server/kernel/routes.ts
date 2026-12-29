@@ -27,6 +27,8 @@ import {
 import {
   advance,
   LEASE_MS,
+  type Held,
+  type Journal,
   type RunStatus,
   type Vault,
 } from "../../kernel/index.js";
@@ -253,12 +255,14 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   /**
    * Trades the code where the person has no app, and otherwise takes the app
    * there is. The app is kept before another run may trade, so the look,
-   * the trade and the keeping are one step to all runs of the person.
+   * the trade and the keeping are one step to all runs of the person. `renew` is
+   * that of the lease of the run.
    */
   const convertManifest =
     (
       admitted: AdmittedGitHub,
       trade: GitHubOperators["convertManifest"],
+      renew: () => Promise<void>,
     ): GitHubOperators["convertManifest"] =>
     async (context) => {
       const vault = vaultOf(admitted);
@@ -266,7 +270,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         outcome: "converted" as const,
         values: { app: (await vault.get("app")) as GitHubAppCredentials },
       });
-      const done = await alone(store, admitted, vault, async () => {
+      const tradeOnce = async () => {
         const over = await vault.version("app");
         let exists: boolean;
         try {
@@ -288,7 +292,8 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         return kept || (await vault.get("app")) === undefined
           ? traded
           : existing();
-      });
+      };
+      const done = await alone(store, admitted, vault, tradeOnce, renew);
       // Nothing was asked of GitHub. By then the other trade is over.
       return done ?? { outcome: "unavailable", retryAfter: LEASE_MS };
     };
@@ -310,15 +315,21 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   ) => {
     const { actor, run } = admitted;
     const operators = githubOperators(options.calls);
+    const kept = storeJournal(store, {
+      tenant: actor.tenantId,
+      runId: run.id,
+      subjectId: run.subjectId,
+    });
+    let held: Held | undefined;
+    const journal: Journal = {
+      ...kept,
+      hold: async (owner) => (held = await kept.hold?.(owner)),
+    };
     const status = await advance(
       githubAppAccess,
       {
         runId: run.id,
-        journal: storeJournal(store, {
-          tenant: actor.tenantId,
-          runId: run.id,
-          subjectId: run.subjectId,
-        }),
+        journal,
         vault: vaultOf(admitted),
         adapters: {
           probes: factsOf(admitted).probes,
@@ -327,6 +338,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
             convertManifest: convertManifest(
               admitted,
               operators.convertManifest,
+              async () => held?.renew(),
             ),
           },
         },

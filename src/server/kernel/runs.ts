@@ -211,20 +211,22 @@ interface Trade {
 const TRADE = "#trade";
 
 /**
- * The version `TRADE` has in `vault` while no other run trades there, or nothing
- * where one still does after a while. A caller trades under the lease of its run,
- * so a trade whose run is free to take has lost its caller.
+ * The trade in `vault` that is over or of this run, if there is one, and the version
+ * `TRADE` had before it was read. Nothing where another run still trades after a
+ * while. A caller trades under the lease of its run, so a trade whose run is free to
+ * take has lost its caller.
  */
-export async function noTrade(
+async function tradeLeft(
   store: AsyncCeremonyStore,
   { actor, run }: Admitted,
   vault: Vault,
-): Promise<string | undefined> {
+): Promise<{ readonly over: string; readonly trade?: Trade } | undefined> {
   const until = performance.now() + PATIENCE_MS;
   for (;;) {
     const over = await vault.version(TRADE);
     const trade = (await vault.get(TRADE)) as Trade | undefined;
-    if (trade === undefined || trade.runId === run.id) return over;
+    if (trade === undefined) return { over };
+    if (trade.runId === run.id) return { over, trade };
     const other = storeJournal(store, {
       tenant: actor.tenantId,
       runId: trade.runId,
@@ -232,7 +234,7 @@ export async function noTrade(
     const free = await other.hold?.(randomUUID());
     if (free !== undefined) {
       await free.release();
-      return over;
+      return { over, trade };
     }
     if (performance.now() >= until) return undefined;
     await delay(AGAIN_MS);
@@ -240,20 +242,46 @@ export async function noTrade(
 }
 
 /**
+ * The version `TRADE` has in `vault` while no other run trades there, or nothing
+ * where one still does after a while.
+ */
+export async function noTrade(
+  store: AsyncCeremonyStore,
+  admitted: Admitted,
+  vault: Vault,
+): Promise<string | undefined> {
+  return (await tradeLeft(store, admitted, vault))?.over;
+}
+
+/**
  * Does `work` as the only trade of all runs that use `vault`, or answers nothing
  * where another one is out for long.
+ *
+ * `renew` is that of the lease the caller has its run under. With it, a caller that
+ * was given up on leaves the trade of the next caller of its run alone, and answers
+ * nothing. Without it, it takes that trade for one it has left itself, and ends it.
  */
 export async function alone<T>(
   store: AsyncCeremonyStore,
   admitted: Admitted,
   vault: Vault,
   work: () => Promise<T>,
+  renew?: () => Promise<void>,
 ): Promise<T | undefined> {
   const mine: Trade = { runId: admitted.run.id, id: randomUUID() };
   for (;;) {
-    const over = await noTrade(store, admitted, vault);
-    if (over === undefined) return undefined;
-    if (await vault.put(TRADE, mine, over)) break;
+    const left = await tradeLeft(store, admitted, vault);
+    if (left === undefined) return undefined;
+    // The trade was read before the lease is asked for. Where the caller has it now,
+    // it had it then, and whoever trades for its run after this changes the version.
+    if (left.trade?.runId === mine.runId) {
+      try {
+        await renew?.();
+      } catch {
+        return undefined;
+      }
+    }
+    if (await vault.put(TRADE, mine, left.over)) break;
   }
   try {
     return await work();
