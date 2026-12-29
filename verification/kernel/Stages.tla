@@ -28,7 +28,8 @@ CONSTANTS
     KeepsOthers,     \* enlist: the others stay on the list
     LooksForLost,    \* sweepLost: a stage nobody would come across is looked for
     ListLast,        \* sweep: the list goes after the stages it names
-    ClaimsFirst      \* sweepLost: the journal moves on before a stage goes
+    ClaimsFirst,     \* sweepLost: the journal moves on before a stage goes
+    ComparesList     \* delist: the list goes only over the version it read
 
 VARIABLES
     log,       \* the journal: [kind, stage]
@@ -288,7 +289,7 @@ Delist(p) ==
     /\ IF p \notin seen[p].list
        THEN /\ Goto(p, "returned")
             /\ UNCHANGED <<lists, ver>>
-       ELSE IF ver[at[p]] = seen[p].ver
+       ELSE IF ver[at[p]] = seen[p].ver \/ ~ComparesList
        THEN /\ SetList(at[p], seen[p].list \ {p})
             /\ Goto(p, "returned")
        ELSE /\ Goto(p, "delist")

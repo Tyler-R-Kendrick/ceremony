@@ -54,6 +54,7 @@ Stages|StagesLost|holds|the same, a value found missing by one caller after the 
 Stages|BrokenListsOnlyItself|NothingLeft|broken variant: a caller takes the others off the list
 Stages|BrokenLostNotLookedFor|NothingLeft|broken variant: what was staged for a missing value is not looked for
 Stages|BrokenListGoesFirst|NothingLeft|broken variant: the list goes before the stages it names
+Stages|BrokenListPutBack|NothingLeft|broken variant: a caller that was refused puts back the list that is gone
 Stages|BrokenNoClaimForLost|NamedIsThere|broken variant: such a stage goes before the journal moves on
 Stages|ReachStagesThree|NeverThreeStaged|reached: three callers have staged an answer
 Stages|ReachStagesEndedAfterThree|NeverEndedAfterThree|reached: a run ends after three deaths

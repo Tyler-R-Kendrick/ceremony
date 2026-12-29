@@ -108,6 +108,7 @@ Each switch of the models stands for one check in the code. The last column name
 | `LooksForLost`: `sweepLost` | `BrokenLostNotLookedFor`, `NothingLeft` | `tests/kernel/store-lists` |
 | `ListLast`: `sweep` drops the list after the stages | `BrokenListGoesFirst`, `NothingLeft` | `tests/kernel/store-lists`, `store-ends` |
 | `ClaimsFirst`: the claim in `sweepLost` | `BrokenNoClaimForLost`, `NamedIsThere` | `tests/kernel/store-lists` |
+| `ComparesList`: the version `delist` compares | `BrokenListPutBack`, `NothingLeft` | `tests/kernel/store-lists` |
 | `WithEntry`: `wakeAt` in `append` | `BrokenWakesEntryLater`, `NotStranded` | `tests/kernel-store/wakes`, `wakes-over`, `wakes-again`, `wakes-died`, `wakes-entries` |
 | `LooksFirst`: `gone` in `wakeRuns`, for a wait | `BrokenWakesNoLook`, `OldIsLeft` | `tests/kernel-store/wakes-again` |
 | `LooksWork`: `gone` there, for work | `BrokenWakesOldWork`, `OldIsLeft` | `tests/kernel-store/wakes-entries` |
@@ -138,10 +139,7 @@ Each switch of the models stands for one check in the code. The last column name
 
 **Two checks of the table have no test that fails without them.** With each taken out, all of `run*`, `store*`, `review` and `model-two-controllers` in `tests/kernel`, `credential-*` in `tests/kernel-bind` and `tests/kernel-store` but `lease-minutes` passed. `LookAgain`: the version that the vault compares guards the same rule, and the model breaks only with both out. `UndoneOnly`: the entry of the run's work makes up for it, and `BrokenWakesUndoesAll` has `WithWork` out too. If your change touches one of these, or the check behind it, no test will tell you. Say what holds the rule now, and show it with the config.
 
-**The table has only the checks that have a switch.** The models have others in the guards of their actions, and nobody has gone through all of those. Two in `run.ts` are known to have neither a switch nor a test that fails without them, in the same test files:
-
-- `delist` changes the list only over the version it read. The rule needs this: with the comparison taken out of `Delist` in `Stages.tla`, `Stages` breaks `NothingLeft` in 24 steps, as a caller whose entry was refused writes back the list it read after `sweep` has dropped it, and that list stays in the vault once the run is over.
-- `stillLast()` in `enlist`, which is `StillLast` in `Stages.tla`. `Stages` and `StagesLost` hold without it too, so within their bounds nothing shows what it is for.
+**The table has only the checks that have a switch.** The models have others in the guards of their actions, and nobody has gone through all of those. One in `run.ts` is known to have no switch, `stillLast()` in `enlist`, which is `StillLast` in `Stages.tla`. `Stages` and `StagesLost` hold without it, as a caller that was overtaken takes back what it stages unless it dies, and such deaths are the limit that `ReachStagesLeft` shows. The check keeps a caller that was overtaken before it staged from getting there, and `tests/kernel/store-lists` fails without it.
 
 If your change touches a check that is not in the table, take it out of the model in a scratch copy first and see whether a rule falls. Do not count on a test.
 
