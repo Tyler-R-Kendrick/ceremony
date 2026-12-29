@@ -400,7 +400,10 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     }
   };
 
-  /** Goes on with the last run of the session, or begins one where it is over. */
+  /**
+   * Goes on with the last run of the session, or begins one where it is over. One
+   * that the host refuses, or has another configuration for, gives way to the new one.
+   */
   const begin = async (
     actor: ActorContext,
     beginning: Beginning<R, A>,
@@ -442,8 +445,22 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
       await beginning.ready?.(admitted, last, ended);
       try {
         await store.transaction(async (tx) => {
+          // Nobody could ask the last run whether it is over. The host may allow
+          // it again, and it would then be open beside this one. `handOver` reads
+          // the two records in this order too, so neither waits for the other.
+          const left =
+            last && ended === undefined
+              ? await tx.get<R>(runKey(actor.tenantId, last.id))
+              : undefined;
           await tx.put(key, { runId: run.id }, latest?.revision ?? null);
           await tx.put(runKey(actor.tenantId, run.id), run, null);
+          if (left !== undefined) {
+            await tx.put(
+              runKey(actor.tenantId, left.value.id),
+              { ...left.value, next: run.id },
+              left.revision,
+            );
+          }
         });
       } catch (error) {
         // This session has just begun a run elsewhere, and that is the one.
