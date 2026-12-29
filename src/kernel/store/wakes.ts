@@ -1,4 +1,7 @@
-/** The runs of a store go on at the moments they name, with no caller. */
+/**
+ * The runs of a store go on with no caller, at the moments they name and where
+ * whoever had them has died.
+ */
 import { createHash } from "node:crypto";
 import {
   PersistenceConflict,
@@ -15,7 +18,7 @@ export const WAKE_TASK = "kernel-wake";
 /** Calls `advance` on a run, with no answer. The host knows its ceremony. */
 export type GoOn = (runId: string) => Promise<RunStatus>;
 
-/** An entry of the outbox about a moment a run has named. */
+/** An entry of the outbox about a moment a run has named, or about its work. */
 interface Wake {
   readonly task: typeof WAKE_TASK;
   readonly runId: string;
@@ -24,10 +27,12 @@ interface Wake {
   readonly status: "pending" | "delivered" | "resolved";
   /** From when it is delivered, by the clock of the store. */
   readonly dueAt: number;
-  /** The position of the journal entry that names the moment. */
+  /** The position of the journal entry that names the moment, or begins the work. */
   readonly at: number;
-  /** The moment, by the clock of the run. */
+  /** The moment, by the clock of the run, or 0 where it is about none. */
   readonly wakeAt: number;
+  /** It is about the work of the run, for as long as that goes on. */
+  readonly work?: true;
 }
 
 const keyOf = (tenant: string, id: string): RecordKey => ({
@@ -40,38 +45,107 @@ const keyOf = (tenant: string, id: string): RecordKey => ({
 const digestOf = (runId: string): string =>
   createHash("sha256").update(runId).digest("hex");
 
+/** Until when the run waits for a provider that rests, if that is what comes next. */
+export const restOf = (entry: JournalEntry): number | undefined =>
+  entry.kind === "end" && entry.goesOn === undefined
+    ? entry.notBefore
+    : undefined;
+
 /** When the run has to go on if nothing comes after this entry. */
 const momentOf = (entry: JournalEntry): number | undefined =>
-  entry.kind === "begin"
-    ? entry.closesAt
-    : entry.kind === "end"
-      ? entry.notBefore
-      : undefined;
+  entry.kind === "begin" ? entry.closesAt : restOf(entry);
 
-/** Puts the moment this journal entry names, if it names one, in the outbox. */
-export async function addWake(
+type Owner = Required<JournalOwner>;
+
+const firstOf = (runId: string, at: number): string =>
+  `${WAKE_TASK}:${digestOf(runId)}:${at}`;
+
+/** Puts the first entry about this position of the journal in the outbox. */
+async function addWake(
   tx: AsyncTransaction,
-  owner: { tenant: string; runId: string; subjectId: string },
-  entry: JournalEntry,
+  { tenant, runId, subjectId }: Owner,
+  about: Pick<Wake, "at" | "dueAt" | "wakeAt" | "work">,
 ): Promise<void> {
-  const { tenant, runId, subjectId } = owner;
-  const wakeAt = momentOf(entry);
-  if (wakeAt === undefined) return;
-  const deliveryId = `${WAKE_TASK}:${digestOf(runId)}:${entry.seq}`;
+  const deliveryId = firstOf(runId, about.at);
   const wake: Wake = {
     task: WAKE_TASK,
     runId,
     subjectId,
     deliveryId,
     status: "pending",
-    dueAt: wakeAt,
-    at: entry.seq,
-    wakeAt,
+    ...about,
   };
   const key = keyOf(tenant, deliveryId);
   // One is there only if the journal was deleted and the run begun anew.
   const there = await tx.get<Wake>(key);
   await tx.put(key, wake, there?.revision ?? null);
+}
+
+/** Has the run woken at the moment this journal entry names, if it names one. */
+export async function wakeAt(
+  tx: AsyncTransaction,
+  owner: Owner,
+  entry: JournalEntry,
+): Promise<void> {
+  const moment = momentOf(entry);
+  if (moment === undefined) return;
+  await addWake(tx, owner, { at: entry.seq, dueAt: moment, wakeAt: moment });
+}
+
+/**
+ * Has the run woken a lease from now if the work that begins at this position is not
+ * done by then. Whoever does it may live for longer and renew its lease: the delivery
+ * then finds the run busy, and leaves another entry.
+ */
+export async function wakeForWork(
+  tx: AsyncTransaction,
+  owner: Owner,
+  at: number,
+): Promise<void> {
+  const dueAt = (await tx.now()) + LEASE_MS;
+  await addWake(tx, owner, { at, dueAt, wakeAt: 0, work: true });
+}
+
+/** An entry that nobody is delivering is not needed any more. */
+const close = async (
+  tx: AsyncTransaction,
+  key: RecordKey,
+  wake: Wake,
+  revision: number,
+): Promise<void> => {
+  await tx.claim(key, WAKE_TASK, LEASE_MS);
+  await tx.put(key, { ...wake, status: "resolved" } satisfies Wake, revision);
+  await tx.cancel(key);
+};
+
+/** `close`, but for an entry that a pass is delivering: that stays as it is. */
+const closeUnlessTaken = async (
+  tx: AsyncTransaction,
+  key: RecordKey,
+  { value, revision }: { readonly value: Wake; readonly revision: number },
+): Promise<void> => {
+  if (value.status !== "pending") return;
+  try {
+    await close(tx, key, value, revision);
+  } catch (error) {
+    // The claim is refused before anything is changed.
+    if (!(error instanceof PersistenceConflict)) throw error;
+  }
+};
+
+/**
+ * The work that began at this position is done. An entry that a pass is delivering
+ * just now stays as it is: that pass closes it, or a later one that finds the work
+ * done.
+ */
+export async function closeWake(
+  tx: AsyncTransaction,
+  { tenant, runId }: Pick<Owner, "tenant" | "runId">,
+  at: number,
+): Promise<void> {
+  const key = keyOf(tenant, firstOf(runId, at));
+  const there = await tx.get<Wake>(key);
+  if (there !== undefined) await closeUnlessTaken(tx, key, there);
 }
 
 const AGAIN = /:again-(\d+)$/;
@@ -118,18 +192,17 @@ const wakeAgain = async (
     if (made !== undefined) return made;
   }
 };
-type Made = Awaited<ReturnType<typeof wakeAgain>>;
+export type Made = Awaited<ReturnType<typeof wakeAgain>>;
 
 /**
- * Has a run woken a lease (`LEASE_MS`) from now, wherever it is by then. For a caller
- * that found the run busy and will not come back: whoever has it may be dead, and has
- * ended or lost it when the entry is due. The run has to have begun.
+ * `wakeAfterLease`, for a holder that puts a person's answer in the vault and closes the
+ * entry with the one it adds to the journal next.
  */
-export async function wakeAfterLease(
+export const wakeForAnswer = (
   store: AsyncCeremonyStore,
-  { tenant, runId, subjectId }: Required<JournalOwner>,
-): Promise<void> {
-  await wakeAgain(store, tenant, {
+  { tenant, runId, subjectId }: Owner,
+): Promise<Made> =>
+  wakeAgain(store, tenant, {
     task: WAKE_TASK,
     runId,
     subjectId,
@@ -139,11 +212,32 @@ export async function wakeAfterLease(
     // No moment of the run: whatever it waits for by then has an entry of its own.
     wakeAt: 0,
   });
+
+/**
+ * Has a run woken a lease (`LEASE_MS`) from now, wherever it is by then. For a caller
+ * that found the run busy and has more to do for it than going on: whoever has it may
+ * be dead, and has ended or lost it when the entry is due. The run has to have begun.
+ */
+export async function wakeAfterLease(
+  store: AsyncCeremonyStore,
+  owner: Required<JournalOwner>,
+): Promise<void> {
+  await wakeForAnswer(store, owner);
+}
+
+/** An entry made by `wakeForAnswer` is not needed. One that was taken up stays. */
+export async function closeMade(
+  tx: AsyncTransaction,
+  { key, revision }: Made,
+): Promise<void> {
+  const there = await tx.get<Wake>(key);
+  if (there?.revision === revision) await closeUnlessTaken(tx, key, there);
 }
 
 /**
  * What `deliverContinuations` is given for `WAKE_TASK`. An entry is delivered
- * from the moment it names on, by the clock of the store.
+ * from the moment it names on, by the clock of the store, and one about the work of
+ * the run from a lease after that began.
  *
  * A delivery that comes twice, or after the run has gone on from what it was
  * about, does nothing. Nor does one that finds the run over (`Held.ended`): what
@@ -180,13 +274,7 @@ export function wakeRuns(
   const resolve = ({ key, next, revision }: Made): Promise<unknown> =>
     unlessChanged(store, async (tx) => {
       await tx.get(key);
-      await tx.claim(key, WAKE_TASK, LEASE_MS);
-      await tx.put(
-        key,
-        { ...next, status: "resolved" } satisfies Wake,
-        revision,
-      );
-      await tx.cancel(key);
+      await close(tx, key, next, revision);
     });
 
   return async ({ deliveryId }) => {
@@ -194,13 +282,13 @@ export function wakeRuns(
     if (wake === undefined) return;
     const look = () =>
       store.transaction((tx) => keptOf(tx, tenant, wake.runId));
-    const { entries, over } = await look();
+    const { entries, over, work } = await look();
     // A journal only grows. One without the entry that named the moment is not
     // the one the moment is about: the host has deleted that.
     if (over || entries.length <= wake.at) return;
-    const gone = entries
-      .slice(wake.at + 1)
-      .some((entry) => entry.kind !== "claim");
+    const gone = wake.work
+      ? work !== wake.at
+      : entries.slice(wake.at + 1).some((entry) => entry.kind !== "claim");
     if (gone && !AGAIN.test(deliveryId)) return;
     const again = await wakeAgain(store, tenant, wake);
     let status: RunStatus;
