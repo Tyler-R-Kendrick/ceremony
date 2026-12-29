@@ -65,6 +65,12 @@ const MANIFEST_RETURN = `${KERNEL_GITHUB_PATH}manifest-return`;
 /** An app has one such address at GitHub for good, so both paths share it. */
 const INSTALLATION_RETURN = "/api/v1/teaching/github/installation-return";
 
+/** What the host has for an actor at one moment. */
+export interface KernelGitHubConfiguration {
+  readonly configurationVersion: string;
+  readonly app?: GitHubAppConfiguration | undefined;
+}
+
 export interface KernelGitHubOptions {
   readonly store: AsyncCeremonyStore;
   readonly identity: HostIdentityAdapter;
@@ -75,10 +81,7 @@ export interface KernelGitHubOptions {
   readonly calls: GitHubCalls;
   /** Where the person goes on after GitHub. */
   returnUrl(runId: string): string;
-  configuration(actor: ActorContext): Promise<{
-    readonly configurationVersion: string;
-    readonly app?: GitHubAppConfiguration | undefined;
-  }>;
+  configuration(actor: ActorContext): Promise<KernelGitHubConfiguration>;
   /**
    * The host's policy, asked before anything is done for a run. `target` in the
    * record is empty until the person has named the account.
@@ -88,6 +91,16 @@ export interface KernelGitHubOptions {
     run: RunRecord,
     operationId: string,
   ): Promise<boolean>;
+  /**
+   * What `configuration` and `authorize` say, of one moment. A host that has this is
+   * asked neither of them about a run. Without it the two are asked one after the
+   * other, and the configuration once more after the policy.
+   */
+  admission?(
+    actor: ActorContext,
+    run: RunRecord,
+    operationId: string,
+  ): Promise<KernelGitHubConfiguration & { readonly allowed: boolean }>;
   /** Whether the person may name this account. Without it they may name none. */
   allowTarget?(actor: ActorContext, login: string): Promise<boolean>;
 }
@@ -150,7 +163,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
    * Where the person names the account, two of their sessions may name two. So the
    * name and the code are kept for each choice, and the rest for each account.
    */
-  const vaultOf = ({ actor, run }: AdmittedGitHub): Vault => {
+  const vaultOf = ({ actor, run }: Admitted<GitHubRun>): Vault => {
     const shared = storeVault(store, {
       tenant: actor.tenantId,
       vault: JSON.stringify([
@@ -181,7 +194,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       delete: async (name, over) => shared.delete(await own(name), over),
     };
   };
-  const targetOf = async (admitted: AdmittedGitHub) =>
+  const targetOf = async (admitted: Admitted<GitHubRun>) =>
     (await vaultOf(admitted).get("target")) as GitHubTarget | undefined;
   const factsOf = ({ actor, app }: AdmittedGitHub) =>
     githubFacts(
@@ -194,48 +207,80 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       options.calls,
     );
 
-  /** Whether the host lets the actor have this run on `login`. */
-  const permits = (
-    { actor, run }: AdmittedGitHub,
-    login: string,
-  ): Promise<boolean> =>
-    options.authorize(
-      actor,
-      {
-        id: run.id,
-        subjectId: run.subjectId,
-        sessionId: run.sessionId,
-        status: "active",
-        provider: "github",
-        profile: "github-app",
-        target: login,
-        origin,
-        environment: options.environment,
-        configurationVersion: run.configurationVersion,
-        nodes: [],
-        inputs: {},
-      },
-      githubAppAccess.id,
-    );
+  const recordOf = (run: GitHubRun, login: string): RunRecord => ({
+    id: run.id,
+    subjectId: run.subjectId,
+    sessionId: run.sessionId,
+    status: "active",
+    provider: "github",
+    profile: "github-app",
+    target: login,
+    origin,
+    environment: options.environment,
+    configurationVersion: run.configurationVersion,
+    nodes: [],
+    inputs: {},
+  });
+  const loginOf = async (admitted: Admitted<GitHubRun>): Promise<string> =>
+    account ?? (await targetOf(admitted))?.login ?? "";
 
+  /**
+   * What the host has for this run on `login`, or nothing where it refuses the run or
+   * has another configuration by now.
+   */
+  const allowedOn = async (
+    { actor, run }: Admitted<GitHubRun>,
+    login: string,
+  ): Promise<KernelGitHubConfiguration | undefined> => {
+    const asked = [actor, recordOf(run, login), githubAppAccess.id] as const;
+    let now: KernelGitHubConfiguration;
+    if (options.admission !== undefined) {
+      const { allowed, ...configuration } = await options.admission(...asked);
+      if (!allowed) return undefined;
+      now = configuration;
+    } else {
+      // The policy may have said yes for another configuration, which the host has
+      // moved on to since it was asked for this one.
+      if (!(await options.authorize(...asked))) return undefined;
+      now = await options.configuration(actor);
+    }
+    return now.configurationVersion === run.configurationVersion
+      ? now
+      : undefined;
+  };
+  const permits = async (
+    admitted: AdmittedGitHub,
+    login: string,
+  ): Promise<boolean> => (await allowedOn(admitted, login)) !== undefined;
+
+  /** What a run was begun under may not change below it. */
   const isCurrent = async (
     actor: ActorContext,
     run: GitHubRun,
-  ): Promise<boolean> =>
-    (await options.configuration(actor)).configurationVersion ===
-    run.configurationVersion;
+  ): Promise<boolean> => {
+    const { configurationVersion } =
+      options.admission === undefined
+        ? await options.configuration(actor)
+        : await options.admission(
+            actor,
+            recordOf(run, await loginOf({ actor, run })),
+            githubAppAccess.id,
+          );
+    return configurationVersion === run.configurationVersion;
+  };
 
   const admitRun = async (
     actor: ActorContext,
     run: GitHubRun,
   ): Promise<AdmittedGitHub> => {
-    const { configurationVersion, app } = await options.configuration(actor);
-    // What a run was begun under may not change below it.
-    if (configurationVersion !== run.configurationVersion) throw denied();
-    const admitted = { actor, run, app };
-    const login = account ?? (await targetOf(admitted))?.login ?? "";
-    if (!(await permits(admitted, login))) throw denied();
-    return admitted;
+    // A host that says both at once is asked once.
+    if (options.admission === undefined && !(await isCurrent(actor, run))) {
+      throw denied();
+    }
+    const login = await loginOf({ actor, run });
+    const configuration = await allowedOn({ actor, run }, login);
+    if (configuration === undefined) throw denied();
+    return { actor, run, app: configuration.app };
   };
 
   const appOf = async (admitted: AdmittedGitHub) =>
