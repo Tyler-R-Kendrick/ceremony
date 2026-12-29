@@ -79,6 +79,7 @@ Wakes|BrokenWakesNoAnswer|AnswerWoken|broken variant: an answer is put in the va
 Wakes|BrokenWakesAnyRest|Woken|broken variant: a rest that no step waits for counts as a wait
 Wakes|BrokenWakesOldWork|OldIsLeft|broken variant: the entry of work that is done goes on with a run that waits
 Wakes|BrokenWakesWorkStays|WorkClosed|broken variant: the entry of work that is done is not closed
+Wakes|BrokenWakesAnswerStays|AnswerClosed|broken variant: the entry for an answer is not closed once the journal has the answer
 Wakes|BrokenWakesDropsLast|NothingKept|broken variant: what is kept for a run goes after its record says that it is over
 Wakes|ReachWakesTakenUp|NeverTakenUp|reached: a run is found in the middle of its work
 Wakes|ReachWakesTwice|NeverTwice|reached: two passes deliver one entry

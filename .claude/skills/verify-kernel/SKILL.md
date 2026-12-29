@@ -16,7 +16,7 @@ If it breaks, a person gets two apps, two orders or two mails for one consent, i
 | `Leases.tla` | Several callers, a journal with no lease of its own | `OneStepOut`, `OneOwner`, `OneHandInVault`, `VaultFollowsJournal` |
 | `Held.tla` | Several processes, the lease of the run in the store | `HolderCalls`, `OneStepOut`, `HolderWrites`, `VaultFollowsJournal` |
 | `Stages.tla` | What is staged under no lease: a person's answer, a value found missing | `NothingLeft`, `NamedIsThere` |
-| `Wakes.tla` | Entries in the outbox and the passes that deliver them | `NotStranded`, `OldIsLeft`, `OverIsLeft`, `PassCloses`, `Woken`, `AnswerWoken`, `WorkClosed`, `NothingKept` |
+| `Wakes.tla` | Entries in the outbox and the passes that deliver them | `NotStranded`, `OldIsLeft`, `OverIsLeft`, `PassCloses`, `Woken`, `AnswerWoken`, `WorkClosed`, `AnswerClosed`, `NothingKept` |
 | `Custody.tla` | Values that go missing, facts that go, callers that die | `OneEffect`, `NeverBlank`, `ReportsBelieved`, `Ends`, `NeverLapsed` |
 
 All rules hold today, and no finding is open. `verification/kernel/README.md` says each rule in plain words, maps every action to its function, and gives the bounds and limits. Read the part about a model before you change that model.
@@ -123,6 +123,7 @@ Each switch of the models stands for one check in the code. The last column name
 | `WithWork`: `wakeForWork` in `append` | `BrokenWakesNoWork`, `Woken` | `tests/kernel-store/wakes`, `wakes-died`, `wakes-entries`, `wakes-rests`, `wakes-answered` |
 | `OwnName`: the position in the name of that entry | `BrokenWakesSameName`, `Woken` | `tests/kernel-store/wakes-died` (the other `wakes*` pass) |
 | `WithAnswer`: `held.answering()` in `commit` | `BrokenWakesNoAnswer`, `AnswerWoken` | `tests/kernel-store/wakes-answered` |
+| `ClosesMade`: `closeMade` in `append` | `BrokenWakesAnswerStays`, `AnswerClosed` | `tests/kernel-store/wakes-died`, `wakes-entries` |
 | `OnlyNext`: `goesOn` in `restOf` | `BrokenWakesAnyRest`, `Woken` | `tests/kernel-store/wakes-entries`, `wakes-rests` |
 | `Closes`: `closeWake` | `BrokenWakesWorkStays`, `WorkClosed` | `tests/kernel-store/wakes`, `wakes-over`, `wakes-again`, `wakes-died`, `wakes-entries` |
 | `DropsFirst`: `ENTERED` goes before `held.ended` | `BrokenWakesDropsLast`, `NothingKept` | `tests/kernel-bind/credential-ends` |
@@ -140,6 +141,8 @@ Each switch of the models stands for one check in the code. The last column name
 **Two checks of the table have no test that fails without them.** With each taken out, all of `run*`, `store*`, `review` and `model-two-controllers` in `tests/kernel`, `credential-*` in `tests/kernel-bind` and `tests/kernel-store` but `lease-minutes` passed. `LookAgain`: the version that the vault compares guards the same rule, and the model breaks only with both out. `UndoneOnly`: the entry of the run's work makes up for it, and `BrokenWakesUndoesAll` has `WithWork` out too. If your change touches one of these, or the check behind it, no test will tell you. Say what holds the rule now, and show it with the config.
 
 **The table has only the checks that have a switch.** The models have others in the guards of their actions, and nobody has gone through all of those. One in `run.ts` is known to have no switch, `stillLast()` in `enlist`, which is `StillLast` in `Stages.tla`. `Stages` and `StagesLost` hold without it, as a caller that was overtaken takes back what it stages unless it dies, and such deaths are the limit that `ReachStagesLeft` shows. The check keeps a caller that was overtaken before it staged from getting there, and `tests/kernel/store-lists` fails without it.
+
+One in `src/server/commands.ts` has no switch either: `assertFence` in the last transaction of `deliverContinuations`, which is the claim that `Mark` asks for in `Wakes.tla`. Of the tests only `tests/commands.test.ts` fails without it (AC-27, by the order of the locks). So run that file too when you change `deliverContinuations`.
 
 If your change touches a check that is not in the table, take it out of the model in a scratch copy first and see whether a rule falls. Do not count on a test.
 

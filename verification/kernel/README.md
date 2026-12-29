@@ -200,6 +200,7 @@ pass is still at it.
 | `Woken`       | From its first `begin` until its record says that it is over, a run that does not wait has an entry left that goes on with it, whoever has it |
 | `AnswerWoken` | The same while a person's answer is in the vault and the journal does not say so yet          |
 | `WorkClosed`  | Once the run waits or its record says that it is over, no entry of its work is left but one that a pass was delivering then |
+| `AnswerClosed` | Once a caller has journaled the answer it had, the entry it made for that is closed, unless a pass was delivering it then |
 | `NothingKept` | When the record says that a run is over, the vault has nothing left that was to go with the run |
 
 | Action                       | Code                                                                                              |
@@ -245,6 +246,7 @@ is open, and `moved` is the comparison of the journal's length. Each
   work of a run, a pass that is about to close the entry of the work before takes away
   the one of the next.
 - `WithAnswer`: `Held.answering` before an answer is staged.
+- `ClosesMade`: `closeMade` in the append that journals the answer.
 - `OnlyNext`: `goesOn` in the journal, which `restOf` in `src/kernel/store/wakes.ts` looks at.
   A provider may ask to be left alone with the last answer a step is given.
 - `Closes`: `closeWake` in the append after which the run waits, and in `ended`.
