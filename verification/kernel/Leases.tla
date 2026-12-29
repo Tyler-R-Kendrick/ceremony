@@ -30,7 +30,7 @@ CONSTANTS
                     \* wait
     CheckStart,     \* `starts(mine, now())`: a caller makes its call only
                     \* while its own lease runs
-    ClaimFirst,     \* the "claim" entry before `apply(due)`
+    ClaimFirst,     \* the "claim" entry before `apply(still, false)`
     LookAgain,      \* after its claim a caller reads the stage again, and
                     \* applies it only if it is still there
     KeepNeeded      \* a refused caller keeps its stage while the journal
@@ -150,7 +150,7 @@ Write(c, entry) ==
     /\ until' = [until EXCEPT ![c] = entry.until]
 
 ----------------------------------------------------------------------------
-\* advance: `entries = await deps.journal.read()`.
+\* proceed: `entries = (await journal.read()).slice()`.
 Read(c) ==
     /\ pc[c] = "new"
     /\ known' = [known EXCEPT ![c] = Len(log)]
@@ -185,7 +185,7 @@ LeaseCheck(c) ==
                /\ UNCHANGED <<known, due>>
     /\ UNCHANGED <<shared, cur, until, seen>>
 
-\* `write({ kind: "claim" })` before `apply(due)`.
+\* `write({ kind: "claim" })` before `apply(still, false)`.
 ClaimDue(c) ==
     /\ pc[c] = "claim"
     /\ LET mine == [cur EXCEPT ![c] = [result |-> due[c].result,
@@ -436,7 +436,7 @@ Die(c) ==
     /\ Leave(c)
     /\ UNCHANGED shared
 
-\* advance's catch: a journal or vault call rejected, and the caller gives its
+\* proceed's catch: a journal or vault call rejected, and the caller gives its
 \* lease up, with the one it took over.  The call and this put are one step:
 \* the call did nothing, so it may as well have been made just before.
 GivenUp(c) == {c} \cup (IF over[c] # NoOne THEN {over[c]} ELSE {})

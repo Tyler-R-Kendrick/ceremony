@@ -94,7 +94,7 @@ Refused(p) ==
                    applied, ended>>
 
 -----------------------------------------------------------------------------
-\* The start of `advance`.
+\* The start of `proceed`.
 Read(p) ==
     /\ pc[p] = "new"
     /\ Together \/ \A q \in Procs : ~Active(q)

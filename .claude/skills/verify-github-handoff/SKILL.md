@@ -1,6 +1,6 @@
 ---
 name: verify-github-handoff
-description: "Check a change to the GitHub App hand-off (\"Connect GitHub\": create the app, install it, get a token) against its TLA+ model. Use before you finish any change to src/server/recipes/github.ts, to the GitHub callback, recovery, restart, cancel or installation-return code in src/server/github-runtime.ts, or to how src/server/commands.ts treats an uncertain step; when you add a hand-off phase, a callback path or a recovery option; when you fix one of the known dead ends; and for questions about replayed or concurrent callbacks, the one-time manifest code, phases converting and uncertain, or a run stuck with only Cancel left."
+description: "Check a change to the GitHub App hand-off (\"Connect GitHub\": create the app, install it, get a token) against its TLA+ model. Use before you finish any change to src/server/recipes/github.ts, to the GitHub callback, recovery, restart, cancel or installation-return code in src/server/github-runtime.ts, or to how src/server/commands.ts treats an uncertain step; when you add a hand-off phase, a callback path or a recovery option; when a run of it can get stuck; and for questions about replayed or concurrent callbacks, the one-time manifest code, phases converting and uncertain, or a run stuck with only Cancel left."
 ---
 
 # Verify the GitHub App hand-off
