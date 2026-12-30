@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { withBrowser } from "../../scripts/bombadil-browser.js";
 import { startPageHost } from "./page-host.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -39,7 +40,7 @@ const child = spawn(
     `${host.origin}/?connector=github`,
     `${root}tests/kernel-bind/page-properties.ts`,
   ],
-  { stdio: "inherit", cwd: root },
+  { stdio: "inherit", cwd: root, env: withBrowser() },
 );
 const [code] = (await once(child, "exit")) as [number | null];
 const { apps, connections } = host.made();

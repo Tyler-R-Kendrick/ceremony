@@ -110,7 +110,9 @@ if (given.model !== undefined) {
 process.env.HAND_OFF_MS ??= "5000";
 const port = Number(process.env.PORT ?? 4180);
 const { start } = await import("../examples/kernel/server.ts");
+const { withBrowser } = await import("./bombadil-browser.ts");
 const server = await start(port);
+const env = withBrowser();
 
 /**
  * Exit codes by exploration. 0: nothing violated. 2: a violation. 1: other
@@ -144,7 +146,7 @@ for (const one of chosen) {
       `http://127.0.0.1:${port}/?font=${one.font}&flow=${one.flow}${one.roams ? "" : "&alone"}`,
       properties,
     ],
-    { stdio: "inherit", cwd: root },
+    { stdio: "inherit", cwd: root, env },
   );
   const [code] = await once(child, "exit");
   const answers = server.answers() - before;
