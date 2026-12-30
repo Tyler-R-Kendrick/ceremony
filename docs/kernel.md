@@ -877,7 +877,10 @@ that address at GitHub for good. Its `state` says which path it is for.
 - A session has one open run. Where the host refuses the last one, or has another
   configuration by now, `POST runs` begins a run that takes its place, and the address of
   the old one answers for the new one from then on. A run that `POST runs` finds to be
-  over keeps its address, which says how it ended.
+  over keeps its address, which says how it ended. Where what it got is gone by now, it
+  is opened again instead of saying that the person is connected. If it would ask the
+  person for something then, and its session has begun another run since, its address
+  answers for that one from then on.
 - Where the host names no account, the person names one, and an app, its
   installation and its token are kept for each account. The name is for the runs
   of one session, so two sessions may connect two accounts. The first run of a

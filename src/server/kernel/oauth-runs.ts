@@ -912,13 +912,19 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     },
   });
 
-  const { admit, begin, goOnSoon, handOver, latestKey } = runs;
+  const { admit, begin, goOnSoon, handOver, lastOf, latestKey } = runs;
 
-  /** Has a new run go on in place of this one, with what is in the vault by now. */
-  const inNewRun = async (admitted: AdmittedOAuth): Promise<Status> => {
+  /**
+   * Has a new run go on in place of this one, with what is in the vault by now. It
+   * does so while this one waits for `requestId`, or else is over: see `handOver`.
+   */
+  const inNewRun = async (
+    admitted: AdmittedOAuth,
+    requestId?: string,
+  ): Promise<Status> => {
     const { actor, run } = admitted;
     const place = latestKey(actor, run.provider);
-    const next = await admit(actor, await handOver(admitted, place));
+    const next = await admit(actor, await handOver(admitted, place, requestId));
     return { admitted: next, status: await goOnSoon(next) };
   };
 
@@ -926,18 +932,27 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
    * What a caller may be told of a run, which looks for a token only once. One that
    * asks the person to approve has looked before another run of theirs got one. One
    * that is connected may have got its token long ago: before it was over, or before
-   * a caller died that left the end of a step to whoever comes next. In both cases a
-   * new run goes on in its place.
+   * a caller died that left the end of a step to whoever comes next. In both cases
+   * another run goes on in its place. Where that is one the session has begun since,
+   * it may be behind as well, and then a new one goes on in place of that.
    */
   const settled = async (
-    admitted: AdmittedOAuth,
-    status: RunStatus,
+    first: AdmittedOAuth,
+    found: RunStatus,
+    canFollow = true,
   ): Promise<Status> => {
+    const place = latestKey(first.actor, first.run.provider);
+    const { admitted, status } = await lastOf(first, found, place);
     const isBehind =
       status.status === "awaiting"
         ? await isConnected(admitted)
         : status.status === "success" && (await isExpired(admitted));
-    return isBehind ? inNewRun(admitted) : { admitted, status };
+    if (!isBehind) return { admitted, status };
+    const next = await inNewRun(
+      admitted,
+      status.status === "awaiting" ? status.request.requestId : undefined,
+    );
+    return canFollow ? settled(next.admitted, next.status, false) : next;
   };
 
   /**

@@ -174,3 +174,27 @@ test("a person whose approval the provider has taken back is asked again, where 
   asked(await browser.state(runId), "authorize");
   assert.equal(await connect(host, browser, crm), 1);
 });
+
+test("no run is said to be connected with a token that has expired where the callers of two have died", async (t) => {
+  const { crm, browser, host, later, dieWithTokens, revive } =
+    await openMortal(t);
+  assert.equal(await connect(host, browser, crm), 1);
+  const { runId: first } = await browser.begin();
+  const { runId: last } = await browser.begin();
+  assert.notEqual(first, last);
+  // Each of them is opened again, and its caller dies as it tells it of new tokens.
+  for (const runId of [first, last]) {
+    later(HOURS);
+    dieWithTokens();
+    const { status } = await browser.get(`${OAUTH_RUNS}/${runId}`);
+    assert.ok(status >= 500, String(status));
+    revive();
+  }
+  assert.equal(crm.grants("refresh_token").length, 2);
+  later(HOURS);
+  const state = await browser.state(first);
+  assert.equal(state.status, "success", JSON.stringify(state));
+  assert.equal(crm.grants("refresh_token").length, 3);
+  assert.equal((await browser.state(last)).runId, state.runId);
+  assert.equal(crm.grants("refresh_token").length, 3);
+});

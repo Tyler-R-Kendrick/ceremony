@@ -410,7 +410,7 @@ const MEETINGS: Readonly<Record<string, Meeting>> = {
   },
   "two returns": {
     // The second looks for a trade before the first has one, and takes it after that.
-    both: [[14, 54]],
+    both: [[15, 55]],
     prepare: async (scene) => {
       const [a, b] = await codes(scene);
       return [a.made, b.made];

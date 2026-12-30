@@ -583,6 +583,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     http,
     inUse,
     json,
+    lastOf,
     latestKey,
     read,
     says,
@@ -624,6 +625,18 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     }
   };
 
+  /** What a caller may be told of a run: see `lastOf`. */
+  const settled = (admitted: AdmittedGitHub, status: RunStatus) =>
+    lastOf(admitted, status, latestKey(admitted.actor));
+
+  const told = async (
+    first: AdmittedGitHub,
+    found: RunStatus,
+  ): Promise<Response> => {
+    const { admitted, status } = await settled(first, found);
+    return json(admitted.run.id, status);
+  };
+
   const beginGitHub = async (
     actor: ActorContext,
     request: Request,
@@ -646,8 +659,11 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         }
       },
     });
-    return json(admitted.run.id, status);
+    return told(admitted, status);
   };
+
+  const state = async (admitted: AdmittedGitHub): Promise<Response> =>
+    told(admitted, await goOn(admitted));
 
   /** The account the person named, if the host allows it and GitHub has it. */
   const chosenTarget = async (
@@ -673,7 +689,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     const body = answerSchema.parse(await boundedJson(request, 4096));
     const { requestId } = body;
     const choice = await chosen(admitted, body);
-    if (choice instanceof Response) return choice;
+    if (choice instanceof Response) return state(admitted);
     const { action } = choice;
     const { operator } = choice.open.request;
     let values: Readonly<Record<string, unknown>> | undefined;
@@ -703,9 +719,9 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         admitted.actor,
         await replace(admitted, status.request.requestId),
       );
-      return json(next.run.id, await goOnSoon(next));
+      return told(next, await goOnSoon(next));
     }
-    return json(admitted.run.id, status);
+    return told(admitted, status);
   };
 
   /** The run that goes on in place of this one, if it waits for this request still. */
@@ -722,10 +738,10 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       503,
     );
 
-  const human = async (admitted: AdmittedGitHub): Promise<Response> => {
+  const human = async (first: AdmittedGitHub): Promise<Response> => {
+    const { admitted, status } = await settled(first, await goOnSoon(first));
     const { run } = admitted;
     const back = () => redirect(options.returnUrl(run.id));
-    const status = await goOnSoon(admitted);
     if (status.status === "busy") return inUse(run.id);
     if (status.status !== "awaiting") return back();
     const { requestId, operator, shows } = status.request;
@@ -793,10 +809,13 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     >,
   ): Promise<Response> => {
     const run = await current(actor.tenantId, handOff.runId);
-    const admitted = await admit(actor, run);
+    const first = await admit(actor, run);
+    const { admitted, status: open } = await settled(
+      first,
+      await goOnSoon(first),
+    );
     const runId = admitted.run.id;
     const back = options.returnUrl(runId);
-    const open = await goOnSoon(admitted);
     if (open.status === "busy") return inUse(runId);
     if (open.status !== "awaiting") return redirect(back);
     const { requestId, operator } = open.request;
@@ -915,7 +934,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     http: (request) =>
       http(request, {
         begin: beginGitHub,
-        state: async (admitted) => json(admitted.run.id, await goOn(admitted)),
+        state,
         human,
         answered,
         returns: { [MANIFEST_RETURN]: manifestReturn },
