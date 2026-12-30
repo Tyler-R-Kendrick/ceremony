@@ -4,6 +4,10 @@
    action is an operator outcome or something the world does. Ceremony's own
    choice of what to do next is the planner's: look at what holds, do only
    what is missing. *)
+CONSTANT Without
+(* "nothing" is the flow as declared.  Any other value takes out the one check that
+   it names, for the Broken*.cfg files. *)
+
 VARIABLES target, code, app, installation, token, screen, ended
 
 vars == <<target, code, app, installation, token, screen, ended>>
@@ -18,7 +22,7 @@ Init ==
 
 (* chooseTarget *)
 CeremonyAsksWhichAccount ==
-  /\ Idle /\ ~target
+  /\ Idle /\ (~target \/ Without = "account asked once")
   /\ screen' = "account"
   /\ UNCHANGED <<target, code, app, installation, token, ended>>
 
@@ -29,7 +33,10 @@ YouNameTheAccount ==
 
 (* registerApp *)
 CeremonyAsksYouToCreateTheApp ==
-  /\ Idle /\ target /\ ~app /\ ~code
+  /\ Idle
+  /\ target \/ Without = "app for an account"
+  /\ ~app \/ Without = "no page with an app"
+  /\ ~code \/ Without = "no page with a code"
   /\ screen' = "create"
   /\ UNCHANGED <<target, code, app, installation, token, ended>>
 
@@ -45,7 +52,7 @@ YouCannotCreateAppsHere ==
 
 (* convertManifest *)
 CeremonyTradesTheCodeForTheApp ==
-  /\ Idle /\ target /\ code /\ ~app
+  /\ Idle /\ (target \/ Without = "app for an account") /\ code /\ ~app
   /\ app' = TRUE /\ code' = FALSE
   /\ UNCHANGED <<target, installation, token, screen, ended>>
 
@@ -56,12 +63,13 @@ GitHubRejectsTheCode ==
 
 (* installApp *)
 CeremonyAsksYouToInstall ==
-  /\ Idle /\ app /\ ~installation
+  /\ Idle /\ app /\ (~installation \/ Without = "install asked once")
   /\ screen' = "install"
   /\ UNCHANGED <<target, code, app, installation, token, ended>>
 
 YouInstallTheApp ==
-  /\ Running /\ screen = "install" /\ app
+  /\ Running /\ screen = "install"
+  /\ app \/ Without = "install needs the app"
   /\ installation' = TRUE /\ screen' = "none"
   /\ UNCHANGED <<target, code, app, token, ended>>
 
@@ -77,29 +85,34 @@ AnOwnerMustApproveFirst ==
 
 (* mintToken *)
 CeremonyMintsTheToken ==
-  /\ Idle /\ installation /\ ~token
+  /\ Idle /\ ~token
+  /\ IF Without = "token needs an installation" THEN app ELSE installation
   /\ token' = TRUE
   /\ UNCHANGED <<target, code, app, installation, screen, ended>>
 
 CeremonyFinishes ==
-  /\ Idle /\ token
+  /\ Idle
+  /\ IF Without = "goal is the token" THEN installation ELSE token
   /\ ended' = "connected"
   /\ UNCHANGED <<target, code, app, installation, token, screen>>
 
 YouSayNotNow ==
   /\ Running /\ screen # "none"
-  /\ ended' = "declined" /\ screen' = "none"
+  /\ ended' = "declined"
+  /\ screen' = IF Without = "page closes at the end" THEN screen ELSE "none"
   /\ UNCHANGED <<target, code, app, installation, token>>
 
 (* What the world does while the run is open. *)
 TheAppIsDeleted ==
   /\ Running /\ app
-  /\ app' = FALSE /\ installation' = FALSE /\ token' = FALSE
+  /\ app' = FALSE /\ token' = FALSE
+  /\ installation' = (installation /\ Without = "installation goes with the app")
   /\ UNCHANGED <<target, code, screen, ended>>
 
 TheInstallationIsRemoved ==
   /\ Running /\ installation
-  /\ installation' = FALSE /\ token' = FALSE
+  /\ installation' = FALSE
+  /\ token' = (token /\ Without = "token goes with the installation")
   /\ UNCHANGED <<target, code, app, screen, ended>>
 
 Done == ~Running /\ UNCHANGED vars
@@ -123,5 +136,6 @@ ConnectedMeansATokenIsHeld == ended = "connected" => token
 OneQuestionAtATime == screen # "none" => Running
 NothingIsAskedTwice ==
   /\ screen = "account" => ~target
+  /\ screen = "create" => ~app /\ ~code
   /\ screen = "install" => ~installation
 ====

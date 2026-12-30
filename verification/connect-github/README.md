@@ -9,7 +9,8 @@ or an installation that goes away meanwhile. TLC 1.7.4 checks six rules, and
 **Property.** Every step rests on the one before it: no app without a chosen
 account, no installation without an app, no token without an installation, and
 "connected" only with a token. The person is asked one thing at a time, and
-is not asked for an account that is chosen or an installation that is there.
+is not asked for an account that is chosen, for an app that is there or can be had
+for the code at hand, or for an installation that is there.
 
 **Harm if it breaks.** A person is told that they are connected while nothing
 can be read, or is sent to GitHub again for an installation they already
@@ -18,13 +19,13 @@ made.
 ## Run it
 
 ```sh
-verification/tlc.sh connect-github ConnectGitHub
+verification/connect-github/check.sh
 ```
 
-From the repo root, about one second, Java 11 or later. All is well when TLC
-prints `Model checking completed. No error has been found.` and exits 0. It
-finds 16 states, depth 10. There is one config, `ConnectGitHub.cfg`, and so no
-`check.sh`: `npm run verify:models` runs the command above.
+From the repo root, a few seconds, Java 11 or later. It runs `ConnectGitHub.cfg`,
+which is the flow as declared, and eleven `Broken` configs, and exits 0 when each
+did what is recorded here. `verification/tlc.sh connect-github ConnectGitHub` runs
+the first alone: 16 states, depth 10. `npm run verify:models` runs `check.sh`.
 
 ## The rules
 
@@ -35,25 +36,27 @@ finds 16 states, depth 10. There is one config, `ConnectGitHub.cfg`, and so no
 | `TheAppRestsOnAChosenAccount` | An app is held only for an account the person chose. |
 | `ConnectedMeansATokenIsHeld` | A run that ended connected holds a token. |
 | `OneQuestionAtATime` | A page is open only while the run goes on. That there is one page and no second is how the model is made: `screen` has one value. |
-| `NothingIsAskedTwice` | The page for the account is not open once an account is chosen, nor the page for installing once the app is installed. It says nothing of the page for creating the app: see "Left out". |
+| `NothingIsAskedTwice` | The page for the account is not open once an account is chosen, nor the page for creating the app once there is one or a code to trade for it, nor the page for installing once the app is installed. |
 
 TLC also reports a state with no step out, other than an end.
 
-**Each rule can fail.** No config here takes a guard out. To see a rule break,
-make one of these changes in a scratch copy of the folder and run TLC there.
-The steps are those of TLC's path, the starting state not counted.
+**Each rule can fail.** Every `Broken` config takes one check out, with the
+constant `Without`, and breaks the rule named here. The steps are those of TLC's
+path, the starting state not counted.
 
-| Change in `ConnectGitHub.tla` | What breaks |
-| --- | --- |
-| `CeremonyMintsTheToken` asks for `app` in place of `installation` | `ATokenRestsOnAnInstallation`, 6 steps |
-| `TheInstallationIsRemoved` leaves `token` as it was | `ATokenRestsOnAnInstallation`, 9 steps |
-| `TheAppIsDeleted` leaves `installation` as it was | `AnInstallationRestsOnTheApp`, 8 steps |
-| `YouInstallTheApp` does not ask for `app` | `AnInstallationRestsOnTheApp`, 8 steps |
-| `CeremonyAsksYouToCreateTheApp` and `CeremonyTradesTheCodeForTheApp` do not ask for `target` | `TheAppRestsOnAChosenAccount`, 3 steps |
-| `CeremonyFinishes` asks for `installation` in place of `token` | `ConnectedMeansATokenIsHeld`, 8 steps |
-| `YouSayNotNow` leaves `screen` as it was | `OneQuestionAtATime`, 2 steps |
-| `CeremonyAsksWhichAccount` does not ask for `~target` | `NothingIsAskedTwice`, 3 steps |
-| `CeremonyAsksYouToInstall` does not ask for `~installation` | `NothingIsAskedTwice`, 8 steps |
+| Config | Change in `ConnectGitHub.tla` | What breaks |
+| --- | --- | --- |
+| `BrokenTokenWithoutInstallation` | `CeremonyMintsTheToken` asks for `app` in place of `installation` | `ATokenRestsOnAnInstallation`, 6 steps |
+| `BrokenTokenStays` | `TheInstallationIsRemoved` leaves `token` as it was | `ATokenRestsOnAnInstallation`, 9 steps |
+| `BrokenInstallationStays` | `TheAppIsDeleted` leaves `installation` as it was | `AnInstallationRestsOnTheApp`, 8 steps |
+| `BrokenInstallWithoutApp` | `YouInstallTheApp` does not ask for `app` | `AnInstallationRestsOnTheApp`, 8 steps |
+| `BrokenAppWithoutAccount` | `CeremonyAsksYouToCreateTheApp` and `CeremonyTradesTheCodeForTheApp` do not ask for `target` | `TheAppRestsOnAChosenAccount`, 3 steps |
+| `BrokenConnectedWithoutToken` | `CeremonyFinishes` asks for `installation` in place of `token` | `ConnectedMeansATokenIsHeld`, 8 steps |
+| `BrokenPageStays` | `YouSayNotNow` leaves `screen` as it was | `OneQuestionAtATime`, 2 steps |
+| `BrokenAccountAskedAgain` | `CeremonyAsksWhichAccount` does not ask for `~target` | `NothingIsAskedTwice`, 3 steps |
+| `BrokenAppAskedAgain` | `CeremonyAsksYouToCreateTheApp` does not ask for `~app` | `NothingIsAskedTwice`, 6 steps |
+| `BrokenCodeUnused` | `CeremonyAsksYouToCreateTheApp` does not ask for `~code` | `NothingIsAskedTwice`, 5 steps |
+| `BrokenInstallAskedAgain` | `CeremonyAsksYouToInstall` does not ask for `~installation` | `NothingIsAskedTwice`, 8 steps |
 
 ## Model and code
 
@@ -85,12 +88,6 @@ the planner picks: look at what holds and do only what is missing.
 
 ## Left out
 
-- A rule that the page for creating the app stays closed once there is an app, or
-  a code that can be traded for one. `CeremonyAsksYouToCreateTheApp` asks for
-  `~app` and `~code`, as the planner does, but with either taken out TLC finds no
-  error. In the code "from each starting point only the missing steps run" in
-  `tests/kernel/github-app.test.ts` holds this for a run that starts with an app
-  or a code: `registerApp` is not among its steps.
 - An app the host configured: `appConfig`, `adoptConfiguredApp`. With one,
   `notPermitted` leaves another way to an app.
 - An app made under another account (`wrongOwner`), which ends the run.

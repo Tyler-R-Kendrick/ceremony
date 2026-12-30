@@ -7,7 +7,7 @@ description: "Check a change to the kernel's GitHub App flow (githubAppAccess in
 
 `githubAppAccess` in `src/kernel/flows/github-app.ts` declares facts and operators, and the kernel's planner works out from it which page to show and which call to make. A TLA+ model of that flow as the person meets it lives in `verification/connect-github/`, and TLC checks one promise:
 
-> No app without a chosen account, no installation without an app, no token without an installation, and "connected" only with a token; and the person is asked one thing at a time, and is not asked for an account that is chosen or an installation that is there.
+> No app without a chosen account, no installation without an app, no token without an installation, and "connected" only with a token; and the person is asked one thing at a time, and is not asked for an account that is chosen, for an app that is there or can be had for the code at hand, or for an installation that is there.
 
 If it breaks, a person is told that they are connected while nothing can be read, or is sent to GitHub again for an installation they already made.
 
@@ -18,11 +18,11 @@ If it breaks, a person is told that they are connected while nothing can be read
 | `TheAppRestsOnAChosenAccount` | An app is held only for an account the person chose. | Holds |
 | `ConnectedMeansATokenIsHeld` | A run that ended connected holds a token. | Holds |
 | `OneQuestionAtATime` | A page is open only while the run goes on. | Holds |
-| `NothingIsAskedTwice` | No page for the account once one is chosen, nor for installing once the app is installed. | Holds |
+| `NothingIsAskedTwice` | No page for the account once one is chosen, nor for creating the app once there is one or a code to trade for it, nor for installing once the app is installed. | Holds |
 
-No rule says that the page for creating the app stays closed once there is an app, or a code that can be traded for one: with `~app` or `~code` taken out of `CeremonyAsksYouToCreateTheApp`, TLC finds no error. If your change touches when `registerApp` is asked for, look at the steps from `app` and from `target,manifestCode` in `tests/kernel/github-app.test.ts`, which name every step that runs.
+The model does not read the code (next section). If your change touches when `registerApp` is asked for, look also at the steps from `app` and from `target,manifestCode` in `tests/kernel/github-app.test.ts`, which name every step that runs.
 
-`verification/connect-github/README.md` has the map from every action and variable to the declaration, what is left out, and for each rule a change to the model that breaks it. Read it before you change the model.
+`verification/connect-github/README.md` has the map from every action and variable to the declaration, what is left out, and for each rule the `Broken` configs that break it. Read it before you change the model.
 
 ## The model does not read the code
 
@@ -39,6 +39,7 @@ Yes, if it changes any of these in `src/kernel/flows/github-app.ts`:
 
 - `githubApp`: the facts `target`, `manifestCode`, `app`; the operators `chooseTarget`, `registerApp`, `convertManifest`.
 - `githubInstallation`: the facts `installation`, `token`; the operators `installApp`, `mintToken`.
+- What a fact or an operator there `requires`, also where the name is one of the other fragment: `installation` and `installApp` require `app`.
 - `githubAppAccess`: its goal and the fragments it is composed of.
 - Of a fact: `requires`, `volatile`. Of an operator: `establishes`, `requires`, `consumes`, `actor`, `outcomes` and the kind of each (`established`, `invalidates`, `blocked`, `terminal`).
 - A new fact, operator or outcome the person can meet.
@@ -58,11 +59,11 @@ How the planner picks a step (`src/kernel/plan.ts`, `src/kernel/policy.ts`) is t
 ## Run the checks
 
 ```sh
-verification/tlc.sh connect-github ConnectGitHub
+verification/connect-github/check.sh
 node --no-experimental-webstorage --import tsx --test tests/kernel/github-app.test.ts
 ```
 
-The first takes about a second and needs Java 11 or later. It is the whole model: there is one config, and no `check.sh`. It passes when it prints `Model checking completed. No error has been found.` and exits 0, with 16 distinct states and depth 10 for the model as it is. `Error: Invariant <rule> is violated.` names a rule that broke. A parse error, or no line that says that checking completed, is a mistake in the model and says nothing about the flow. `npm run verify:models` runs it with every other model.
+The first takes a few seconds and needs Java 11 or later. It runs the flow as declared and the `Broken` configs, each with one check taken out, and exits 0 when every row says `ok`. `FAIL ... expected holds, got <rule>` names a rule that broke. `expected <rule>, got holds` means that a rule no longer notices a missing check. `got error` is a mistake in the model and says nothing about the flow. `verification/tlc.sh connect-github ConnectGitHub` runs the flow alone: 16 distinct states and depth 10 for the model as it is. `npm run verify:models` runs it with every other model.
 
 The second takes about ten seconds and runs the real declaration: `check` with zero, one and two removals, every ending by name, and from each starting point the steps that run. It refuses a declaration that is not well formed, for example an outcome that takes away a fact its own step does not rest on. It is the part that reads the declaration, and it does not notice every change: it passes with `notPermitted` of `registerApp` turned from `blocked` into `terminal` with the reason `declined`, and with `requires` taken out of `installApp`, whose fact `installation` requires the app too. So compare the outcomes and their kinds with the README's tables by eye.
 
@@ -96,21 +97,21 @@ Write the update from the declaration, before you run TLC, and do not shape it b
 - **A new operator.** For a person's, one action that opens its page (a new value of `screen`) and one for each outcome. For a machine's, one action for each outcome. Its `requires` and that the fact is missing are the guard. Name each in `Next`, and give it a label in `view.mjs` in the person's words.
 - **An outcome** that `established` makes its fact true, `invalidates` makes the named fact and all that rest on it false, `terminal` and `blocked` with no other way set `ended`.
 - **The goal** is the guard of `CeremonyFinishes`.
-- **A new rule** has to be seen failing. Take its guard out in a scratch copy, and add the change and the path's length to the README's table. A rule that nobody has seen fail proves nothing.
+- **A new rule** has to be seen failing. Give its guard a value of `Without` and a `Broken` config, with a row in `check.sh`, and add the change and the path's length to the README's table. A rule that nobody has seen fail proves nothing.
 - **The promise itself changed on purpose.** Change a rule only then. Write the new wording in the README first.
 - **The README's tables** name operators and outcomes: keep them right.
 - **The chart.** When the model or `view.mjs` changed, draw it again with `/statechart` and replace `verification/connect-github/chart.mmd`.
 
-Then run both checks. A flow with changed steps also has a second reader: `ONLY=githubAppAccess node --no-experimental-webstorage --import tsx verification/kernel/second-checker.ts`.
+Then run both checks. The `Broken` configs that touch your change must still say what they take out. A flow with changed steps also has a second reader: `ONLY=githubAppAccess node --no-experimental-webstorage --import tsx verification/kernel/second-checker.ts`.
 
 ## Coverage record
 
 | Check | Rules | Covers |
 | --- | --- | --- |
-| `ConnectGitHub.cfg` | All six, and that only an end has no step out | `src/kernel/flows/github-app.ts`: `githubApp` without `appConfig` and `adoptConfiguredApp`, `githubInstallation`, the goal of `githubAppAccess` |
+| `ConnectGitHub.cfg` in `check.sh` | All six, and that only an end has no step out | `src/kernel/flows/github-app.ts`: `githubApp` without `appConfig` and `adoptConfiguredApp`, `githubInstallation`, the goal of `githubAppAccess` |
 | `tests/kernel/github-app.test.ts` | Not a model check. The properties of `check`, the endings, the steps from each start | The same declaration as it is written, with what the model leaves out |
 
-Not covered: that the page for creating the app stays closed once there is an app or a code (the second check has it, from a start with one); an app the host configured; an app made under another account; answers that say to try again or leave it open what happened, and hand-offs that expire; probes and budgets, so also whether every run ends; a token that runs out; `githubUserAccess`; storage, leases and several callers (`verify-kernel`); the routes and pages that show the flow.
+Not covered: an app the host configured; an app made under another account; answers that say to try again or leave it open what happened, and hand-offs that expire; probes and budgets, so also whether every run ends; a token that runs out; `githubUserAccess`; storage, leases and several callers (`verify-kernel`); the routes and pages that show the flow.
 
 ## Sync commit
 
