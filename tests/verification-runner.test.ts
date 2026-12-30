@@ -490,6 +490,44 @@ test("OPS: CI's jobs together run every stage once, with the build before the te
   );
 });
 
+test("OPS: the parts of the job that names a failing test have every test once", async () => {
+  const { jobs } = parse(
+    await readFile(".github/workflows/verify.yml", "utf8"),
+  ) as {
+    jobs: Record<
+      string,
+      {
+        strategy?: { matrix: { part?: number[] } };
+        steps: { run?: string }[];
+      }
+    >;
+  };
+  const inventory = (...part: string[]) =>
+    spawnSync(
+      process.execPath,
+      ["scripts/test.mjs", "all", ...part, "--inventory"],
+      { encoding: "utf8" },
+    );
+  const filesOf = (...part: string[]): string[] =>
+    JSON.parse(inventory(...part).stdout).files;
+  const run = jobs
+    .coverage!.steps.map((step) => step.run ?? "")
+    .find((command) => command.startsWith("npm test"));
+  const of = /^npm test -- --part \$\{\{ matrix\.part \}\}\/(\d+)$/.exec(
+    run ?? "",
+  );
+  assert.ok(of, "the job does not run a part of the tests");
+  const parts = Array.from({ length: Number(of[1]) }, (_, at) => at + 1);
+  assert.deepEqual(jobs.coverage!.strategy?.matrix.part, parts);
+  const files = parts.map((part) => filesOf("--part", `${part}/${of[1]}`));
+  assert.deepEqual(files.flat().sort(), filesOf().sort());
+  // A part that is no part runs nothing, and says so.
+  for (const part of ["0/3", "4/3", "1", "1/0", "x/3"]) {
+    assert.notEqual(inventory("--part", part).status, 0, part);
+  }
+  assert.notEqual(inventory("--part").status, 0);
+});
+
 test("OPS: deterministic stages preserve required gates and fail closed on empty, missing or skipped summaries", () => {
   // The build stages precede the test stages deliberately. A stage passes only
   // when nothing was skipped, asserted below, so a test whose prerequisite this
