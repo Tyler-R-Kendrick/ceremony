@@ -316,10 +316,15 @@ for (const open of [onSqlite, onPostgres]) {
         changes = 0;
         await journalOf(runId).append(probing(length, "first"));
         stale = true;
-        await assert.rejects(
-          late.append(probing(length, "late")),
-          JournalConflict,
-        );
+        await assert.rejects(late.append(probing(length, "late")), (error) => {
+          assert.ok(error instanceof JournalConflict, String(error));
+          // It says where the journal is now, as a look would have.
+          assert.equal(
+            error.message,
+            new JournalConflict(length, length + 1).message,
+          );
+          return true;
+        });
         assert.ok(changes > 0, "the store was never asked to refuse the entry");
         const entries = await journalOf(runId).read();
         assert.equal(entries.length, length + 1);
