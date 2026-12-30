@@ -14,9 +14,9 @@
 set -u
 group=${1:-all}
 case $group in
-  all | sessions | trades | host | tests) ;;
+  all | sessions | trades | host | stranded | closed | tests) ;;
   *)
-    echo "check.sh: no group \"$group\": sessions, trades, host or tests" >&2
+    echo "check.sh: no group \"$group\": sessions, trades, host, stranded, closed or tests" >&2
     exit 2
     ;;
 esac
@@ -50,6 +50,27 @@ host|HostTradesDied|holds|... where a caller dies
 host|StrandedHost|holds|a person who does what they are asked for is connected, where the host wavers
 host|ClosedRefused|holds|finding 2 has no other cause: the run that a beginning replaces has a next one
 host|ClosedHostMovesOn|holds|finding 7 has no other cause: the host gives both answers at once
+stranded|Stranded|holds|a person who does what they are asked for is connected, whatever goes wrong twice: callers and GitHub
+stranded|StrandedStore|holds|the same: callers, the store and the hour of a request
+stranded|StrandedSilent|holds|the same: GitHub, the store and the hour of a request
+stranded|StrandedTwo|holds|the same, beside another session of theirs that is left where it is: their caller dies
+stranded|StrandedTwoOther|holds|... another caller dies
+stranded|StrandedTwoStalled|holds|... a caller is given up on and lives
+stranded|StrandedTwoSilent|holds|... GitHub is silent, a reply is lost, or a run gives up
+stranded|StrandedGone|holds|the same, where an app is deleted at GitHub or the store fails
+closed|ClosedHandOver|holds|finding 1 has no other cause: with a look at the run in handOver its rule holds
+closed|ClosedHandOverTwo|holds|the look at the run in handOver breaks no other rule for two sessions
+closed|ClosedHandOverReturn|holds|finding 1 has no other cause, where it is a return that hands the run over, and the person cancels it before
+closed|ClosedOldCaller|holds|finding 3 has no other cause: only who has the run takes the trade
+closed|ClosedOldCallerDied|holds|... nor where a caller dies first
+closed|ClosedStoreFails|holds|finding 4 has no other cause: such a trade is not over, and who takes it over ends its run first
+closed|ClosedAppDropped|holds|... nor where the record of a deleted app was dropped
+closed|ClosedKeptAppReplaced|holds|finding 5 has no other cause with nothing deleted: what was got is compared as it is stored
+closed|ClosedGoneApp|holds|findings 5 and 6 have no other cause: the same, and a deleted app gives way
+closed|ClosedGoneAppSilent|holds|... nor where one answer of GitHub is lost
+closed|ClosedGoneAddress|holds|finding 8 has no other cause: the address is that of the app GitHub was asked about
+closed|ClosedNotUsedInUse|holds|finding 9 has no other cause: a person is told so only while an app from another page is in the vault
+closed|ClosedNotUsedInUseDied|holds|... nor where a caller dies
 '
 
 status=0

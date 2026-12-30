@@ -551,7 +551,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [sessions, trades, host, tests]
+        group: [sessions, trades, host, stranded, closed, tests]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
