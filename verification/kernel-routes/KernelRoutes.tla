@@ -37,41 +37,41 @@ CONSTANTS
                     \*   GitHub does not
 
   \* --- the code as written is TRUE; FALSE takes one line away (Broken*.cfg) ---
-  BeginComparesLatest,      \* runs.ts:505  put(place, ..., latest?.revision ?? null)
-  BeginReplacesEnded,       \* runs.ts:474-481  a run that is over is not answered but followed by a new one
-  HandOverOnce,             \* runs.ts:542-552  a run that has a next one is not given another
-  HandOverMovesLatest,      \* runs.ts:554-557  the new run takes the place of the old one in `latest`
-  HandOverAtOnce,           \* runs.ts:538-565  the new run, `next` and `latest` are written in one transaction
-  FollowsNext,              \* runs.ts:389-395  `current`
-  FollowsEveryNext,         \* runs.ts:394  ... to the last of them, however many there are
-  AdmitComparesSession,     \* runs.ts:398-405  `admit`
+  BeginComparesLatest,      \* runs.ts:529  put(place, ..., latest?.revision ?? null)
+  BeginReplacesEnded,       \* runs.ts:489-496  a run that is over is not answered but followed by a new one
+  HandOverOnce,             \* runs.ts:614-624  a run that has a next one is not given another
+  HandOverMovesLatest,      \* runs.ts:636-638  the new run takes the place of the old one in `latest`
+  HandOverAtOnce,           \* runs.ts:610-646  the new run, `next` and `latest` are written in one transaction
+  FollowsNext,              \* runs.ts:404-410  `current`
+  FollowsEveryNext,         \* runs.ts:409  ... to the last of them, however many there are
+  AdmitComparesSession,     \* runs.ts:413-420  `admit`
   AdmitComparesConfig,      \* routes.ts:287 and :309  the run's configuration is the one the host has
   AdmitAsksPolicy,          \* routes.ts:279 and :284  allowedOn
-  WakeAdmits,               \* runs.ts:712 and :717  wake
+  WakeAdmits,               \* runs.ts:793 and :798  wake
   TradesAlone,              \* routes.ts:442  `alone` around the look, the trade and the keeping
-  TradeWaitsForLease,       \* runs.ts:238-256  tradeLeft goes on only where the run of the trade is free
-  TradeEndsWithLease,       \* runs.ts:244-254  ... and there it does, though the record is still there
+  TradeWaitsForLease,       \* runs.ts:253-271  tradeLeft goes on only where the run of the trade is free
+  TradeEndsWithLease,       \* runs.ts:259-269  ... and there it does, though the record is still there
   TradeLooksForApp,         \* routes.ts:410-420  holdsApp before the trade
   TradeKeepsApp,            \* routes.ts:428-434  vault.put("app") before the trade is over
   KeepsOnlyOverSeen,        \* routes.ts:409 and :376  ... over the version from before the look
   KeepsWhereNothing,        \* routes.ts:379  ... and what was got is still used where nothing is there
-  EndsOnlyOwnTrade,         \* runs.ts:313  `alone` ends the trade it has put, and no other
-  TakesOnlyFreeTrade,       \* runs.ts:304  put(TRADE, mine, over): only over what tradeLeft has read
-  TakesOverAsRead,          \* runs.ts:247  the version from before the other run's lease was tried is the one compared
+  EndsOnlyOwnTrade,         \* runs.ts:328  `alone` ends the trade it has put, and no other
+  TakesOnlyFreeTrade,       \* runs.ts:319  put(TRADE, mine, over): only over what tradeLeft has read
+  TakesOverAsRead,          \* runs.ts:262  the version from before the other run's lease was tried is the one compared
   EndsAsStaged,             \* run.ts:1381-1391  the next caller ends a step as the lost one has staged it
-  InstallLooksForApp,       \* routes.ts:759  isUsable before the way to the installation
-  WakeCallsLapsed,          \* runs.ts:713 and :719  wake tells `lapsed` of a run it does not go on with
-  ReturnComparesRequest,    \* routes.ts:801 and :805  returned: a code is for the request it was asked for in
-  LateReturnComparesStep,   \* routes.ts:805  ... and only a return from an installation is taken for a later request
-  RefusedRunIsFollowed,     \* runs.ts:501-513  begin gives the run it takes the place of a next one, unless it is over
-  HandOverLooksAgain,       \* runs.ts:547-552  handOver looks, in its transaction, whether the run still asks for an app
-  TakesTradeAsHolder,       \* runs.ts:297-303  a trade of the own run is taken only with the lease of that run
-  AddressOfAskedApp,        \* routes.ts:756-759  GitHub is asked about the app whose address it is
+  InstallLooksForApp,       \* routes.ts:775  isUsable before the way to the installation
+  WakeCallsLapsed,          \* runs.ts:794 and :800  wake tells `lapsed` of a run it does not go on with
+  ReturnComparesRequest,    \* routes.ts:820 and :824  returned: a code is for the request it was asked for in
+  LateReturnComparesStep,   \* routes.ts:824  ... and only a return from an installation is taken for a later request
+  RefusedRunIsFollowed,     \* runs.ts:525-537  begin gives the run it takes the place of a next one, unless it is over
+  HandOverLooksAgain,       \* runs.ts:619-624  handOver looks, in its transaction, whether the run still asks for an app
+  TakesTradeAsHolder,       \* runs.ts:312-318  a trade of the own run is taken only with the lease of that run
+  AddressOfAskedApp,        \* routes.ts:772-775  GitHub is asked about the app whose address it is
   HostIsAskedAgain,         \* routes.ts:285-287  the host is asked for the configuration once more after its policy
   HostAnswersAtOnce,        \* routes.ts:277-280  ... or gives both answers in one (`admission`), where it can.  FALSE is a
                             \*   host that cannot
   FailedKeepLeavesTrade,    \* routes.ts:437  a trade whose app could not be kept is over only with the lease of its run
-  TakeoverEndsOther,        \* runs.ts:246  ... and who takes a trade over from a free run first ends what that run has left
+  TakeoverEndsOther,        \* runs.ts:261  ... and who takes a trade over from a free run first ends what that run has left
   EndComparesKept,          \* routes.ts:416 and :474  the end stores its app only over what was there before the look
   GoneAppGivesWay,          \* routes.ts:379  an app that GitHub knows is not given up for one that is gone
   LeftKeptWhereNothing,     \* routes.ts:381  ... nor where nothing is there any more as a lost caller's stage is taken
@@ -79,7 +79,7 @@ CONSTANTS
                             \*   where another one is there that it does not know
   SilentLookTriedAgain,     \* routes.ts:370 and :437  where GitHub does not say whether it knows the app there, the trade
                             \*   is left to the end of the step, which asks once more
-  NotUsedIsAnothers,        \* routes.ts:852  a person is told that their new app is not used only while the vault has an
+  NotUsedIsAnothers,        \* routes.ts:871  a person is told that their new app is not used only while the vault has an
                             \*   app, and the code of this return was never about to be sent
   NotUsedGivesUp,           \* routes.ts:153  ... and only once that code is given up, in the write that finds it not sent
   TradeComparesNote,        \* routes.ts:423-425  a code that was given up is not sent
@@ -92,17 +92,17 @@ VARIABLES
   \* the host
   cfg, allowed,     \* the configuration it has now; whether its policy allows the connection
   \* records of the store
-  latest,           \* session -> the last run it began (0: none), runs.ts:331-338
-  runs,             \* <<[ses, cfg, next]>>, one record for each run, runs.ts:325-329
+  latest,           \* session -> the last run it began (0: none), runs.ts:346-353
+  runs,             \* <<[ses, cfg, next]>>, one record for each run, runs.ts:340-344
   j,                \* run -> what its journal says, and the clock, see Phases
   req,              \* run -> number of the request that is open, or was last
   over,             \* run -> the hour of the open request has passed
   staged,           \* run -> how the trade it began ended, for whoever has the run next, see NoStage
   lease,            \* run -> the caller that has it, Nobody, or Dead: its caller died
-  issued,           \* hand-offs that were given a state, runs.ts:596-631
+  issued,           \* hand-offs that were given a state, runs.ts:677-712
   app,              \* config -> the app in the person's vault (0: none), routes.ts:206
   code,             \* session -> config -> the code in the vault (0: none)
-  trade,            \* config -> the record "#trade" in the vault, runs.ts:208-213
+  trade,            \* config -> the record "#trade" in the vault, runs.ts:223-228
   \* GitHub
   made,             \* <<[t, st, told]>>: apps that were made; from which hand-off; the code is "ready",
                     \*   "noted" in the vault as one that is about to be sent, "given up" there, or "used".
@@ -123,6 +123,19 @@ AnyCaller == Callers
 NoneDiligent == << >>
 FirstDiligent == << "p1" >>
 BothDiligent == << "p1", "p2" >>
+
+\* A run that is done is opened again where the app it had is gone (docs/kernel.md, "A run is over when its
+\* journal says so").  The configs of finding 10 have `Reopens <- Yes`.  Everywhere else such a run stays done,
+\* and then no run that asks for something is any but the last one of its session.
+Yes == TRUE
+No == FALSE
+Reopens == FALSE
+\* runs.ts:572-592, lastOf: whoever finds a run that waits for the person looks for the last one of its session.
+LastIsLookedFor == TRUE
+\* runs.ts:515-521: begin looks in its transaction whether the last run is still over.
+BeginLooksAgain == TRUE
+\* runs.ts:626-634: a run gives way to the last one, and none is made.
+GivesWayToLast == TRUE
 
 Nobody == "nobody"
 \* f goes wrong now.
@@ -163,7 +176,7 @@ Idle == [pc |-> "idle", k |-> "none", s |-> 0, r |-> 0,
          st |-> "none",     \* how the run was found, or what the person is answered; begin: "over" where the
                             \*   last run was found to be so
          n |-> 0,           \* the code of a return or a trade; the app that was got, or whose address it is
-         v |-> 0,           \* begin: the configuration as it was read
+         v |-> 0,           \* begin: the configuration as it was read; lookLast, giveWay: the request the run waits for
          l |-> 0,           \* begin: `latest` as it was read; noTrade: the other run it has the lease of;
                             \*   the look before a trade: the app it asks GitHub about
          cd |-> 0,          \* made: the code that this return came with
@@ -227,7 +240,24 @@ Followed ==
                [t |-> Token(2, 1, "register", 0), st |-> "used", told |-> FALSE],
                [t |-> Token(2, 3, "register", 0), st |-> "ready", told |-> FALSE] >>
   /\ inst = {} /\ gone = {2}
-Init == /\ IF StartAt # "followed" THEN Records
+\* The run of the first session is done, and the person has the app that it got.
+Connected ==
+  /\ cfg = 1 /\ allowed = TRUE
+  /\ latest = [s \in Sessions |-> IF s = 1 THEN 1 ELSE 0] /\ runs = << [ses |-> 1, cfg |-> 1, next |-> 0] >>
+  /\ j = [r \in 1..MaxRuns |-> IF r = 1 THEN "done" ELSE "new"]
+  /\ req = [r \in 1..MaxRuns |-> IF r = 1 THEN 2 ELSE 0]
+  /\ over = [r \in 1..MaxRuns |-> FALSE] /\ staged = [r \in 1..MaxRuns |-> NoStage]
+  /\ lease = [r \in 1..MaxRuns |-> Nobody]
+  /\ issued = {Token(1, 1, "register", 0), Token(1, 2, "install", 1)}
+  /\ app = [v \in Configs |-> IF v = 1 THEN 1 ELSE 0]
+  /\ code = [s \in Sessions |-> [v \in Configs |-> 0]]
+  /\ trade = [v \in Configs |-> NoTrade]
+  /\ made = << [t |-> Token(1, 1, "register", 0), st |-> "used", told |-> FALSE] >>
+  /\ inst = {1} /\ gone = {}
+Init == /\ IF StartAt \notin {"followed", "connected"} THEN Records
+           ELSE IF StartAt = "connected"
+           THEN Connected /\ now = [s \in Sessions |-> [do |-> "begin", t |-> NoToken]]
+                          /\ faults = MaxFaults /\ moves = MaxMoves /\ extra = Extra
            ELSE Followed /\ now = [s \in Sessions |-> [do |-> "begin", t |-> NoToken]]
                          /\ faults = MaxFaults /\ moves = MaxMoves /\ extra = Extra
         /\ c = [p \in Callers |-> Idle]
@@ -322,10 +352,10 @@ Answer(x, st) == [Idle EXCEPT !.pc = "answer", !.k = x.k, !.s = x.s, !.r = x.r, 
 For(x) == CASE x.pc \in {"cfgLast", "polLast", "againLast"} -> "Last" [] x.pc \in {"cfgNew", "polNew", "againNew"} -> "New"
             [] x.pc \in {"cfgRun", "polRun", "againRun"} -> "Run" [] x.pc \in {"cfgWake", "polWake", "againWake"} -> "Wake"
 Admitted(x, f) ==
-  CASE f = "Last" -> [x EXCEPT !.pc = "hold", !.aft = "begin"]                                 \* runs.ts:473
-    [] f = "New" -> [x EXCEPT !.pc = "create"]                                                 \* runs.ts:495
-    [] f = "Run" -> [x EXCEPT !.pc = "hold", !.aft = IF x.k \in {"state", "cancel"} THEN "answer" ELSE x.k]
-    [] f = "Wake" -> [x EXCEPT !.pc = "hold", !.aft = "answer"]                                \* runs.ts:718
+  CASE f = "Last" -> [x EXCEPT !.pc = "hold", !.aft = "begin"]                                 \* runs.ts:488
+    [] f = "New" -> [x EXCEPT !.pc = "create"]                                                 \* runs.ts:510
+    [] f = "Run" -> [x EXCEPT !.pc = "hold", !.aft = IF x.k \in {"begin", "state", "cancel"} THEN "answer" ELSE x.k]
+    [] f = "Wake" -> [x EXCEPT !.pc = "hold", !.aft = "answer"]                                \* runs.ts:799
 \* `lapsed` goes on with the run by itself, and asks nobody (credential-routes.ts, abandon).
 RefusedWake(x) == IF ~Lapses THEN Idle
                   ELSE IF WakeCallsLapsed THEN [x EXCEPT !.pc = "hold", !.aft = "answer", !.k = "lapse"]
@@ -333,8 +363,8 @@ RefusedWake(x) == IF ~Lapses THEN Idle
 AnswersTogether(v) == (AdmitComparesConfig => v = cfg) /\ (AdmitAsksPolicy => allowed)
 AskedOf(x, f) == IF f = "New" THEN x.v ELSE runs[x.r].cfg
 RECURSIVE Refused(_, _), ToHost(_, _)
-Refused(x, f) == CASE f = "Last" -> ToHost([x EXCEPT !.r = 0], "New")                            \* runs.ts:472
-                   [] f = "Wake" -> RefusedWake(x)                                             \* runs.ts:719-720
+Refused(x, f) == CASE f = "Last" -> ToHost([x EXCEPT !.r = 0], "New")                            \* runs.ts:487
+                   [] f = "Wake" -> RefusedWake(x)                                             \* runs.ts:800-801
                    [] OTHER -> Answer(x, "refused")
 \* The caller goes to the host with its first question.
 ToHost(x, f) == IF Moving THEN [x EXCEPT !.pc = "cfg" \o f]
@@ -358,13 +388,13 @@ AsksPolicy(p) ==             \* routes.ts:284
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 
 -----------------------------------------------------------------------------
-(* begin, runs.ts:457-522                                                  *)
-AsksVersion(p) ==            \* runs.ts:463
+(* begin, runs.ts:472-592                                                  *)
+AsksVersion(p) ==            \* runs.ts:478
   /\ c[p].pc = "version"
   /\ c' = [c EXCEPT ![p].pc = "latest", ![p].v = cfg]
   /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 
-LooksUpLatest(p) ==          \* runs.ts:464-469
+LooksUpLatest(p) ==          \* runs.ts:479-484
   LET x == IF Moving THEN c[p] ELSE [c[p] EXCEPT !.v = cfg]
       l == latest[x.s]
   IN  /\ x.pc = "latest"
@@ -372,10 +402,13 @@ LooksUpLatest(p) ==          \* runs.ts:464-469
                                ELSE ToHost([x EXCEPT !.l = l], "New")]
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 
-Creates(p) ==                \* runs.ts:496-519
+\* The run was over as begin has asked it, and has been opened again since.  It is the last one still, or all begins
+\* again anyway.
+IsOpenAgain(r) == Reopens /\ BeginLooksAgain /\ j[r] \notin Ended
+Creates(p) ==                \* runs.ts:512-544
   LET x == c[p]
       r == NRuns + 1
-      again == BeginComparesLatest /\ latest[x.s] # x.l
+      again == (BeginComparesLatest /\ latest[x.s] # x.l) \/ (x.st = "over" /\ IsOpenAgain(latest[x.s]))
   IN  /\ x.pc = "create"
       /\ again \/ r <= MaxRuns
       /\ IF again
@@ -388,10 +421,10 @@ Creates(p) ==                \* runs.ts:496-519
       /\ UNCHANGED << host, issued, journal, lease, vault, github, now, budgets >>
 
 (* Every other request: which run it is about, and whether it may go on.   *)
-ReadsRun(p) ==               \* runs.ts:692 and :389-405; routes.ts:795-796 for a return
+ReadsRun(p) ==               \* runs.ts:773 and :404-420; routes.ts:811-812 for a return
   LET x == c[p]
       r == Current(x.r)
-      \* routes.ts:832 and :892: a return is of the step it comes back from
+      \* routes.ts:851 and :911: a return is of the step it comes back from
       step == CASE x.k = "made" -> x.tok.op = "register" [] x.k = "installed" -> x.tok.op = "install" [] OTHER -> TRUE
       own == AdmitComparesSession => runs[r].ses = x.s
   IN  /\ x.pc = "admit"
@@ -400,7 +433,7 @@ ReadsRun(p) ==               \* runs.ts:692 and :389-405; routes.ts:795-796 for 
                  ELSE Answer(x, "refused")]
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 
-AsksIsCurrent(p) ==          \* runs.ts:699 and :712-714
+AsksIsCurrent(p) ==          \* runs.ts:780 and :793-795
   LET x == c[p] IN
   /\ x.pc = "wake"
   /\ c' = [c EXCEPT ![p] = IF ~WakeAdmits THEN Admitted(x, "Wake")
@@ -414,27 +447,31 @@ AsksIsCurrent(p) ==          \* runs.ts:699 and :712-714
 \* The person is told that the app they have just created is not used, and otherwise that the run is at st.
 NotUsed(x, st) == [x EXCEPT !.pc = "lookTold", !.st = st]
 
-\* What the request goes on with once `advance` has answered st.
-Then(x, st) ==
+\* What the request goes on with once `advance` has answered st, for the request q where the run waits.
+ThenFor(x, st, q) ==
   LET y == [x EXCEPT !.st = st, !.ans = "none", !.out = "none", !.fresh = TRUE,
                      !.aft = "none", !.n = IF x.aft \in {"made", "again"} THEN x.n ELSE 0]
-      asked == st = "register" /\ (ReturnComparesRequest => req[x.r] = x.q)
+      asked == st = "register" /\ (ReturnComparesRequest => q = x.q)
       \* Only without LateReturnComparesStep: the return of a registration is taken for an open installation.
       other == st = "install" /\ ~LateReturnComparesStep
-  IN  CASE x.aft = "begin" /\ BeginReplacesEnded /\ st \in Ended ->      \* runs.ts:474-481
+  IN  CASE x.aft = "begin" /\ BeginReplacesEnded /\ st \in Ended ->      \* runs.ts:489-496
              ToHost([y EXCEPT !.r = 0, !.st = "over"], "New")
-        [] x.aft = "human" /\ st \in Asks ->                             \* routes.ts:730-752
+        [] x.aft = "human" /\ st \in Asks ->                             \* routes.ts:746-768
              [y EXCEPT !.pc = IF st = "register" THEN "lookPage" ELSE IF Deleting THEN "readInstall" ELSE "lookInstall",
-                       !.q = req[x.r]]
-        [] x.aft = "made" /\ (asked \/ other) -> [y EXCEPT !.pc = "noTrade", !.q = req[x.r]]        \* routes.ts:801-807, :865
-        [] x.aft = "again" /\ asked -> [y EXCEPT !.pc = "handOver"]      \* routes.ts:873-877
-        [] x.aft \in {"again", "back"} /\ st = "busy" -> Answer(y, "back")   \* routes.ts:873-874, :761-762
-        [] x.aft = "installed" /\ st = "install" ->                      \* routes.ts:803-805: also a late one
-             [y EXCEPT !.pc = "lookInstalled", !.q = req[x.r]]
-        [] x.k = "made" /\ x.aft = "answer" /\ x.sp # 0 -> NotUsed(y, st)    \* routes.ts:881-883
+                       !.q = q]
+        [] x.aft = "made" /\ (asked \/ other) -> [y EXCEPT !.pc = "noTrade", !.q = q]        \* routes.ts:820-826, :884
+        [] x.aft = "again" /\ asked -> [y EXCEPT !.pc = "handOver"]      \* routes.ts:892-896
+        [] x.aft \in {"again", "back"} /\ st = "busy" -> Answer(y, "back")   \* routes.ts:892-893, :777-778
+        [] x.aft = "installed" /\ st = "install" ->                      \* routes.ts:822-824: also a late one
+             [y EXCEPT !.pc = "lookInstalled", !.q = q]
+        [] x.k = "made" /\ x.aft = "answer" /\ x.sp # 0 -> NotUsed(y, st)    \* routes.ts:900-902
         [] OTHER -> Answer(y, st)
+Then(x, st) ==
+  IF Reopens /\ LastIsLookedFor /\ st \in Asks /\ x.k \notin {"wake", "lapse"}
+  THEN [x EXCEPT !.pc = "lookLast", !.st = st, !.v = req[x.r]]
+  ELSE ThenFor(x, st, req[x.r])
 
-\* runs.ts:422-451.  Whoever waits may wait on, or give up.
+\* runs.ts:437-466.  Whoever waits may wait on, or give up.
 FindsBusy(p) ==
   /\ c[p].pc = "hold" /\ lease[c[p].r] # Nobody
   /\ c' = [c EXCEPT ![p] = Then(@, "busy")]
@@ -446,8 +483,8 @@ Holds(p) ==                  \* src/kernel/store/journal.ts, hold
   /\ UNCHANGED << host, records, journal, vault, github, now, budgets >>
 
 Has(p) == lease[c[p].r] = p
-\* Every entry is written under the lease.  Without it there is a JournalConflict (runs.ts:430), and
-\* goOnSoon tries again (runs.ts:443-451).
+\* Every entry is written under the lease.  Without it there is a JournalConflict (runs.ts:445), and
+\* goOnSoon tries again (runs.ts:458-466).
 FindsItLost(p) ==
   LET x == [c[p] EXCEPT !.out = "none"] IN
   /\ c[p].pc \in {"advance", "renew", "settle", "store"} /\ ~Has(p)
@@ -581,9 +618,42 @@ LetsGo(p) ==
   /\ c' = [c EXCEPT ![p] = Then(x, j[x.r])]
   /\ UNCHANGED << host, records, journal, vault, github, now, budgets >>
 
+\* A run that is done is gone on with once the app it had is gone.
+OpensAgain(p) ==             \* run.ts:1360-1378
+  LET r == c[p].r IN
+  /\ Reopens
+  /\ Works(p) /\ j[r] = "done" /\ ~AppHeld(runs[r].cfg)
+  /\ Goes(r, "new")
+  /\ UNCHANGED << host, records, staged, lease, vault, github, c, now, budgets >>
+
+\* The run that was begun since r, under the same configuration.
+Since(r) == latest[runs[r].ses] \notin {0, r} /\ runs[latest[runs[r].ses]].cfg = runs[r].cfg
+LooksForLast(p) ==           \* runs.ts:579-585
+  LET x == c[p] IN
+  /\ x.pc = "lookLast"
+  /\ c' = [c EXCEPT ![p] = IF Since(x.r) THEN [x EXCEPT !.pc = "giveWay"] ELSE ThenFor([x EXCEPT !.v = 0], x.st, x.v)]
+  /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
+GivesWay(p) ==               \* handOver, runs.ts:611-645, as lastOf calls it: :586-589
+  LET x == c[p]
+      n == NRuns + 1
+      there == runs[x.r].next # 0
+      stays == ~there /\ ~(j[x.r] \in Asks /\ req[x.r] = x.v)
+      since == GivesWayToLast /\ ~there /\ ~stays /\ Since(x.r)
+      to == IF there THEN Last(x.r) ELSE IF stays THEN x.r ELSE IF since THEN latest[x.s] ELSE n
+  IN  /\ x.pc = "giveWay"
+      /\ there \/ stays \/ since \/ n <= MaxRuns
+      /\ IF there \/ stays THEN UNCHANGED << runs, latest >>
+         ELSE IF since THEN runs' = [runs EXCEPT ![x.r].next = to] /\ UNCHANGED latest
+         ELSE /\ runs' = Append([runs EXCEPT ![x.r].next = n], [runs[x.r] EXCEPT !.next = 0])
+              /\ latest' = IF latest[x.s] = x.r THEN [latest EXCEPT ![x.s] = n] ELSE latest
+      \* A request is of one run.  A new run is for the configuration of the one before it.
+      /\ LET y == [x EXCEPT !.r = IF to = n THEN @ ELSE to, !.v = 0, !.st = "none", !.q = IF to = x.r THEN @ ELSE 0]
+         IN  c' = [c EXCEPT ![p] = [ToHost(y, "Run") EXCEPT !.r = to]]
+      /\ UNCHANGED << host, issued, journal, lease, vault, github, now, budgets >>
+
 \* `lapsed`: a step that was under way or about to be made ends, what the person had handed in is dropped,
 \* and nobody is asked for anything.  A request whose hour has not passed stays.
-Abandons(p) ==               \* runs.ts:713 and :719; credential-routes.ts:204-229
+Abandons(p) ==               \* runs.ts:794 and :800; credential-routes.ts:204-229
   LET r == c[p].r
       left == j[r] \in {"code", "rest", "trading"}
   IN  /\ c[p].pc = "advance" /\ Has(p) /\ c[p].k = "lapse"
@@ -593,7 +663,7 @@ Abandons(p) ==               \* runs.ts:713 and :719; credential-routes.ts:204-2
       /\ UNCHANGED << host, records, lease, app, trade, github, c, now, budgets >>
 
 -----------------------------------------------------------------------------
-(* convertManifest, routes.ts:395-448, with alone, tradeLeft and noTrade, runs.ts:208-318 *)
+(* convertManifest, routes.ts:395-448, with alone, tradeLeft and noTrade, runs.ts:223-333 *)
 BeginsTrade(p) ==            \* the begin entry
   LET x == c[p]
       r == x.r
@@ -612,7 +682,7 @@ RenewsLease(p) ==            \* run.ts:1494: who has lost the run by now makes n
 OwnOrNone(r, v) == trade[v].r \in {0, r} \/ ~TradeWaitsForLease
 IsFree(r, v) == OwnOrNone(r, v) \/ (TradeEndsWithLease /\ lease[trade[v].r] = Nobody)
 AfterFree(x) == IF x.pc \in {"noTrade", "freesMade"} THEN "lookMade" ELSE "tradeTake"
-FindsTradeFree(p) ==         \* tradeLeft, runs.ts:235-238
+FindsTradeFree(p) ==         \* tradeLeft, runs.ts:250-253
   LET x == c[p]
       own == TakesTradeAsHolder /\ x.pc = "tradeFree" /\ trade[runs[x.r].cfg].r = x.r
   IN  /\ x.pc \in {"tradeFree", "noTrade"} /\ OwnOrNone(x.r, runs[x.r].cfg)
@@ -620,12 +690,12 @@ FindsTradeFree(p) ==         \* tradeLeft, runs.ts:235-238
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 \* The trade it has read is of its own run.  Where it has lost the run by now, the trade may be that of the
 \* caller after it.  Where it has not, whoever trades for the run later puts another version.
-AsksForItsLease(p) ==        \* runs.ts:297-303
+AsksForItsLease(p) ==        \* runs.ts:312-318
   /\ c[p].pc = "tradeOwn"
   /\ c' = [c EXCEPT ![p] = IF Has(p) THEN [@ EXCEPT !.pc = "tradeTake"]
                            ELSE [@ EXCEPT !.pc = "settle", !.out = "rest", !.fresh = TRUE]]
   /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
-HoldsOther(p) ==             \* runs.ts:239-243: the run of the trade is free, and is held for a moment
+HoldsOther(p) ==             \* runs.ts:254-258: the run of the trade is free, and is held for a moment
   LET x == c[p]
       other == trade[runs[x.r].cfg].r
   IN  /\ x.pc \in {"tradeFree", "noTrade"}
@@ -646,7 +716,7 @@ EndsLeft(o, unsaid, cs) ==
       /\ code' = IF IsStaged(o) THEN [code EXCEPT ![s][v] = IF @ = staged[o].cd THEN 0 ELSE @] ELSE code
       /\ IF staged[o].out = "converted" /\ writes THEN PutApp(v, n, cs, NoneStaged(o))
          ELSE c' = cs /\ staged' = NoneStaged(o) /\ UNCHANGED app
-FreesOther(p) ==             \* runs.ts:245-253
+FreesOther(p) ==             \* runs.ts:260-268
   LET x == c[p]
       o == x.l
       \* It has lost that run by now, and looks for the trade again.
@@ -664,16 +734,16 @@ ReadsAgain(p) ==             \* only without TakesOverAsRead
   /\ c[p].pc = "readsAgain"
   /\ c' = [c EXCEPT ![p].pc = "tradeTake", ![p].fresh = TRUE]
   /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
-FindsTradeBusy(p) ==         \* runs.ts:255: it waits, or gives up
+FindsTradeBusy(p) ==         \* runs.ts:270: it waits, or gives up
   LET x == c[p] IN
   /\ x.pc \in {"tradeFree", "noTrade"} /\ ~IsFree(x.r, runs[x.r].cfg)
-  /\ c' = [c EXCEPT ![p] = IF x.pc = "noTrade" THEN Answer(x, "busy")        \* routes.ts:865-867
+  /\ c' = [c EXCEPT ![p] = IF x.pc = "noTrade" THEN Answer(x, "busy")        \* routes.ts:884-886
                            ELSE [x EXCEPT !.pc = "settle", !.out = "rest"]]  \* routes.ts:447
   /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
 
 PutTrade(v, t, cs) == /\ trade' = [trade EXCEPT ![v] = t]
                       /\ c' = Stale(cs, v, {"freesTake", "tradeOwn", "tradeTake"})
-TakesTrade(p) ==             \* runs.ts:304
+TakesTrade(p) ==             \* runs.ts:319
   LET x == c[p]
       v == runs[x.r].cfg
       free == TakesOnlyFreeTrade => x.fresh
@@ -767,7 +837,7 @@ Keeps(p) ==                  \* routes.ts:428-439
             /\ UNCHANGED << app, staged >>
       /\ UNCHANGED << host, records, j, req, over, lease, code, trade, github, now, moves, extra >>
 
-EndsTrade(p) ==              \* runs.ts:310-316
+EndsTrade(p) ==              \* runs.ts:325-331
   LET x == c[p]
       v == runs[x.r].cfg
       c1 == [c EXCEPT ![p].pc = "settle"]
@@ -832,21 +902,21 @@ GivesUpLost(p) ==            \* run.ts:1418: the caller of the third trade was l
   /\ UNCHANGED << host, records, lease, code, trade, github, now, moves, extra >>
 
 -----------------------------------------------------------------------------
-(* The page that hands a person over, routes.ts:725-771, and what comes    *)
-(* back, routes.ts:783-912                                                 *)
+(* The page that hands a person over, routes.ts:741-787, and what comes    *)
+(* back, routes.ts:799-931                                                 *)
 Silent(p) == /\ Fails("github")
              /\ c' = [c EXCEPT ![p] = Answer(@, "silent")]
 
 \* The page to the installation reads the app for its address, and then asks GitHub about that one.  These
 \* are two steps where an app may be deleted, and one elsewhere.
-ReadsAddress(p) ==           \* routes.ts:756
+ReadsAddress(p) ==           \* routes.ts:772
   LET x == c[p]
       a == app[runs[x.r].cfg]
   IN  /\ x.pc = "readInstall"
       /\ c' = [c EXCEPT ![p] = IF a # 0 THEN [x EXCEPT !.pc = "lookInstall", !.n = a]
                                ELSE [x EXCEPT !.pc = "hold", !.aft = "back", !.ans = "missing", !.st = "none"]]
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, budgets >>
-LooksForApp(p) ==            \* holdsApp: routes.ts:736 lookPage, :868 lookMade; isUsable: :759 lookInstall
+LooksForApp(p) ==            \* holdsApp: routes.ts:752 lookPage, :868 lookMade; isUsable: :759 lookInstall
   LET x == c[p]
       v == runs[x.r].cfg
       address == IF Deleting THEN x.n ELSE app[v]
@@ -868,7 +938,7 @@ LooksForApp(p) ==            \* holdsApp: routes.ts:736 lookPage, :868 lookMade;
             /\ c' = [c EXCEPT ![p] = [x EXCEPT !.pc = "page", !.n = address]]
       /\ UNCHANGED << host, records, journal, lease, vault, github, now, moves, extra >>
 
-ServesPage(p) ==             \* stateFor, runs.ts:596-631
+ServesPage(p) ==             \* stateFor, runs.ts:677-712
   LET x == c[p]
       t == Token(x.r, x.q, x.st, x.n)
   IN  /\ x.pc = "page"
@@ -876,8 +946,8 @@ ServesPage(p) ==             \* stateFor, runs.ts:596-631
       /\ c' = [c EXCEPT ![p] = Answer([x EXCEPT !.tok = t], "page")]
       /\ UNCHANGED << host, latest, runs, journal, lease, vault, github, now, budgets >>
 
-HandedOver(x) == IF x.k = "made" THEN NotUsed(x, "back") ELSE Answer(x, "back")      \* routes.ts:877, :741
-HandsOver(p) ==              \* handOver, runs.ts:530-570
+HandedOver(x) == IF x.k = "made" THEN NotUsed(x, "back") ELSE Answer(x, "back")      \* routes.ts:896, :757
+HandsOver(p) ==              \* handOver, runs.ts:602-651
   LET x == c[p]
       n == NRuns + 1
       there == HandOverOnce /\ runs[x.r].next # 0
@@ -908,7 +978,7 @@ IsTold(p, x) ==              \* routes.ts:152-153, notes
       /\ made' = IF ~isNot THEN made
                  ELSE [made EXCEPT ![n].told = TRUE,
                                    ![n].st = IF NotUsedGivesUp /\ @ = "ready" THEN "given up" ELSE @]
-LooksBeforeTold(p) ==        \* routes.ts:852, asked at :152
+LooksBeforeTold(p) ==        \* routes.ts:871, asked at :152
   LET x == c[p]
       a == app[runs[x.r].cfg]
       isThere == (NotUsedLooksAgain => a = x.sp) /\ (NotUsedIsAnothers => a # 0)
@@ -924,7 +994,7 @@ GivesCodeUp(p) ==            \* routes.ts:153
   /\ UNCHANGED << host, records, journal, lease, vault, inst, gone, now, budgets >>
 
 \* GitHub is asked for the number in the address, under the app there is: one of another app is not found.
-LooksForInstallation(p) ==   \* routes.ts:896-910
+LooksForInstallation(p) ==   \* routes.ts:915-929
   LET x == c[p]
       v == runs[x.r].cfg
   IN  /\ x.pc = "lookInstalled"
@@ -1002,7 +1072,7 @@ CallerGoesOn(p) ==
   \/ AsksVersion(p) \/ LooksUpLatest(p) \/ Creates(p)
   \/ ReadsRun(p) \/ AsksIsCurrent(p) \/ AsksConfiguration(p) \/ AsksPolicy(p)
   \/ FindsBusy(p) \/ Holds(p) \/ FindsItLost(p)
-  \/ Looks(p) \/ LooksInVain(p) \/ FindsStage(p) \/ TakesAnswer(p) \/ LeavesAnswer(p) \/ LetsGo(p) \/ Abandons(p)
+  \/ Looks(p) \/ LooksInVain(p) \/ FindsStage(p) \/ TakesAnswer(p) \/ LeavesAnswer(p) \/ LetsGo(p) \/ Abandons(p) \/ OpensAgain(p) \/ LooksForLast(p) \/ GivesWay(p)
   \/ BeginsTrade(p) \/ RenewsLease(p) \/ FindsTradeFree(p) \/ AsksForItsLease(p) \/ HoldsOther(p) \/ FreesOther(p) \/ ReadsAgain(p) \/ FindsTradeBusy(p) \/ TakesTrade(p)
   \/ ReadsVersion(p) \/ ReadsApp(p) \/ LooksBeforeTrade(p) \/ TakesExisting(p) \/ NotesCode(p) \/ Sends(p) \/ Keeps(p) \/ EndsTrade(p) \/ FindsItsOwn(p) \/ Stages(p) \/ Settles(p) \/ GivesUp(p) \/ GivesUpLost(p)
   \/ ReadsAddress(p) \/ LooksForApp(p) \/ ServesPage(p) \/ HandsOver(p) \/ MovesLatest(p) \/ LooksBeforeTold(p) \/ GivesCodeUp(p) \/ LooksForInstallation(p)
@@ -1014,7 +1084,7 @@ Next ==
        \/ AsksVersion(p) \/ LooksUpLatest(p) \/ Creates(p)
        \/ ReadsRun(p) \/ AsksIsCurrent(p) \/ AsksConfiguration(p) \/ AsksPolicy(p)
        \/ FindsBusy(p) \/ Holds(p) \/ FindsItLost(p)
-       \/ Looks(p) \/ LooksInVain(p) \/ FindsStage(p) \/ TakesAnswer(p) \/ LeavesAnswer(p) \/ LetsGo(p) \/ Abandons(p)
+       \/ Looks(p) \/ LooksInVain(p) \/ FindsStage(p) \/ TakesAnswer(p) \/ LeavesAnswer(p) \/ LetsGo(p) \/ Abandons(p) \/ OpensAgain(p) \/ LooksForLast(p) \/ GivesWay(p)
        \/ BeginsTrade(p) \/ RenewsLease(p) \/ FindsTradeFree(p) \/ AsksForItsLease(p) \/ HoldsOther(p) \/ FreesOther(p) \/ ReadsAgain(p) \/ FindsTradeBusy(p) \/ TakesTrade(p)
        \/ ReadsVersion(p) \/ ReadsApp(p) \/ LooksBeforeTrade(p) \/ TakesExisting(p) \/ NotesCode(p) \/ Sends(p) \/ Keeps(p) \/ EndsTrade(p) \/ FindsItsOwn(p) \/ Stages(p) \/ Settles(p) \/ GivesUp(p) \/ GivesUpLost(p)
        \/ ReadsAddress(p) \/ LooksForApp(p) \/ ServesPage(p) \/ HandsOver(p) \/ MovesLatest(p) \/ LooksBeforeTold(p) \/ GivesCodeUp(p) \/ LooksForInstallation(p)
@@ -1050,6 +1120,14 @@ TypeOK ==
 \* A session has at most one open run.
 OneOpenRun == \A r1, r2 \in RunIds :
   r1 # r2 /\ runs[r1].ses = runs[r2].ses /\ IsOpen(r1) => ~IsOpen(r2)
+
+\* A person is asked for something, or sent to GitHub, only for the last run of their session.  A run that is
+\* followed, was begun under another configuration, or has gone on since is what other rules are about.
+AskedForLastRun == [][\A p \in Callers :
+  LET x == c'[p] IN
+  c[p].pc # "answer" /\ x.pc = "answer" /\ x.k \notin {"wake", "lapse"} /\ x.r # 0 /\ x.st \in Asks \cup {"page"} =>
+    \/ latest[x.s] = x.r \/ runs[x.r].next # 0 \/ runs[latest[x.s]].cfg # runs[x.r].cfg
+    \/ j[x.r] \notin Asks \/ (x.st = "page" /\ req[x.r] # x.tok.q)]_vars
 
 \* What a person is told is of a run of theirs, and of none that had been followed when they asked.  A pass
 \* over the outbox tells nobody, also where it has told `lapsed`.

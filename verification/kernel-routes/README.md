@@ -19,6 +19,7 @@ runs one at a time.
 | Rule | What it says | Result |
 | --- | --- | --- |
 | `OneOpenRun` | A session has at most one open run, and two beginnings at once get the same one | Holds |
+| `AskedForLastRun` | A person is asked for something only in the last run their session has begun, also where an earlier one that was over is opened again | Holds |
 | `ToldOfTheRunThereIs` | What a person is told is of their own run, or of the one that took its place. A pass over the outbox tells nobody | Holds |
 | `OnlyOwnRuns` | No caller works on a run of another session, so a return with another session's state changes nothing | Holds |
 | `RefusedRunRests` | A run that the host refused, or whose configuration was gone, all the time since the request came, is not gone on with | Holds while the host moves up to three times, and with any number where it gives both answers at once (`admission`, `ClosedHostMovesOn`). Without that a host that moves on and back can be mistaken: `HalfHostIsAskedAgain`, and "The limit" |
@@ -86,7 +87,7 @@ ends the same.
 | `GivesCodeUp`, where an app can be deleted | the version of `#sent:...`, what it says, and the put | the look for the app (`LooksBeforeTold`) comes right before the put. The two reads before it are as those of `NotesCode` |
 | `FreesOther` | the record of the other run, its journal, its stage, the end entry, the changes to the vault, and the release | all of it is done with the lease of that run, and the entry asks for it. Who has lost it looks for the trade again. A caller that dies there leaves the run leased, with its step as it was, or ended and its stage there: the next caller of that run goes on as after its own caller's death (`FindsStage`). The app that is stored is compared with its version, as in `Settles` |
 | `Creates` | the last run, `latest`, and the new run | it is one transaction in the code (497-514) |
-| `HandsOver` | the run, its journal, `latest`, and the three puts | it is one transaction in the code (538-565). In two, a caller that dies between them leaves `latest` with a run that was followed (`BrokenHandOverInTwo`) |
+| `HandsOver` | the run, its journal, `latest`, and the three puts | it is one transaction in the code (610-646). In two, a caller that dies between them leaves `latest` with a run that was followed (`BrokenHandOverInTwo`) |
 | `ServesPage` | the run, and its two puts | it is one transaction in the code (604-626) |
 | `EndsTrade` | version, record, delete | the delete compares the version, which is read first |
 | `TakesAnswer`, for a cancel | the pass that looks for the open request, and the pass that brings the answer | the first pass is what a look of the same person does, and it changes nothing where the request is open. One that closes between them is not that of the answer any more, and the second pass does what the first one does |
@@ -98,6 +99,8 @@ These are actions of `src/kernel/run.ts` and its store, which `verification/kern
 | Action | What it takes together | Why nothing between matters |
 | --- | --- | --- |
 | `LetsGo` | the last look at the journal and the release | nobody else writes the journal of a run that is held |
+| `OpensAgain` | that the token is gone, and that the run is gone on with | the token goes with the app, and may be there for longer: then the run stays done, which is a step as well (`LetsGo`) |
+| `GivesWay` | the run, its journal, `latest` and the put; then the runs along `next` | the first four are one transaction. Who is followed after it is found by the next look |
 | `Looks` | every probe, and the request that follows from them | a probe changes nothing; what it found is compared as it is stored |
 | `BeginsTrade` | the look at the code, and the begin entry | only a run of the same session stores or drops the code. The version that is read is compared as the code is dropped (`EndsStep`) |
 | `Stages` | the version of `app` and the put of the stage. No lease is asked for in either | one app that is stored between them makes the stage as old as one stored after both |
@@ -121,7 +124,7 @@ left of 60 seconds. Both are in the model, and no rule breaks by them.
 | `AsksConfiguration`, `AsksPolicy` | `admitRun` in `routes.ts`, for the last run, the new one, the one that is asked for and the one that is woken |
 | `Abandons` | `lapsed` of `credential-routes.ts`, which `wake` calls |
 | `Holds`, `FindsBusy`, `FindsItLost` | `hold` in `src/kernel/store/journal.ts`; `goOn` and `goOnSoon` in `runs.ts` |
-| `Looks`, `LooksInVain`, `TakesAnswer`, `LetsGo` | `advance` in `src/kernel/run.ts`; the flow in `src/kernel/flows/github-app.ts` |
+| `Looks`, `LooksInVain`, `TakesAnswer`, `LetsGo`, `OpensAgain` | `advance` in `src/kernel/run.ts`; the flow in `src/kernel/flows/github-app.ts` |
 | `FindsStage` | `stagedBefore`, and `commit` with what it found, in `run.ts` |
 | `LeavesAnswer` | `commit` of a person's step by a caller that has lost the lease, and the next one's `stagedBefore` |
 | `BeginsTrade`, `RenewsLease`, `FindsItsOwn`, `Stages`, `Settles` | the begin entry of `convertManifest`, the renewal before its call, and the end entry; `stillLast`, the stage, the entry and `apply` in `commit`, `run.ts` |
@@ -131,6 +134,7 @@ left of 60 seconds. Both are in the model, and no rule breaks by them.
 | `EndsLeft` in the model, as part of `FreesOther` | `endsStep` in `routes.ts`, which `tradeLeft` calls |
 | `fresh` of a stage, and `writes` in the model | `vaultOfRun` in `routes.ts`: what the end of a step may store its app over |
 | `ReadsAddress`, `LooksForApp`, `ServesPage`, `HandsOver` | `human` and `manifestReturn` in `routes.ts`; `stateFor` and `handOver` in `runs.ts` |
+| `LooksForLast`, `GivesWay` | `lastOf` in `runs.ts`, and `handOver` as that calls it. `settled` in `routes.ts` has every answer go through it |
 | `LooksForInstallation` | `installationReturn` in `routes.ts` |
 | `NotUsed` in the model, `LooksBeforeTold`, `GivesCodeUp` | the answer `notUsed` of `manifestReturn` in `routes.ts`, and `notes` |
 | `CallerDies`, `LeaseRunsOut` | a process that stops, and the 60 seconds of its lease |
@@ -199,6 +203,7 @@ run on record. Two at a time need about 8 GB of memory: where there is less, use
 | stranded | `StrandedTwoStalled` | ... a caller is given up on and lives | holds | 333,161 | 1 min 40 s |
 | stranded | `StrandedTwoSilent` | ... GitHub is silent, a reply is lost, or a run gives up | holds | 250,024 | 1 min 16 s |
 | stranded | `StrandedGone` | the same, where an app is deleted at GitHub or the store fails | holds | 64,587 | 19 s |
+| stranded | `StrandedReopened` | the same, where the session has a run that is over and is opened again, as its app is deleted | holds | 124,174 | 37 s |
 | closed | `ClosedHandOver` | finding 1 has no other cause: with a look at the run in handOver its rule holds | holds | 536,222 | 57 s |
 | closed | `ClosedHandOverTwo` | the look at the run in handOver breaks no other rule for two sessions | holds | 326,770 | 38 s |
 | closed | `ClosedHandOverReturn` | finding 1 has no other cause, where it is a return that hands the run over, and the person cancels it before | holds | 783,748 | 1 min 32 s |
@@ -212,6 +217,8 @@ run on record. Two at a time need about 8 GB of memory: where there is less, use
 | closed | `ClosedGoneAddress` | finding 8 has no other cause: the address is that of the app GitHub was asked about | holds | 711,726 | 1 min 07 s |
 | closed | `ClosedNotUsedInUse` | finding 9 has no other cause: a person is told so only while an app from another page is in the vault | holds | 1,379,012 | 2 min 04 s |
 | closed | `ClosedNotUsedInUseDied` | ... nor where a caller dies | holds | 1,969,247 | 3 min 03 s |
+| closed | `ClosedReopened` | finding 10 has no other cause: a run that is opened again gives way to the last one | holds | 869,795 | 1 min 32 s |
+| closed | `ClosedReopenedDied` | ... nor where a caller dies | holds | 308,909 | 32 s |
 | breaks | `FindingHandOver` | finding 1: a run that has ended is handed over beside the one after it | holds | 536,222 | 46 s |
 | breaks | `FindingHandOverReturn` | finding 1: ... by a return that finds the app of another run | holds | 783,748 | 1 min 24 s |
 | breaks | `FindingConfigReturns` | finding 2: a configuration that comes back brings its open run back | holds | 273,672 | 21 s |
@@ -228,6 +235,7 @@ run on record. Two at a time need about 8 GB of memory: where there is less, use
 | breaks | `FindingNotUsedInUse` | finding 9: a person is told to delete the app that is in use, as their code was traded after all | holds | 48,882 | 5 s |
 | breaks | `FindingNotUsedOwnApp` | finding 9: ... or as it is their own app that was found, kept by a caller that was given up on | holds | 139,798 | 12 s |
 | breaks | `FindingToldThenInUse` | finding 9: ... or later, as another caller of their run has their code still and trades it | holds | 48,882 | 5 s |
+| breaks | `FindingReopened` | finding 10: a run that is over is opened again beside the one its session has begun since | holds | 115,292 | 13 s |
 | breaks | `HalfStoreFails` | finding 4 is not closed by a trade that is left where its app was not kept | breaks `OneTradeAtATime` | 270,851 | 23 s |
 | breaks | `HalfHostIsAskedAgain` | finding 7 is not closed by asking for the configuration once more | breaks `RefusedRunRests` | 458 | 0 s |
 | breaks | `HalfNotUsedLooksAgain` | finding 9 is not closed by a look whether the app that was found is still there | breaks `NotUsedIsNotInUse` | 19,525 | 3 s |
@@ -279,6 +287,9 @@ run on record. Two at a time need about 8 GB of memory: where there is less, use
 | breaks | `BrokenNotUsedNotAsked` | broken variant: a person is told that their app is not used though its code was sent | breaks `NotUsedIsNotInUse` | 31,839 | 4 s |
 | breaks | `BrokenToldWithCodeLeft` | broken variant: a person is told that their app is not used, and its code is not given up | breaks `ToldAppStaysUnused` | 32,647 | 4 s |
 | breaks | `BrokenGivenUpCodeSent` | broken variant: a code that was given up is sent | breaks `ToldAppStaysUnused` | 32,647 | 4 s |
+| breaks | `BrokenLastNotLookedFor` | broken variant: nobody looks for the last run of the session | breaks `AskedForLastRun` | 1,740 | 1 s |
+| breaks | `BrokenBeginLooksOnce` | broken variant: a beginning does not look again whether the last run is over | breaks `AskedForLastRun` | 3,859 | 1 s |
+| breaks | `BrokenGivesWayToNew` | broken variant: a run gives way to a new one, though there is a last one, and so without end | breaks `BoundsAreWide` | 32,516 | 10 s |
 | breaks | `ReachSpared` | reached: a code is not traded, as there is an app by then | breaks `NeverSpared` | 41,770 | 5 s |
 | breaks | `ReachGivenUpFound` | reached: a code that is about to be traded was given up by then | breaks `NeverGivenUpFound` | 25,820 | 3 s |
 | breaks | `ReachKeptLate` | reached: the reply to a trade comes when another app was kept | breaks `NeverKeptLate` | 26,433 | 4 s |
@@ -328,6 +339,8 @@ These bounds are smaller than they could be:
   Nothing goes wrong in it but the app that was deleted before.
 - `GivesUp` and `GivesUpLost` do not count the trades before them: any trade that gave no app may be the third.
 - A person makes two apps from one page in `TradesTwoApps` alone (`AppsEach`), where one thing goes wrong at most.
+- A run is opened again in the configs of finding 10 alone. They begin with one that is done (`"connected"`), and one app is
+  deleted. `AskedForLastRun` is listed there only. In the others a run that asks for something is the last one by `OneOpenRun`.
 
 ### Where a rule can fail
 
@@ -417,79 +430,83 @@ What is in no action is under "Left out".
 
 | Line | What | Action | What ties it |
 | --- | --- | --- | --- |
-| 200 | which family a wake-up is of | none | left out: other connections |
-| 235, 236 | `tradeLeft`: the version and the record of `#trade` | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | the meetings with two runs |
-| 237 | there is no trade | `FindsTradeFree` | every test with a return |
-| 238 | ... or the one there is of this run | `FindsTradeFree` | "FindsStage" |
-| 243, 244 | the try for the run of the trade | `HoldsOther` | `BrokenTradeNotWaitedFor`, `BrokenDeadTradeWaitedFor`; "BrokenEndsAnyTrade" |
-| 246 | the step of that run is ended first | `FreesOther` | `BrokenOtherNotEnded`; "HalfStoreFails" of `findings.test.ts` |
-| 250 | who has lost the run by then looks for the trade again | `FreesOther` | `tests/kernel-bind/routes-over.test.ts`, "a run that takes its trade for free loses the run of the one before", for `alone`. `tests/kernel-bind/routes-kept.test.ts`, "whoever loses the run of a trade", has it come through `noTrade`, and passes without the line |
-| 250 | ... and any other error ends the request | none | `tests/kernel-bind/routes-kept.test.ts`, "a store that fails as the step of another run is ended" |
-| 252 | the lease is given back | `FreesOther` | every test of `broken.test.ts` with two runs |
-| 247 | the version that is answered is the one from before the lease was tried | `FreesOther`, `TakesTrade` | `BrokenTakesOverAnyTrade`; "BrokenTakesOverAnyTrade" |
-| 255, 256 | the end of patience, and the moment between | `FindsTradeBusy` | `BrokenTradeNotWaitedFor`; "FindsTradeBusy" |
-| 270 | `noTrade`: the version alone, for a return that puts nothing | as 235 to 256 | "FindsTradeBusy" |
-| 293, 294 | nothing is put where another trade is out | `FindsTradeBusy` | `BrokenNotAlone`; "BrokenTakesAnyTrade" |
-| 297-303 | a trade of the own run is taken only with the lease of that run | `AsksForItsLease` | `BrokenTradeOfTheNextTaken`; "FindingOldCaller" of `findings.test.ts`; `tests/kernel-bind/routes-trade.test.ts`, also where the lease is asked for before the trade is read |
-| 297 | ... and only there it is asked for | none | read only: it saves one transaction in every other trade |
-| 304 | the trade is put, over the version that was read | `TakesTrade` | `BrokenTakesAnyTrade`; "BrokenTakesAnyTrade" |
-| 308 | the work | the actions of `convertManifest` | below |
-| 311, 312 | the version and the record, at the end | `EndsTrade` | "EndsTrade" |
-| 313 | only its own trade is deleted, over the version that was read | `EndsTrade` | `BrokenEndsAnyTrade`; "BrokenEndsAnyTrade" for the id, "EndsTrade" for the version |
-| 316 | a trade that was left is not ended | `EndsTrade` | `BrokenUnkeptTradeEnds`; "FindingStoreFails" of `findings.test.ts` |
-| 316 | an end that fails is forgotten | none | read only: the trade stays as if its caller had died before 313 (`CallerDies`) |
-| 386 | the record of a run | `LooksUpLatest`, `ReadsRun`, `AsksIsCurrent` | every meeting |
-| 393, 394 | the runs along `next` | `ReadsRun` | `BrokenNextNotFollowed`; "FindingHandOver" of `findings.test.ts`. That they are followed to the last one: `BrokenNextFollowedOnce`; "BrokenNextFollowedOnce" |
-| 399-404 | the run is of this session | `ReadsRun` | `BrokenAnySession`; meeting "a return with another's state" |
-| 400, 401 | ... and there is one, of this person | none | "OnlyOwnRuns". No action: other people are left out |
-| 406 | the host is asked | `AsksConfiguration`, `AsksPolicy` | below, `admitRun` |
-| 415-418 | a refusal is an answer, any other error is none | `Refused` in the model | "BrokenLapsedLeft"; the error: read only, an error ends the request before anything is written |
-| 427-433 | another caller has the run | `FindsItLost`, `FindsBusy` | meeting "a return given up on, and another run's return" |
-| 448 | who will not ask again waits while the run is busy | `FindsBusy`, `Holds` | meeting "a return given up on, and another run's return" |
-| 448 | ... and no longer than that, or than five seconds | `FindsBusy` | every test waits without end where one that is not busy is asked again |
-| 463 | the host's configuration | `AsksVersion` | `HostWavers`; meeting "a beginning and another configuration" |
-| 464, 467 | `latest` and its run | `LooksUpLatest` | meeting "two beginnings" |
-| 469 | only a run of this configuration is gone on with | `LooksUpLatest` | read only: `admitRun` makes the same comparison for that run a moment later (266, 288) |
-| 472 | the last run may be refused, and another begun | `AsksConfiguration`, `AsksPolicy` for "Last" | meeting "a beginning after a refused run, and a host that moves on and allows" |
-| 473 | the last run goes on | `Holds` and what follows | meeting "a return and a beginning" |
-| 475, 476 | the last run was admitted, and has answered | `Then` in the model | read only: 473 sets `ended` where it was admitted, and nowhere else, so each says what the other does |
-| 477 | one that is connected is followed by a new one | `Then` in the model | `BrokenEndedAnswered`; "BeginReplacesEnded" |
-| 478 | ... and one that has failed | `Then` in the model | `BrokenEndedAnswered`; "GivesUp" |
-| 494 | the host is asked for the new run | `AsksConfiguration`, `AsksPolicy` for "New" | meeting "a beginning and a refusal" |
-| 495 | `ready` | none | left out: it recalls the account the person named |
-| 501-503 | the record of the last run is read before `latest`, as in `handOver` | `Creates` | `tests/kernel-bind/routes-session.test.ts` on PostgreSQL, where the other order has two callers wait for each other |
-| 502 | ... where nobody could ask whether it is over: `ended === undefined` | `Creates` | `tests/kernel-bind/routes-next.test.ts`, "a run that is over" |
-| 507-513 | that run is given the new one as its next | `Creates` | `BrokenRefusedNotFollowed`; "FindingConfigReturns" and "FindingRefusedOnce" of `findings.test.ts` |
-| 497-506 | the new run, over the `latest` that was read | `Creates` | `BrokenLatestNotCompared`; meeting "two beginnings" |
-| 517, 518 | who was too late looks again | `Creates` | meeting "two beginnings" |
-| 520 | the new run goes on | `Holds` and what follows | meeting "two beginnings" |
-| 538-540 | `handOver`: the record of the run | `HandsOver` | meetings "with an app there"; that there is one: read only, no run is ever deleted |
-| 542-545 | one that has a next is not given another | `HandsOver` | `BrokenHandedOverTwice`; meeting "a page twice, with an app there" |
-| 547-552 | one that does not wait for the request the caller has seen stays | `HandsOver` | `BrokenEndedHandedOver`; "FindingHandOver" of `findings.test.ts` for a page and a return. For an account that is named, and for a run that waits for something else by now: `tests/kernel-bind/routes-next.test.ts` |
-| 548 | ... where the caller has seen one | none | left out: the other connections hand over a run that is over, and name no request. `tests/kernel-bind/oauth-expired.test.ts` and `credential-routes.test.ts` have tests that fail |
-| 555 | the new run takes the place in `latest` | `HandsOver` | `BrokenLatestLeftBehind`; "BrokenNextFollowedOnce" |
-| 555 | ... only of this one | `HandsOver` | read only: a run of these routes that is not the last one of its session is over or has a next one (507-513), and neither is handed over. It is for the other connections, which hand over a run that is over |
-| 538-565 | ... all of it in one transaction | `HandsOver` | `BrokenHandOverInTwo`; meetings "a page that dies, with an app there" and "a return that dies, with an app there"; "CallerDies" |
-| 558-563 | the two records, over the revision that was read | `HandsOver` | the store refuses the put otherwise; meeting "a page twice, with an app there" |
-| 567 | who was too late looks again | `HandsOver` | "ServesPage, HandsOver" |
-| 586, 587 | an answer is for the request that is open | `TakesAnswer` | read only: `run.ts` compares the request again as it takes the answer |
-| 591 | the action is one of the request | none | read only: it ends the request before anything is written |
-| 604-608 | `stateFor`: a request has one state | `ServesPage` | "ServesPage" |
-| 610-623 | the state and its hand-off, over the revision that was read | `ServesPage` | the store refuses the put otherwise; meeting "a return and its page" |
-| 604-626 | ... both in one transaction | `ServesPage` | "CallerDies" |
-| 628 | who was too late looks again | `ServesPage` | "ServesPage, HandsOver" |
-| 642 | `keepHandOff` | none | left out: GitHub's routes do not call it |
-| 653 | the state has the form of one | none | read only: no hand-off is kept for any other (657) |
-| 657 | the hand-off of a return | `ReadsRun` | the meetings with a return |
-| 667, 669 | who asks, and how often | none | left out: before a run is looked up |
-| 692 | the run of an address, and whether it is admitted | `ReadsRun` | "BrokenAnyConfig" |
-| 699, 700 | the run of a wake-up | `AsksIsCurrent` | meetings with a wake |
-| 701 | ... is of this person | none | "OnlyOwnRuns". No action: other people are left out |
-| 712 | its configuration is there still | `AsksIsCurrent` | `BrokenWakeAsksNobody`; "BrokenLapsedLeft" |
-| 713 | `lapsed`, where it is not | `RefusedWake` in the model, `Abandons` | `BrokenLapsedLeft`; "BrokenLapsedLeft" with a configuration that is gone |
-| 716 | the record of the wake-up | none | left out: `wakes.ts`. It is of the wake-up alone, and no other action reads it |
-| 717, 718 | the host is asked, and the run goes on | `AsksConfiguration`, `AsksPolicy` for "Wake" | `BrokenWakeAsksNobody`; "BrokenLapsedLeft" |
-| 719 | `lapsed`, where the host refuses | `RefusedWake` in the model, `Abandons` | `BrokenLapsedLeft`; "BrokenLapsedLeft" with a run that the host refuses |
+| 215 | which family a wake-up is of | none | left out: other connections |
+| 250, 251 | `tradeLeft`: the version and the record of `#trade` | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | the meetings with two runs |
+| 252 | there is no trade | `FindsTradeFree` | every test with a return |
+| 253 | ... or the one there is of this run | `FindsTradeFree` | "FindsStage" |
+| 258, 259 | the try for the run of the trade | `HoldsOther` | `BrokenTradeNotWaitedFor`, `BrokenDeadTradeWaitedFor`; "BrokenEndsAnyTrade" |
+| 261 | the step of that run is ended first | `FreesOther` | `BrokenOtherNotEnded`; "HalfStoreFails" of `findings.test.ts` |
+| 265 | who has lost the run by then looks for the trade again | `FreesOther` | `tests/kernel-bind/routes-over.test.ts`, "a run that takes its trade for free loses the run of the one before", for `alone`. `tests/kernel-bind/routes-kept.test.ts`, "whoever loses the run of a trade", has it come through `noTrade`, and passes without the line |
+| 265 | ... and any other error ends the request | none | `tests/kernel-bind/routes-kept.test.ts`, "a store that fails as the step of another run is ended" |
+| 267 | the lease is given back | `FreesOther` | every test of `broken.test.ts` with two runs |
+| 262 | the version that is answered is the one from before the lease was tried | `FreesOther`, `TakesTrade` | `BrokenTakesOverAnyTrade`; "BrokenTakesOverAnyTrade" |
+| 270, 271 | the end of patience, and the moment between | `FindsTradeBusy` | `BrokenTradeNotWaitedFor`; "FindsTradeBusy" |
+| 285 | `noTrade`: the version alone, for a return that puts nothing | as 250 to 271 | "FindsTradeBusy" |
+| 308, 309 | nothing is put where another trade is out | `FindsTradeBusy` | `BrokenNotAlone`; "BrokenTakesAnyTrade" |
+| 312-318 | a trade of the own run is taken only with the lease of that run | `AsksForItsLease` | `BrokenTradeOfTheNextTaken`; "FindingOldCaller" of `findings.test.ts`; `tests/kernel-bind/routes-trade.test.ts`, also where the lease is asked for before the trade is read |
+| 312 | ... and only there it is asked for | none | read only: it saves one transaction in every other trade |
+| 319 | the trade is put, over the version that was read | `TakesTrade` | `BrokenTakesAnyTrade`; "BrokenTakesAnyTrade" |
+| 323 | the work | the actions of `convertManifest` | below |
+| 326, 327 | the version and the record, at the end | `EndsTrade` | "EndsTrade" |
+| 328 | only its own trade is deleted, over the version that was read | `EndsTrade` | `BrokenEndsAnyTrade`; "BrokenEndsAnyTrade" for the id, "EndsTrade" for the version |
+| 331 | a trade that was left is not ended | `EndsTrade` | `BrokenUnkeptTradeEnds`; "FindingStoreFails" of `findings.test.ts` |
+| 331 | an end that fails is forgotten | none | read only: the trade stays as if its caller had died before 328 (`CallerDies`) |
+| 401 | the record of a run | `LooksUpLatest`, `ReadsRun`, `AsksIsCurrent` | every meeting |
+| 408, 409 | the runs along `next` | `ReadsRun` | `BrokenNextNotFollowed`; "FindingHandOver" of `findings.test.ts`. That they are followed to the last one: `BrokenNextFollowedOnce`; "BrokenNextFollowedOnce" |
+| 414-419 | the run is of this session | `ReadsRun` | `BrokenAnySession`; meeting "a return with another's state" |
+| 415, 416 | ... and there is one, of this person | none | "OnlyOwnRuns". No action: other people are left out |
+| 421 | the host is asked | `AsksConfiguration`, `AsksPolicy` | below, `admitRun` |
+| 430-433 | a refusal is an answer, any other error is none | `Refused` in the model | "BrokenLapsedLeft"; the error: read only, an error ends the request before anything is written |
+| 442-448 | another caller has the run | `FindsItLost`, `FindsBusy` | meeting "a return given up on, and another run's return" |
+| 463 | who will not ask again waits while the run is busy | `FindsBusy`, `Holds` | meeting "a return given up on, and another run's return" |
+| 463 | ... and no longer than that, or than five seconds | `FindsBusy` | every test waits without end where one that is not busy is asked again |
+| 478 | the host's configuration | `AsksVersion` | `HostWavers`; meeting "a beginning and another configuration" |
+| 479, 482 | `latest` and its run | `LooksUpLatest` | meeting "two beginnings" |
+| 484 | only a run of this configuration is gone on with | `LooksUpLatest` | read only: `admitRun` makes the same comparison for that run a moment later (281, 303) |
+| 487 | the last run may be refused, and another begun | `AsksConfiguration`, `AsksPolicy` for "Last" | meeting "a beginning after a refused run, and a host that moves on and allows" |
+| 488 | the last run goes on | `Holds` and what follows | meeting "a return and a beginning" |
+| 490, 491 | the last run was admitted, and has answered | `Then` in the model | read only: 488 sets `ended` where it was admitted, and nowhere else, so each says what the other does |
+| 492 | one that is connected is followed by a new one | `Then` in the model | `BrokenEndedAnswered`; "BeginReplacesEnded" |
+| 493 | ... and one that has failed | `Then` in the model | `BrokenEndedAnswered`; "GivesUp" |
+| 509 | the host is asked for the new run | `AsksConfiguration`, `AsksPolicy` for "New" | meeting "a beginning and a refusal" |
+| 510 | `ready` | none | left out: it recalls the account the person named |
+| 525-527 | the record of the last run is read before `latest`, as in `handOver` | `Creates` | `tests/kernel-bind/routes-session.test.ts` on PostgreSQL, where the other order has two callers wait for each other |
+| 526 | ... where nobody could ask whether it is over: `ended === undefined` | `Creates` | `tests/kernel-bind/routes-next.test.ts`, "a run that is over" |
+| 531-537 | that run is given the new one as its next | `Creates` | `BrokenRefusedNotFollowed`; "FindingConfigReturns" and "FindingRefusedOnce" of `findings.test.ts` |
+| 515-521 | the last run is looked at once more, and where it is over no longer all begins again | `Creates` | `BrokenBeginLooksOnce`; `tests/kernel-bind/reopened.test.ts`, "however a beginning and a look at it meet" |
+| 529, 530 | the new run, over the `latest` that was read | `Creates` | `BrokenLatestNotCompared`; meeting "two beginnings" |
+| 542, 543 | who was too late looks again | `Creates` | meeting "two beginnings" |
+| 546 | the new run goes on | `Holds` and what follows | meeting "two beginnings" |
+| 610-612 | `handOver`: the record of the run | `HandsOver` | meetings "with an app there"; that there is one: read only, no run is ever deleted |
+| 614-617 | one that has a next is not given another | `HandsOver` | `BrokenHandedOverTwice`; meeting "a page twice, with an app there" |
+| 619-624 | one that does not wait for the request the caller has seen stays | `HandsOver` | `BrokenEndedHandedOver`; "FindingHandOver" of `findings.test.ts` for a page and a return. For an account that is named, and for a run that waits for something else by now: `tests/kernel-bind/routes-next.test.ts` |
+| 620 | ... where the caller has seen one | none | left out: the runs of OAuth hand over one that is over, and name no request then. `tests/kernel-bind/oauth-expired.test.ts` has tests that fail. For a run that waits: `tests/kernel-bind/oauth-handover.test.ts` |
+| 636 | the new run takes the place in `latest` | `HandsOver` | `BrokenLatestLeftBehind`; "BrokenNextFollowedOnce" |
+| 626-634 | a run that is not the last one is given that one as its next, and none is made | `GivesWay` | `BrokenGivesWayToNew`; `tests/kernel-bind/reopened.test.ts`. `HandsOver` leaves it out: a page and a return have looked for the last run just before |
+| 560-564 | ... where it is of the same configuration | `Since` in the model | read only: no config has a host that moves beside a run that is opened again |
+| 636 | the place is given to the new one only where it is this one's | `HandsOver` | read only, for these routes: a run that is not the last one gives way before that, unless that one is of another configuration |
+| 579-590 | `lastOf`: whoever finds that a run waits for the person looks for the last one of its session, until there is none | `LooksForLast`, `GivesWay` | `BrokenLastNotLookedFor`; `tests/kernel-bind/reopened.test.ts` |
+| 610-646 | ... all of it in one transaction | `HandsOver` | `BrokenHandOverInTwo`; meetings "a page that dies, with an app there" and "a return that dies, with an app there"; "CallerDies" |
+| 639-644 | the two records, over the revision that was read | `HandsOver` | the store refuses the put otherwise; meeting "a page twice, with an app there" |
+| 648 | who was too late looks again | `HandsOver` | "ServesPage, HandsOver" |
+| 667, 668 | an answer is for the request that is open | `TakesAnswer` | read only: `run.ts` compares the request again as it takes the answer |
+| 672 | the action is one of the request | none | read only: it ends the request before anything is written |
+| 685-689 | `stateFor`: a request has one state | `ServesPage` | "ServesPage" |
+| 691-704 | the state and its hand-off, over the revision that was read | `ServesPage` | the store refuses the put otherwise; meeting "a return and its page" |
+| 685-707 | ... both in one transaction | `ServesPage` | "CallerDies" |
+| 709 | who was too late looks again | `ServesPage` | "ServesPage, HandsOver" |
+| 723 | `keepHandOff` | none | left out: GitHub's routes do not call it |
+| 734 | the state has the form of one | none | read only: no hand-off is kept for any other (738) |
+| 738 | the hand-off of a return | `ReadsRun` | the meetings with a return |
+| 748, 750 | who asks, and how often | none | left out: before a run is looked up |
+| 773 | the run of an address, and whether it is admitted | `ReadsRun` | "BrokenAnyConfig" |
+| 780, 781 | the run of a wake-up | `AsksIsCurrent` | meetings with a wake |
+| 782 | ... is of this person | none | "OnlyOwnRuns". No action: other people are left out |
+| 793 | its configuration is there still | `AsksIsCurrent` | `BrokenWakeAsksNobody`; "BrokenLapsedLeft" |
+| 794 | `lapsed`, where it is not | `RefusedWake` in the model, `Abandons` | `BrokenLapsedLeft`; "BrokenLapsedLeft" with a configuration that is gone |
+| 797 | the record of the wake-up | none | left out: `wakes.ts`. It is of the wake-up alone, and no other action reads it |
+| 798, 799 | the host is asked, and the run goes on | `AsksConfiguration`, `AsksPolicy` for "Wake" | `BrokenWakeAsksNobody`; "BrokenLapsedLeft" |
+| 800 | `lapsed`, where the host refuses | `RefusedWake` in the model, `Abandons` | `BrokenLapsedLeft`; "BrokenLapsedLeft" with a run that the host refuses |
 
 ### `routes.ts`
 
@@ -504,7 +521,7 @@ What is in no action is under "Left out".
 | 230-234 | the four ways into the vault | the action of each caller | they pass on what they are given |
 | 238 | the account of the run | `LooksForInstallation` | read only: it does not change where the host names it |
 | 245 | whether the host allows an account | none | left out: naming the account |
-| 303, 309 | the configuration, for a wake-up | `AsksIsCurrent` | as `runs.ts` 712 |
+| 303, 309 | the configuration, for a wake-up | `AsksIsCurrent` | as `runs.ts` 793 |
 | 304-308 | ... or both answers, from a host that gives them at once | `AsksIsCurrent` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
 | 317, 318 | the first question: the configuration of the host is that of the run | `AsksConfiguration` | `BrokenAnyConfig`; `tests/kernel-bind/routes-next.test.ts`, "a run whose configuration is gone is not gone on with" |
 | 317 | ... which a host with `admission` is not asked | `AsksConfiguration` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
@@ -556,78 +573,79 @@ What is in no action is under "Left out".
 | 563, 568 | its step ends, with the lease of that run | `FreesOther` | `BrokenOtherNotEnded`; "HalfStoreFails" of `findings.test.ts` |
 | 570 | any other error is one | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a store that fails as the step of another run is ended" |
 | 541 | `remember` | none | left out: naming the account |
-| 618-623 | `recall` | none | left out: naming the account |
-| 631, 673 | the body of a request | none | left out: before a run is looked up, or before it goes on |
-| 632, 635 | `begin` and the host's configuration | as `runs.ts` 457-522 | there |
-| 644, 645 | `recall` | none | left out: naming the account |
-| 660-665, 680-682 | `chosenTarget` | none | left out: naming the account |
-| 675 | the request that is open | `TakesAnswer` | as `runs.ts` 586 |
-| 684-686 | an action that is done at GitHub is no answer | none | read only: it ends the request before anything is written |
-| 688 | the answer, for a cancel | `TakesAnswer` | meeting "a return and a cancel" |
-| 696-706 | a run that goes on once the account is named | none | left out: naming the account |
-| 728 | the run goes on before its page | `Holds` and what follows | meeting "a return and its page" |
-| 729 | it is busy | `FindsBusy` | meeting "a return and a page, with an app there" |
-| 730 | the run asks for something | `Then` in the model | meeting "a page and a cancel, with an app there" |
-| 752 | it asks for the account | none | left out: naming the account |
-| 736 | the look before the page | `LooksForApp` | meeting "a page twice, with an app there" |
-| 737, 738 | GitHub does not say | `LooksForApp`, `Silent` | "LooksForApp" |
-| 740, 741 | there is one, so the run is handed over, if it waits for this request still | `HandsOver` | meeting "a page twice, with an app there" |
-| 746, 768 | the state of the hand-off | `ServesPage` | as `runs.ts` 596-631 |
-| 756 | the app whose address it is | `ReadsAddress`, or `LooksForApp` | "FindingGoneAddress" of `findings.test.ts` stops before it and behind it |
-| 758 | there was no app to go to, whatever is there by now: `app === undefined` | `ReadsAddress` | "ReadsAddress" |
-| 759 | ... or GitHub does not know it | `LooksForApp` | `BrokenInstallNotLookedFor`; "BrokenNothingKept" |
-| 759, 339 | ... that very app, and not the one there is by then | `LooksForApp` | `BrokenAddressNotAsked`; "FindingGoneAddress" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
-| 759 | where GitHub does not say, the person goes there | `LooksForApp` | "LooksForApp: the person is sent to install the app" |
-| 761 | the run is told that the app is gone | `TakesAnswer` | "BrokenNothingKept" |
-| 761, 762 | the person goes back, also where the run is busy | `Then` in the model, with "back" | meeting "a page to the installation of an app that is gone, and a look" |
-| 795 | the run of a return, along `next` | `ReadsRun` | meeting "a return and a page, with an app there" |
-| 796 | whether it is admitted | `ReadsRun`, `AsksConfiguration`, `AsksPolicy` | meetings "a return with another's state", "a return and a refusal" |
-| 799 | the run goes on before the return is looked at | `Holds` and what follows | the meetings with a return |
-| 800 | it is busy | `FindsBusy` | meeting "one return twice" |
-| 801, 805 | the return is for the request that is open: `late` | `Then` in the model | `BrokenOldReturn`; meeting "a return for a request that is over, and a look" |
-| 805 | ... or the open request is for an installation: `operator === "installApp"` | `Then` in the model | `BrokenOldReturn`; the same meeting, where the run asks for an app again |
-| 805 | ... and the late return is from one too: `handOff.operator === operator` | `Then` in the model | `BrokenLateReturn`; "BrokenLateReturn" |
-| 805 | such a late return is taken for the request there is now | `Then` in the model | meeting "a late return from the installation, and a look" |
-| 810-813 | what is seen, or GitHub does not say | `LooksForApp`, `LooksForInstallation`, `Silent` | "LooksForApp" |
-| 815 | the run is told | `TakesAnswer` | every meeting with a return |
-| 815 | ... where there is something to tell: `seen &&` | `Answer` "not confirmed" | read only: without an outcome `run.ts` (1408) takes nothing, and the run waits for the same request, which 801 finds |
-| 816 | it is busy | `FindsBusy` | meeting "a return given up on, and another run's return" |
-| 817 | nothing was taken, as GitHub does not have it | `Answer` "not confirmed" | meeting "an installation GitHub does not have, and a look" |
-| 817 | ... or as the run still waits for the same request | none | read only: no way there was found. Each outcome that `observe` gives is one of its step, so `run.ts` (1406-1409) ends the request that it is for, by the answer or by its hour, and the next one has another id. A caller that cannot do that is told that the run is busy |
-| 830 | the hand-off | `ReadsRun` | as `runs.ts` 653 |
-| 832 | ... is of the first step | `ReadsRun` | meeting "a new app with the state of an installation, and a look" |
-| 833, 834 | there is a code, and it has the form of one | none | no action: it ends the request before anything is written. `tests/kernel-bind/routes.test.ts` has a test that fails for the form, and the form asks for a text |
-| 865 | another trade is out, so the code is not taken | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | "FindsTradeBusy" |
-| 868 | the look before the code is taken | `LooksForApp` | "LooksForApp" |
-| 873 | the return may have come twice | `Holds` with "again" | meeting "one return twice" |
-| 873, 874 | the person goes back, also where the run is busy | `Then` in the model | meeting "a return and a page, with an app there" |
-| 877 | the run is handed over, if it waits for this request still | `HandsOver` | meeting "a return and a page, with an app there" |
-| 152, 852 | ... which the person is told only while the vault has an app: `holds`, asked right before the put | `LooksBeforeTold` | `tests/kernel-bind/routes-kept.test.ts`, "nobody is told that their app is not used"; `tests/kernel-bind/routes-given-up.test.ts`, "nor is it given up where no app is there any more" |
-| 848 | ... and their code was sent by nobody | `GivesCodeUp` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts` |
-| 848 | ... and is given up, so nobody sends it later | `GivesCodeUp` | `BrokenToldWithCodeLeft`; `tests/kernel-bind/routes-given-up.test.ts` |
-| 878 | the person is told that their app is not used | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
-| 881-883 | ... also by a return whose code was taken, and not traded | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
-| 890, 891 | the hand-off of an installation | `ReadsRun` | the meetings with an installation. Where there is none, the answer is left to the other path |
-| 892 | ... is of the second step | `ReadsRun` | meeting "an installation with the state of a registration, and a look" |
-| 896 | an owner has to approve it | none | left out; `tests/kernel-bind/routes.test.ts` has a test that fails |
-| 897 | ... which is no answer to a later request | none | left out; `tests/kernel-bind/handover.test.ts` has a test that fails |
-| 900 | the number has the form of one | none | read only: GitHub is asked about it either way (905) |
-| 901, 902 | the app and the account | `LooksForInstallation` | the meetings with an installation |
-| 903 | there are both | `LooksForInstallation` | read only: without an app there is nobody to ask GitHub as, and the account is always there where the host names it. The compiler refuses the call without either |
-| 905 | GitHub's word for the installation | `LooksForInstallation` | meeting "an installation GitHub does not have, and a look"; "LooksForInstallation" for one of another app |
-| 918 | a look goes on with the run once | `Holds` and what follows | the meetings with a look |
+| 619-624 | `recall` | none | left out: naming the account |
+| 644, 689 | the body of a request | none | left out: before a run is looked up, or before it goes on |
+| 645, 648 | `begin` and the host's configuration | as `runs.ts` 478-546 | there |
+| 657, 658 | `recall` | none | left out: naming the account |
+| 676-681, 696-698 | `chosenTarget` | none | left out: naming the account |
+| 691 | the request that is open | `TakesAnswer` | as `runs.ts` 667, 668 |
+| 700-702 | an action that is done at GitHub is no answer | none | read only: it ends the request before anything is written |
+| 704 | the answer, for a cancel | `TakesAnswer` | meeting "a return and a cancel" |
+| 712-722 | a run that goes on once the account is named | none | left out: naming the account |
+| 742 | the run goes on before its page | `Holds` and what follows | meeting "a return and its page" |
+| 745 | it is busy | `FindsBusy` | meeting "a return and a page, with an app there" |
+| 746 | the run asks for something | `Then` in the model | meeting "a page and a cancel, with an app there" |
+| 768 | it asks for the account | none | left out: naming the account |
+| 752 | the look before the page | `LooksForApp` | meeting "a page twice, with an app there" |
+| 753, 754 | GitHub does not say | `LooksForApp`, `Silent` | "LooksForApp" |
+| 756, 757 | there is one, so the run is handed over, if it waits for this request still | `HandsOver` | meeting "a page twice, with an app there" |
+| 762, 784 | the state of the hand-off | `ServesPage` | as `runs.ts` 685-709 |
+| 772 | the app whose address it is | `ReadsAddress`, or `LooksForApp` | "FindingGoneAddress" of `findings.test.ts` stops before it and behind it |
+| 774 | there was no app to go to, whatever is there by now: `app === undefined` | `ReadsAddress` | "ReadsAddress" |
+| 775 | ... or GitHub does not know it | `LooksForApp` | `BrokenInstallNotLookedFor`; "BrokenNothingKept" |
+| 775, 339 | ... that very app, and not the one there is by then | `LooksForApp` | `BrokenAddressNotAsked`; "FindingGoneAddress" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
+| 775 | where GitHub does not say, the person goes there | `LooksForApp` | "LooksForApp: the person is sent to install the app" |
+| 777 | the run is told that the app is gone | `TakesAnswer` | "BrokenNothingKept" |
+| 777, 778 | the person goes back, also where the run is busy | `Then` in the model, with "back" | meeting "a page to the installation of an app that is gone, and a look" |
+| 811 | the run of a return, along `next` | `ReadsRun` | meeting "a return and a page, with an app there" |
+| 812 | whether it is admitted | `ReadsRun`, `AsksConfiguration`, `AsksPolicy` | meetings "a return with another's state", "a return and a refusal" |
+| 813-816 | the run goes on before the return is looked at | `Holds` and what follows | the meetings with a return |
+| 819 | it is busy | `FindsBusy` | meeting "one return twice" |
+| 822, 824 | the return is for the request that is open: `late` | `Then` in the model | `BrokenOldReturn`; meeting "a return for a request that is over, and a look" |
+| 824 | ... or the open request is for an installation: `operator === "installApp"` | `Then` in the model | `BrokenOldReturn`; the same meeting, where the run asks for an app again |
+| 824 | ... and the late return is from one too: `handOff.operator === operator` | `Then` in the model | `BrokenLateReturn`; "BrokenLateReturn" |
+| 824 | such a late return is taken for the request there is now | `Then` in the model | meeting "a late return from the installation, and a look" |
+| 829-832 | what is seen, or GitHub does not say | `LooksForApp`, `LooksForInstallation`, `Silent` | "LooksForApp" |
+| 834 | the run is told | `TakesAnswer` | every meeting with a return |
+| 834 | ... where there is something to tell: `seen &&` | `Answer` "not confirmed" | read only: without an outcome `run.ts` (1408) takes nothing, and the run waits for the same request, which 820 finds |
+| 835 | it is busy | `FindsBusy` | meeting "a return given up on, and another run's return" |
+| 836 | nothing was taken, as GitHub does not have it | `Answer` "not confirmed" | meeting "an installation GitHub does not have, and a look" |
+| 836 | ... or as the run still waits for the same request | none | read only: no way there was found. Each outcome that `observe` gives is one of its step, so `run.ts` (1406-1409) ends the request that it is for, by the answer or by its hour, and the next one has another id. A caller that cannot do that is told that the run is busy |
+| 849 | the hand-off | `ReadsRun` | as `runs.ts` 738 |
+| 851 | ... is of the first step | `ReadsRun` | meeting "a new app with the state of an installation, and a look" |
+| 852, 853 | there is a code, and it has the form of one | none | no action: it ends the request before anything is written. `tests/kernel-bind/routes.test.ts` has a test that fails for the form, and the form asks for a text |
+| 884 | another trade is out, so the code is not taken | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | "FindsTradeBusy" |
+| 887 | the look before the code is taken | `LooksForApp` | "LooksForApp" |
+| 892 | the return may have come twice | `Holds` with "again" | meeting "one return twice" |
+| 892, 893 | the person goes back, also where the run is busy | `Then` in the model | meeting "a return and a page, with an app there" |
+| 896 | the run is handed over, if it waits for this request still | `HandsOver` | meeting "a return and a page, with an app there" |
+| 152, 871 | ... which the person is told only while the vault has an app: `holds`, asked right before the put | `LooksBeforeTold` | `tests/kernel-bind/routes-kept.test.ts`, "nobody is told that their app is not used"; `tests/kernel-bind/routes-given-up.test.ts`, "nor is it given up where no app is there any more" |
+| 867 | ... and their code was sent by nobody | `GivesCodeUp` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts` |
+| 867 | ... and is given up, so nobody sends it later | `GivesCodeUp` | `BrokenToldWithCodeLeft`; `tests/kernel-bind/routes-given-up.test.ts` |
+| 897 | the person is told that their app is not used | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
+| 900-902 | ... also by a return whose code was taken, and not traded | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
+| 909, 910 | the hand-off of an installation | `ReadsRun` | the meetings with an installation. Where there is none, the answer is left to the other path |
+| 911 | ... is of the second step | `ReadsRun` | meeting "an installation with the state of a registration, and a look" |
+| 915 | an owner has to approve it | none | left out; `tests/kernel-bind/routes.test.ts` has a test that fails |
+| 916 | ... which is no answer to a later request | none | left out; `tests/kernel-bind/handover.test.ts` has a test that fails |
+| 919 | the number has the form of one | none | read only: GitHub is asked about it either way (924) |
+| 920, 921 | the app and the account | `LooksForInstallation` | the meetings with an installation |
+| 922 | there are both | `LooksForInstallation` | read only: without an app there is nobody to ask GitHub as, and the account is always there where the host names it. The compiler refuses the call without either |
+| 924 | GitHub's word for the installation | `LooksForInstallation` | meeting "an installation GitHub does not have, and a look"; "LooksForInstallation" for one of another app |
+| 666 | a look goes on with the run once | `Holds` and what follows | the meetings with a look |
 
 ## Findings
 
-All nine are closed. `findings.test.ts` takes the path of each but the last, and shows that it leads nowhere.
-`tests/kernel-bind/routes-app.test.ts` (4, 5 and 6), `tests/kernel-bind/routes-told.test.ts` and `tests/kernel-bind/routes-given-up.test.ts` (9) stop two requests at every
+All ten are closed. `findings.test.ts` takes the path of each but the last two, and shows that it leads nowhere.
+`tests/kernel-bind/routes-app.test.ts` (4, 5 and 6), `tests/kernel-bind/routes-told.test.ts` and `tests/kernel-bind/routes-given-up.test.ts` (9), and `tests/kernel-bind/reopened.test.ts` (10), stop two requests at every
 turn around that path. Each `Finding...` config
 holds, and a `Broken...` config takes the repair away. Each needs a rare order of
 events. None strands anybody: `NobodyIsStranded` holds with each of their causes among
 what goes wrong (the configs whose names begin with `Stranded`).
 
-An ordinary connection, from its beginning to the token, takes 253 transactions of the store and 5 calls to GitHub. It was 251
-before findings 4, 5, 6 and 9 were closed. The note of the code is three more, and the end of the trade reads no version of `app`.
+An ordinary connection, from its beginning to the token, takes 258 transactions of the store and 5 calls to GitHub. It was 251
+before findings 4, 5, 6 and 9 were closed. The note of the code is three more, and the end of the trade reads no version of `app`. Finding 10
+is five more: each answer that asks the person for something looks for the last run first.
 
 **1. Closed: a slow page handed over a run that had ended.** `FindingHandOver`, `handOver` in
 `runs.ts`. The page `/human` finds that the run asks for an app and that the person has
@@ -658,9 +676,8 @@ trade of its own run renews its lease before it takes it. The version of the tra
 had the lease then takes only what was there while it had it, and whoever has lost it answers that nothing was done.
 That does not stop the first caller from sending its own code late: see "The limit".
 
-`alone` asks for the lease only where its caller hands in `renew`. GitHub's does. `oauth-runs.ts` does not, and has
-this defect still: a caller that was given up on can end the trade of the next one of its run. That is
-outside this model.
+`alone` asks for the lease only where its caller hands in `renew`. GitHub's routes and `oauth-runs.ts` do. The trades of
+`oauth-runs.ts` are outside this model: `tests/kernel-bind/oauth-trades.test.ts` has them.
 
 **4. Closed: a trade was over though its app was not kept.** `FindingStoreFails` and
 `FindingAppDropped`, `convertManifest` in `routes.ts`. Either the store fails as the app is
@@ -781,6 +798,20 @@ app again where there is none. Without the look at what is noted, or without the
 (`BrokenGivenUpCodeSent`, `BrokenToldWithCodeLeft`). A code that was sent and gave nothing is noted as sent, so a person may
 not be told of an app that is not used. A note is never deleted: each connection leaves one.
 
+**10. Closed: a session had two runs that asked its person.** `lastOf` and `begin` in `runs.ts`. A run that is over is
+opened again once what it got is gone (`docs/kernel.md`, "A run is over when its journal says so"). The model took such a
+run to stay over, so `OneOpenRun` held in it, and not at the routes. A person is connected, begins again, and has a second
+run. Then their app is deleted at GitHub. Whoever loads the address of the first run opens it again, and it asks for an app
+beside the second (`BrokenLastNotLookedFor`). So whoever finds that a run waits for the person looks for the last run of its session. Where
+that is another one, the first is given it as its next, and it is the one that is answered (`FindingReopened`, `ClosedReopened`, `ClosedReopenedDied`). The person is connected in the end
+(`StrandedReopened`). By
+itself that is not enough (`BrokenBeginLooksOnce`): `begin` finds the last run over, somebody else opens it again and is asked for
+an app, and `begin` adds a run. So it looks again in the transaction that would add it, and goes on with the last run instead.
+
+A run is open beside the last one for as long as it takes to look, and longer where the caller that has opened it dies. Nobody
+is told of it: the next one who asks for it is answered for the last one. So these configs have `AskedForLastRun` in place of
+`OneOpenRun`, which is about what the store has. All others keep `Reopens` as it is, FALSE, and are about runs that stay over.
+
 ## The limit
 
 A caller that is given up on is not stopped by it. It lives, and does what it was about to do without
@@ -838,7 +869,7 @@ answers at once: see finding 7.
 - Naming the account (`#connected`, `chooseTarget`), and an app the host configures.
 - A store that fails anywhere but as an app is kept. The request ends with an error there, and to the
   store that is a caller that dies between the same two transactions.
-- Tokens that run out, an app of the wrong owner, and the details of a rate limit.
+- Tokens that run out, other than with their app (finding 10), an app of the wrong owner, and the details of a rate limit.
 - Other people and tenants. They fail the same comparison as another session.
 - The checks of a request before a run is looked up, and the other connections that use
   `runs.ts`: which of them a wake-up is for, and `keepHandOff`.
@@ -846,6 +877,8 @@ answers at once: see finding 7.
   too, so a run whose caller has died is woken a lease later. The model has a wake-up of any run that is not over,
   at any time, and so these as well.
 - What `begin` does after a connection is made is bounded by `MaxRuns`.
+- A run that is opened again beside another session, a host that moves, or a wake-up. The configs of finding 10 have one
+  session, and `tests/kernel-bind/reopened.test.ts` has a second one, which drops what is gone.
 
 ## The chart
 

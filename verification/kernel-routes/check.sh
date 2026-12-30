@@ -58,6 +58,7 @@ stranded|StrandedTwoOther|holds|... another caller dies
 stranded|StrandedTwoStalled|holds|... a caller is given up on and lives
 stranded|StrandedTwoSilent|holds|... GitHub is silent, a reply is lost, or a run gives up
 stranded|StrandedGone|holds|the same, where an app is deleted at GitHub or the store fails
+stranded|StrandedReopened|holds|the same, where the session has a run that is over and is opened again, as its app is deleted
 closed|ClosedHandOver|holds|finding 1 has no other cause: with a look at the run in handOver its rule holds
 closed|ClosedHandOverTwo|holds|the look at the run in handOver breaks no other rule for two sessions
 closed|ClosedHandOverReturn|holds|finding 1 has no other cause, where it is a return that hands the run over, and the person cancels it before
@@ -71,6 +72,8 @@ closed|ClosedGoneAppSilent|holds|... nor where one answer of GitHub is lost
 closed|ClosedGoneAddress|holds|finding 8 has no other cause: the address is that of the app GitHub was asked about
 closed|ClosedNotUsedInUse|holds|finding 9 has no other cause: a person is told so only while an app from another page is in the vault
 closed|ClosedNotUsedInUseDied|holds|... nor where a caller dies
+closed|ClosedReopened|holds|finding 10 has no other cause: a run that is opened again gives way to the last one
+closed|ClosedReopenedDied|holds|... nor where a caller dies
 breaks|FindingHandOver|holds|finding 1: a run that has ended is handed over beside the one after it
 breaks|FindingHandOverReturn|holds|finding 1: ... by a return that finds the app of another run
 breaks|FindingConfigReturns|holds|finding 2: a configuration that comes back brings its open run back
@@ -87,6 +90,7 @@ breaks|FindingGoneAddress|holds|finding 8: the person is sent to the address of 
 breaks|FindingNotUsedInUse|holds|finding 9: a person is told to delete the app that is in use, as their code was traded after all
 breaks|FindingNotUsedOwnApp|holds|finding 9: ... or as it is their own app that was found, kept by a caller that was given up on
 breaks|FindingToldThenInUse|holds|finding 9: ... or later, as another caller of their run has their code still and trades it
+breaks|FindingReopened|holds|finding 10: a run that is over is opened again beside the one its session has begun since
 breaks|HalfStoreFails|OneTradeAtATime|finding 4 is not closed by a trade that is left where its app was not kept
 breaks|HalfHostIsAskedAgain|RefusedRunRests|finding 7 is not closed by asking for the configuration once more
 breaks|HalfNotUsedLooksAgain|NotUsedIsNotInUse|finding 9 is not closed by a look whether the app that was found is still there
@@ -138,6 +142,9 @@ breaks|BrokenLeftAppDropped|LeftAppIsKept|broken variant: what a lost caller had
 breaks|BrokenNotUsedNotAsked|NotUsedIsNotInUse|broken variant: a person is told that their app is not used though its code was sent
 breaks|BrokenToldWithCodeLeft|ToldAppStaysUnused|broken variant: a person is told that their app is not used, and its code is not given up
 breaks|BrokenGivenUpCodeSent|ToldAppStaysUnused|broken variant: a code that was given up is sent
+breaks|BrokenLastNotLookedFor|AskedForLastRun|broken variant: nobody looks for the last run of the session
+breaks|BrokenBeginLooksOnce|AskedForLastRun|broken variant: a beginning does not look again whether the last run is over
+breaks|BrokenGivesWayToNew|BoundsAreWide|broken variant: a run gives way to a new one, though there is a last one, and so without end
 breaks|ReachSpared|NeverSpared|reached: a code is not traded, as there is an app by then
 breaks|ReachGivenUpFound|NeverGivenUpFound|reached: a code that is about to be traded was given up by then
 breaks|ReachKeptLate|NeverKeptLate|reached: the reply to a trade comes when another app was kept
