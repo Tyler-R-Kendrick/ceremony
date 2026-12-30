@@ -1,7 +1,11 @@
 /** What the tests of the routes share: hosts on each store, and who comes to them. */
 import type { TestContext } from "node:test";
+import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
+import { storeVault } from "../../src/kernel/store/index.js";
 import { onPostgres } from "../../tests/kernel-store/backends.js";
 import {
+  ACCOUNT,
+  alice,
   type Browser,
   GitHub,
   type Host,
@@ -128,4 +132,18 @@ export async function wrongWith(
   if (open !== runId) return "a beginning goes on beside the open run";
   const after = await openRuns(host, browser, sessionId);
   return after.length > 1 ? `${after.length} open runs, once begun` : undefined;
+}
+
+/** The number of the app that all runs of the person have, under the configuration `v1`. */
+export async function appKept({ store }: Host): Promise<number | undefined> {
+  const vault = storeVault(store, {
+    tenant: TENANT,
+    vault: JSON.stringify([
+      githubAppAccess.id,
+      alice.subjectId,
+      "v1",
+      ACCOUNT.toLowerCase(),
+    ]),
+  });
+  return ((await vault.get("app")) as { appId: number } | undefined)?.appId;
 }
