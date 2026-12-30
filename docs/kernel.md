@@ -517,6 +517,12 @@ What it found that stays a limit:
   after its lease is refused if a later caller has changed the value. Two callers that go on at the
   same moment race for the journal: one wins, the other is rejected with
   `JournalConflict` before its step runs or a fact's value changes.
+- **What wakes a run waits a minute for a slow caller, no longer.** A caller makes an
+  entry in the outbox before it puts a person's answer in the vault. If it is held up
+  for longer than a minute between the two and then dies, that entry may be used up,
+  and the answer stays in the vault until somebody calls or the request's deadline
+  comes. A run in the middle of its work has an entry until the work is done, however
+  slow its caller is.
 - **A late write is only as safe as the provider's key or the probe.** In the
   model a lost reply's effect may land after any later step, the end of the run
   included. The next attempt carries the same idempotency key until the operator
