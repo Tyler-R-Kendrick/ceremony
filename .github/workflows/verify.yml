@@ -369,6 +369,52 @@ jobs:
         with:
           name: kernel-mutation-${{ strategy.job-index }}
           path: artifacts/kernel-mutation/
+  kernel-store-mutation:
+    name: kernel-store-mutation (${{ matrix.file }}, ${{ matrix.part }})
+    # The same for the kernel on a store. Its tests open databases, so they have a
+    # profile of their own: stryker.kernel-store.config.mjs. The conditions of the
+    # vault wait for the most tests, so they are cut where storeVault's begin.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: src/kernel/store/journal.ts
+            part: conditions
+          - file: src/kernel/store/journal.ts
+            part: blocks
+          - file: src/kernel/store/journal.ts
+            part: rest
+          - file: src/kernel/store/vault.ts:1-83
+            part: conditions
+          - file: src/kernel/store/vault.ts:84-9999
+            part: conditions
+          - file: src/kernel/store/vault.ts
+            part: blocks
+          - file: src/kernel/store/vault.ts
+            part: rest
+          - file: src/kernel/store/wakes.ts
+            part: conditions
+          - file: src/kernel/store/wakes.ts
+            part: blocks
+          - file: src/kernel/store/wakes.ts
+            part: rest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test:kernel-store:mutation -- --mutate "${{ matrix.file }}"
+        env:
+          KERNEL_MUTANTS: ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-store-mutation-${{ strategy.job-index }}
+          path: artifacts/kernel-store-mutation/
   kernel-run-mutation:
     name: kernel-run-mutation (${{ matrix.file }}, ${{ matrix.part }})
     # The same for the runner. A mutant of it that survives waits for nearly

@@ -160,6 +160,7 @@
     "test:fuzz": "node --import tsx --test tests/fuzz.test.ts",
     "test:kernel": "node --no-experimental-webstorage --import tsx --test \"tests/kernel/*.test.ts\"",
     "test:kernel:mutation": "stryker run stryker.kernel.config.mjs",
+    "test:kernel-store:mutation": "stryker run stryker.kernel-store.config.mjs",
     "kernel:harness": "node --import tsx examples/kernel/server.ts",
     "test:bombadil": "node --import tsx scripts/kernel-bombadil.mjs",
     "test:bombadil:page": "node --import tsx tests/kernel-bind/page-bombadil.ts",
