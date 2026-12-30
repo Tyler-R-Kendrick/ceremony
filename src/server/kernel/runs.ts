@@ -15,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ActorContext } from "../../core/operation-contracts.js";
 import {
   JournalConflict,
+  type Held,
   type HumanAnswer,
   type InterfaceSpec,
   type RunStatus,
@@ -211,15 +212,23 @@ interface Trade {
 const TRADE = "#trade";
 
 /**
+ * Ends the step that a run was left in, for who has that run now. Rejects with
+ * JournalConflict where somebody else has it by then.
+ */
+export type EndsStep = (runId: string, held: Held) => Promise<void>;
+
+/**
  * The trade in `vault` that is over or of this run, if there is one, and the version
  * `TRADE` had before it was read. Nothing where another run still trades after a
  * while. A caller trades under the lease of its run, so a trade whose run is free to
- * take has lost its caller.
+ * take has lost its caller, or was left by it. With `ends`, the step of that run is
+ * ended first: what the trade gave may be staged there, and is not to come later.
  */
 async function tradeLeft(
   store: AsyncCeremonyStore,
   { actor, run }: Admitted,
   vault: Vault,
+  ends?: EndsStep,
 ): Promise<{ readonly over: string; readonly trade?: Trade } | undefined> {
   const until = performance.now() + PATIENCE_MS;
   for (;;) {
@@ -233,8 +242,15 @@ async function tradeLeft(
     });
     const free = await other.hold?.(randomUUID());
     if (free !== undefined) {
-      await free.release();
-      return { over, trade };
+      try {
+        await ends?.(trade.runId, free);
+        return { over, trade };
+      } catch (error) {
+        // Somebody else has that run by now, and may trade for it.
+        if (!(error instanceof JournalConflict)) throw error;
+      } finally {
+        await free.release();
+      }
     }
     if (performance.now() >= until) return undefined;
     await delay(AGAIN_MS);
@@ -243,14 +259,15 @@ async function tradeLeft(
 
 /**
  * The version `TRADE` has in `vault` while no other run trades there, or nothing
- * where one still does after a while.
+ * where one still does after a while. `ends` is as for `tradeLeft`.
  */
 export async function noTrade(
   store: AsyncCeremonyStore,
   admitted: Admitted,
   vault: Vault,
+  ends?: EndsStep,
 ): Promise<string | undefined> {
-  return (await tradeLeft(store, admitted, vault))?.over;
+  return (await tradeLeft(store, admitted, vault, ends))?.over;
 }
 
 /**
@@ -260,17 +277,20 @@ export async function noTrade(
  * `renew` is that of the lease the caller has its run under. With it, a caller that
  * was given up on leaves the trade of the next caller of its run alone, and answers
  * nothing. Without it, it takes that trade for one it has left itself, and ends it.
+ *
+ * Where `work` calls `leave`, the trade is over only once the run is free, and whoever
+ * takes it over ends the step of the run first, with `ends`.
  */
 export async function alone<T>(
   store: AsyncCeremonyStore,
   admitted: Admitted,
   vault: Vault,
-  work: () => Promise<T>,
-  renew?: () => Promise<void>,
+  work: (leave: () => void) => Promise<T>,
+  { renew, ends }: { renew?: () => Promise<void>; ends?: EndsStep } = {},
 ): Promise<T | undefined> {
   const mine: Trade = { runId: admitted.run.id, id: randomUUID() };
   for (;;) {
-    const left = await tradeLeft(store, admitted, vault);
+    const left = await tradeLeft(store, admitted, vault, ends);
     if (left === undefined) return undefined;
     // The trade was read before the lease is asked for. Where the caller has it now,
     // it had it then, and whoever trades for its run after this changes the version.
@@ -283,8 +303,9 @@ export async function alone<T>(
     }
     if (await vault.put(TRADE, mine, left.over)) break;
   }
+  let isLeft = false;
   try {
-    return await work();
+    return await work(() => (isLeft = true));
   } finally {
     const end = async (): Promise<void> => {
       const over = await vault.version(TRADE);
@@ -292,7 +313,7 @@ export async function alone<T>(
       if (trade?.id === mine.id) await vault.delete(TRADE, over);
     };
     // One that is left is over once its run is free.
-    await end().catch(() => undefined);
+    if (!isLeft) await end().catch(() => undefined);
   }
 }
 
@@ -360,6 +381,7 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
   const inUse = (runId: string): Response =>
     says(runId, "The connection is busy. Load this page again in a moment.");
 
+  /** The run of this name itself, whatever goes on in its place. */
   const read = async (tenant: string, runId: string) =>
     (await store.transaction((tx) => tx.get<R>(runKey(tenant, runId))))?.value;
 
@@ -714,6 +736,7 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     json,
     keepHandOff,
     latestKey,
+    read,
     says,
     stateFor,
     wake,

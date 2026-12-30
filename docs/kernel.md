@@ -889,10 +889,23 @@ that address at GitHub for good. Its `state` says which path it is for.
   app where another run has made one by now hands over to a new run, which finds
   that app. The address of the old run then answers for the new one, `runId`
   included. If the person has created a second app from a page that was open
-  already, its code is not traded, and they are told that they can delete the app.
+  already, its code is not traded, and they are told that they can delete the app. The
+  code is given up before they are told, so no other caller of their run trades it later:
+  GitHub is not asked, and the run asks for an app again where there is none. They
+  are not told so where the code was sent to GitHub by any caller, as that app may be the
+  one in use.
   Of the runs of one person only one trades a code at a time, under the lease of
   that run, and only where there is no app. A run that comes to that step later
-  takes the app there is. A caller that has lost its lease leaves a trade that the next
+  takes the app there is. Where the store fails to keep a new app at once, the end of
+  the step keeps it, unless another one that works was kept since, and no other code is traded until then. Whoever takes over the
+  trade of a run that has lost its caller ends the step of that run first. An app that
+  GitHub no longer knows gives way to one that it has just given, and GitHub is not asked
+  about that one, as it may not know it yet. Where GitHub does not say whether it knows
+  the app there, it is asked once more at the end of the step, and that app stays where
+  it is silent then too. One that a lost caller had left
+  is kept too where the older app is gone or its record was dropped meanwhile, unless
+  GitHub says that it does not know the one that was left.
+  A caller that has lost its lease leaves a trade that the next
   caller of its run has begun. It may still send its own code, which GitHub trades once.
   A return that comes while another run's trade is out for
   more than a few seconds is answered with a page that asks to load it again.
