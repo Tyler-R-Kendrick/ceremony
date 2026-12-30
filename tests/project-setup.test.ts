@@ -440,6 +440,49 @@ test("CI runs the kernel properties, the TLA+ models and the Bombadil browser pr
   for (const check of checks)
     assert.ok(local.includes(check), `verify:models does not run ${check}`);
 
+  // The models job leaves the routes out by name. Each of their groups has a job.
+  const routes = "verification/kernel-routes/check.sh";
+  const apart = workflow.jobs["kernel-routes-models"] as WorkflowJob & {
+    "timeout-minutes"?: number;
+    if?: string;
+    "continue-on-error"?: unknown;
+    strategy?: { matrix?: Record<string, unknown> };
+  };
+  const [, groups] =
+    /^ {2}all \| ([\w |]+)\) ;;$/m.exec(
+      await readFile(join(root, routes), "utf8"),
+    ) ?? [];
+  assert.ok(groups, `${routes} names no groups`);
+  assert.deepEqual(apart.strategy?.matrix, { group: groups.split(" | ") });
+  assert.equal(apart.if, undefined);
+  assert.equal(apart["continue-on-error"], undefined);
+  assert.deepEqual(
+    (apart.steps ?? []).flatMap((step) => step.run ?? []).slice(-1),
+    [`sh ${routes} \${{ matrix.group }}`],
+  );
+  const table = /\ntable='\n([^']*)'/.exec(
+    await readFile(join(root, routes), "utf8"),
+  )?.[1];
+  assert.ok(table);
+  assert.deepEqual(
+    [
+      ...new Set(
+        table
+          .trim()
+          .split("\n")
+          .map((row) => row.split("|")[0]),
+      ),
+    ].sort(),
+    groups
+      .split(" | ")
+      .filter((group) => group !== "tests")
+      .sort(),
+  );
+  const runs = (await readFile(join(root, "scripts/verify-models.sh"), "utf8"))
+    .split("\n")
+    .filter((line) => line.includes("--but-routes ]"));
+  assert.deepEqual(runs, [`[ "\${1:-}" = --but-routes ] || run sh ${routes}`]);
+
   // bombadil: Chromium installed, then the browser properties for 90 seconds.
   const bombadil = workflow.jobs.bombadil!;
   assert.ok(

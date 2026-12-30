@@ -540,7 +540,34 @@ jobs:
           path: ~/.cache/ceremony-tla
           key: tla2tools-${{ hashFiles('verification/tlc.sh') }}
       - run: npm ci
-      - run: npm run verify:models
+      - run: npm run verify:models -- --but-routes
+  kernel-routes-models:
+    name: kernel-routes-models (${{ matrix.group }})
+    # The model of the runs behind the kernel's GitHub routes takes more than an
+    # hour as a whole, so each group of its check.sh has a job. "tests" are those
+    # that tie the model to the code.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [sessions, trades, host, tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ceremony-tla
+          key: tla2tools-${{ hashFiles('verification/tlc.sh') }}
+      - run: npm ci
+      - run: sh verification/kernel-routes/check.sh ${{ matrix.group }}
   bombadil:
     # Bombadil explores the kernel example in headless Chromium and fails on a
     # violated property in examples/kernel/properties.ts: every flow for 90
