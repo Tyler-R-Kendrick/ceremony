@@ -11,6 +11,9 @@
  * the token is for whoever refreshes next. By the clock of another process that may be
  * so sooner than by the one of the caller.
  *
+ * A caller whose lease is over soon after it has written that down sends nothing either,
+ * though its mark is there and has not lapsed: that is the look at the lease.
+ *
  * The provider is the double of `oauth-host.ts` with its refresh tokens changed. None
  * of its answers was recorded from a provider.
  */
@@ -23,8 +26,9 @@ import {
   type Fence,
 } from "../../src/server/persistence/index.js";
 import { atEachStop, heldUpIn, stores } from "./held-up.js";
-import { MINUTE } from "./host.js";
-import { connect, openOAuth, provider, Provider } from "./oauth-host.js";
+import { asked, assertTaken, MINUTE } from "./host.js";
+import { connect, held, openOAuth, provider, Provider } from "./oauth-host.js";
+import { givenUpOn } from "./person.js";
 
 const TOKEN = /\/token$/;
 const HOUR = 61 * MINUTE;
@@ -213,6 +217,60 @@ for (const [name, opens] of stores) {
       await waits();
       await Promise.allSettled([late.goesOn()]);
       assert.deepEqual(sentTo(crm), []);
+      return true;
+    }));
+
+  test(`${name}: a caller that has lost its run does not send a refresh token whose mark has not lapsed`, (t) =>
+    atEachStop(t, async (inner, number) => {
+      const { crm } = await twoNames(inner);
+      const store = await opens(inner);
+      let isRenewed = false;
+      const watched: AsyncCeremonyStore = {
+        close: async () => undefined,
+        transaction: (work) =>
+          store.transaction((tx) =>
+            work({
+              ...tx,
+              heartbeat: async (fence, ms) => {
+                await tx.heartbeat(fence, ms);
+                isRenewed = true;
+              },
+            }),
+          ),
+      };
+      const callers = heldUpIn(watched, isMark);
+      const host = openOAuth(inner, [crm], { store: callers.store });
+      const browser = host.as(author);
+      assert.equal(await connect(host, browser, crm), 1);
+      host.later(HOUR);
+      const late = await callers.begin(
+        () => browser.begin(),
+        (since) => {
+          if (since === 1) isRenewed = false;
+          return since === number && sentTo(crm).length === 0;
+        },
+      );
+      if (!late.stopped) return false;
+      // Its lease began before the mark was made, and ends a while after that. Where
+      // the caller has renewed it since, it ends a whole lease after that.
+      host.later(isRenewed ? LEASE_MS + 1 : LEASE_MS / 3);
+      await givenUpOn({ ...host, as: host.githubAs });
+      const other = host.as({ ...author, sessionId: "another-session" });
+      const state = await other.begin();
+      asked(state, "authorize");
+      const back = await crm.approve(await other.goTo(state.runId));
+      const out = held(crm);
+      crm.instead.push({ path: TOKEN, say: out.say });
+      const approval = other.get(back);
+      await out.waiting;
+      // The token is given again, and that answer is on its way.
+      await Promise.allSettled([late.goesOn()]);
+      assert.deepEqual(sentTo(crm), []);
+      out.release();
+      assertTaken(await approval, state.runId);
+      host.later(HOUR);
+      assert.equal(await connect(host, other, crm), 0);
+      assert.equal(sentTo(crm).length, 1);
       return true;
     }));
 
