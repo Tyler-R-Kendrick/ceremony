@@ -199,8 +199,10 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
   /**
    * Drops what was entered for a run nobody may go on with. A caller that died may
    * have left it where only the runner finds it, so the run goes on once more, by
-   * itself: it asks no provider, and reaches nothing but its own vault. Where another
-   * caller has it, dead or not, this is done again by a wake-up a lease later.
+   * itself: it asks no provider, and reaches nothing but its own vault. That one takes
+   * no secret the provider has accepted, which would be for nobody here, and stay if
+   * this caller died. Where another caller has the run, dead or not, this is done again
+   * by a wake-up a lease later.
    */
   const abandon = async (tenant: string, run: Run): Promise<void> => {
     const { id, subjectId } = run;
@@ -210,7 +212,11 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
       const { status } = await advance(flow, {
         runId: id,
         journal: journalOf(tenant, run),
-        vault,
+        vault: {
+          ...vault,
+          put: async (name, value, over) =>
+            name !== CREDENTIAL && vault.put(name, value, over),
+        },
         adapters: {
           probes: {
             credential: async () => {
