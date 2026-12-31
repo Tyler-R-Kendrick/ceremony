@@ -278,9 +278,16 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
       return { at: out === undefined ? nextAt : Math.min(nextAt, soon) };
     }
     const out = randomUUID();
-    // If this caller dies, the provider still has its interval after the poll.
-    const free = now + Math.max(LEASE_MS, POLL_OUT_MS + known.interval);
-    const asking: Known = { ...known, out, nextAt: free };
+    // Nobody knows what a poll came to that is still out, so it counts as unanswered.
+    const interval =
+      known.out === undefined
+        ? known.interval
+        : unanswered(known.interval).interval;
+    // If this caller dies, the provider still has its interval after the poll, which
+    // may be longer from then on.
+    const { retryAfter: longer } = unanswered(interval);
+    const free = now + Math.max(LEASE_MS, POLL_OUT_MS + longer);
+    const asking: Known = { ...known, interval, out, nextAt: free };
     if (!(await vault.put(name, asking, over))) return { at: soon };
     const isMine = async (): Promise<boolean> => {
       const there = (await vault.get(name)) as Known | undefined;
@@ -289,16 +296,15 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
 
     let said: DevicePoll;
     try {
-      said = await poll(admitted, known, isMine);
+      said = await poll(admitted, asking, isMine);
     } catch {
       // An answer nobody can use, or none. If the code is over the next poll says so.
-      said = unanswered(known.interval);
+      said = unanswered(interval);
     }
-    const { out: _, ...before } = known;
+    const { out: _, ...before } = asking;
     if (said.outcome === "pending") {
-      const { interval, retryAfter } = said;
-      const nextAt = Date.now() + retryAfter;
-      const next = { ...before, interval, nextAt };
+      const nextAt = Date.now() + said.retryAfter;
+      const next = { ...before, interval: said.interval, nextAt };
       const there = await keepHeard(vault, name, out, next);
       return there?.ending === undefined
         ? { at: there?.nextAt ?? nextAt }
