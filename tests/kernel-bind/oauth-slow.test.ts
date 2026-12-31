@@ -14,6 +14,9 @@
  * A caller whose lease is over soon after it has written that down sends nothing either,
  * though its mark is there and has not lapsed: that is the look at the lease.
  *
+ * One that comes to its request in time, but with less of that lease left than the
+ * request may take, sends nothing: the provider may read it after that approval.
+ *
  * The provider is the double of `oauth-host.ts` with its refresh tokens changed. None
  * of its answers was recorded from a provider.
  */
@@ -25,6 +28,7 @@ import {
   type AsyncCeremonyStore,
   type Fence,
 } from "../../src/server/persistence/index.js";
+import { CALL_MS } from "../../src/server/kernel/calls.js";
 import { atEachStop, heldUpIn, stores } from "./held-up.js";
 import { asked, assertTaken, MINUTE } from "./host.js";
 import { connect, held, openOAuth, provider, Provider } from "./oauth-host.js";
@@ -32,6 +36,7 @@ import { givenUpOn } from "./person.js";
 
 const TOKEN = /\/token$/;
 const HOUR = 61 * MINUTE;
+const SECOND = 1_000;
 /** Somebody who may have the host registered. */
 const author = { capabilities: ["executor" as const, "author" as const] };
 
@@ -171,6 +176,7 @@ for (const [name, opens] of stores) {
     return {
       crm,
       late,
+      lives,
       waits: () => lives(here),
       /** The person approves, by a clock of their own. */
       approves: async () => {
@@ -219,6 +225,45 @@ for (const [name, opens] of stores) {
       assert.deepEqual(sentTo(crm), []);
       return true;
     }));
+
+  for (const [ms, sends] of [
+    [LEASE_MS - CALL_MS - 5 * SECOND, true],
+    [LEASE_MS - CALL_MS + SECOND, false],
+    [LEASE_MS - SECOND, false],
+  ] as const) {
+    test(`${name}: a caller that comes to its request after ${ms / SECOND} s ${sends ? "sends it" : "does not, as the provider may read it after the mark has lapsed"}`, (t) =>
+      atEachStop(t, async (inner, number) => {
+        const { crm, late, lives, waits, approves, refreshes } =
+          await besideSlow(inner, number, { first: 0, here: ms, ahead: 0 });
+        if (!late.stopped) return false;
+        await waits();
+        const arrived = Promise.withResolvers<true>();
+        const released = Promise.withResolvers<void>();
+        crm.instead.push({
+          path: TOKEN,
+          say: async (request) => {
+            arrived.resolve(true);
+            await released.promise;
+            return crm.own(request);
+          },
+        });
+        const ended = Promise.allSettled([late.goesOn()]);
+        const isSent = await Promise.race([
+          arrived.promise,
+          ended.then(() => false),
+        ]);
+        if (isSent) {
+          // It is on its way for nearly as long as it may be.
+          await lives(CALL_MS - SECOND);
+          if (!sends) await approves();
+          released.resolve();
+          await ended;
+        } else crm.instead.length = 0;
+        const { twice } = await refreshes();
+        assert.deepEqual({ isSent, twice }, { isSent: sends, twice: 0 });
+        return true;
+      }));
+  }
 
   test(`${name}: a caller that has lost its run does not send a refresh token whose mark has not lapsed`, (t) =>
     atEachStop(t, async (inner, number) => {
