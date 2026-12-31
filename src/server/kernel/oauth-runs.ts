@@ -56,6 +56,7 @@ import { ConnectorError } from "../connectors/errors.js";
 import type { ConfigurationPort } from "../connectors/ports.js";
 import { AuthorizationError, type HostIdentityAdapter } from "../identity.js";
 import type { AsyncCeremonyStore } from "../persistence/index.js";
+import { CALL_MS } from "./calls.js";
 import type { OAuthCalls, OAuthClients, OAuthOperators } from "./oauth.js";
 import { TOKEN_LEFT_MS } from "./probes.js";
 import {
@@ -248,8 +249,8 @@ const lapses = (made: string): number => Date.parse(made) + LEASE_MS;
  * Each value has a mark of its own, which stays. A caller may have read the value
  * long ago, and others may have sent it and later ones since. The mark says when it
  * was made, by which call and in which `place`. `send` can ask whether it is still
- * the one made here, and less than a lease old: once the value was given again it may
- * be neither (`GrantedToken.givenAgain`).
+ * the one made here, and so much less than a lease old that a call is over before it is
+ * that. Once the value was given again it may be neither (`GrantedToken.givenAgain`).
  */
 export async function sentOnce<T>(
   vault: Vault,
@@ -265,7 +266,8 @@ export async function sentOnce<T>(
   if (!(await vault.put(mark, mine, over))) return undefined;
   const isThere = async () => (await vault.get(mark)) === mine;
   // The clock is read after the answer of the store, however long that took.
-  const isMine = async () => (await isThere()) && Date.now() < lapses(made);
+  const isMine = async () =>
+    (await isThere()) && Date.now() <= lapses(made) - CALL_MS;
   const answer = await send(isMine, mine);
   if (untaken(answer)) {
     const now = await vault.version(mark);
