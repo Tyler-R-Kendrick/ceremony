@@ -61,7 +61,8 @@ const REQUEST = "deviceRequest";
 
 /**
  * How long after a caller has said that it polls the poll goes out at the latest. The
- * provider may have to be asked about itself before.
+ * provider may have to be asked about itself before. The rest of the lease is for the
+ * answer, which takes `CALL_MS` at most, and to keep it before anybody else may poll.
  */
 const POLL_OUT_MS = LEASE_MS / 2;
 
@@ -291,7 +292,7 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
     if (!(await vault.put(name, asking, over))) return { at: soon };
     const isMine = async (): Promise<boolean> => {
       const there = (await vault.get(name)) as Known | undefined;
-      return there?.out === out && Date.now() < now + LEASE_MS;
+      return there?.out === out && Date.now() <= now + POLL_OUT_MS;
     };
 
     let said: DevicePoll;
