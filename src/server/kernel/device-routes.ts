@@ -162,10 +162,11 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
     unreached,
   });
 
-  /** Asks the provider once, as the only one who does. */
+  /** Asks the provider once, unless `isMine` says that another caller may by now. */
   const poll = async (
     admitted: AdmittedOAuth,
     known: Known,
+    isMine: () => Promise<boolean>,
   ): Promise<DevicePoll> => {
     const server = await serverOf(admitted);
     if (server === undefined) return { outcome: "clientRejected" };
@@ -181,7 +182,13 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
             redirectUri: options.origin + KERNEL_DEVICE_PATH,
             scopes,
             resource: policy.resource,
-            fetch: options.fetch,
+            fetch: async (input, init) => {
+              // Looked at last: this caller may have been held up.
+              if (!(await isMine())) {
+                throw new Error("The poll is another caller's now");
+              }
+              return options.fetch(input, init);
+            },
           },
           known,
         ),
@@ -275,10 +282,14 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
     const free = now + Math.max(LEASE_MS, POLL_OUT_MS + known.interval);
     const asking: Known = { ...known, out, nextAt: free };
     if (!(await vault.put(name, asking, over))) return { at: soon };
+    const isMine = async (): Promise<boolean> => {
+      const there = (await vault.get(name)) as Known | undefined;
+      return there?.out === out && Date.now() < now + LEASE_MS;
+    };
 
     let said: DevicePoll;
     try {
-      said = await poll(admitted, known);
+      said = await poll(admitted, known, isMine);
     } catch {
       // An answer nobody can use, or none. If the code is over the next poll says so.
       said = unanswered(known.interval);
