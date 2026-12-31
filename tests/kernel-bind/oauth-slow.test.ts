@@ -1,12 +1,15 @@
 /**
- * A caller that is slow and has its run still sends no refresh token whose mark is
- * gone: guarantee 1 of verification/kernel-tokens/README.md, by the look at the mark.
+ * A caller that is slow and has its run still sends no refresh token whose mark is gone
+ * or has lapsed: findings 1 and 7 of verification/kernel-tokens/README.md, by the look
+ * at the mark.
  *
  * It has written down that it sends the token, and takes longer than a lease to come to
- * the request. Its process lives, and renews its lease all the time. Meanwhile the
- * person approves under another name of the provider, and is given the refresh token
- * they had. A mark that is older than a lease counts for one of a caller that is gone,
- * so that approval drops it, and the token is for whoever refreshes next.
+ * the request, in one of its store transactions or in all of them together. Its process
+ * lives, and renews its lease all the time. Meanwhile the person approves under another
+ * name of the provider, and is given the refresh token they had. A mark that is older
+ * than a lease counts for one of a caller that is gone, so that approval drops it, and
+ * the token is for whoever refreshes next. By the clock of another process that may be
+ * so sooner than by the one of the caller.
  *
  * The provider is the double of `oauth-host.ts` with its refresh tokens changed. None
  * of its answers was recorded from a provider.
@@ -98,45 +101,133 @@ function beating(store: AsyncCeremonyStore) {
 const sentTo = (crm: Provider): readonly (string | undefined)[] =>
   crm.grants("refresh_token").map((one) => one.parameters["refresh_token"]);
 
-for (const [name, opens] of stores) {
-  test(`${name}: a slow caller that has its run still does not send a refresh token that was given again`, (t) =>
-    atEachStop(t, async (inner, number) => {
-      const { crm, second } = await twoNames(inner);
-      const { store, beat } = beating(await opens(inner));
-      const callers = heldUpIn(store, isMark);
-      const host = openOAuth(inner, [crm, second], { store: callers.store });
-      // Both clocks of the process go on while it waits.
-      let ahead = 0;
-      const elapsed = performance.now.bind(performance);
-      inner.mock.method(performance, "now", () => elapsed() + ahead);
-      const later = (ms: number): void => {
-        ahead += ms;
-        host.later(ms);
-      };
+interface Slow {
+  /** How long the first transaction after the mark takes. */
+  readonly first: number;
+  /** How long the one takes that the caller is stopped at. */
+  readonly here: number;
+  /** By how much the clock of whoever approves is ahead of that of the caller. */
+  readonly ahead: number;
+}
+/** What is long: each takes the mark past its lease for whoever approves. */
+const slows: readonly (readonly [string, Slow])[] = [
+  [
+    "that takes longer than a lease for one transaction",
+    { first: 0, here: (LEASE_MS * 4) / 3, ahead: 0 },
+  ],
+  [
+    "that takes less than a lease for each transaction, and more for all",
+    { first: (LEASE_MS * 2) / 3, here: (LEASE_MS * 5) / 12, ahead: 0 },
+  ],
+  [
+    "whose clock is behind that of whoever approves",
+    { first: 0, here: LEASE_MS / 12, ahead: LEASE_MS },
+  ],
+];
 
-      const browser = host.as(author);
-      assert.equal(await connect(host, browser, crm), 1);
-      later(HOUR);
-      const late = await callers.begin(
-        () => browser.begin("crm"),
-        (since) => since === number && sentTo(crm).length === 0,
-      );
-      if (!late.stopped) return false;
+for (const [name, opens] of stores) {
+  /** A caller that stops there, while the person is about to approve elsewhere. */
+  const besideSlow = async (
+    t: TestContext,
+    number: number,
+    { first, here, ahead }: Slow,
+  ) => {
+    const { crm, second } = await twoNames(t);
+    const { store, beat } = beating(await opens(t));
+    const callers = heldUpIn(store, isMark);
+    const host = openOAuth(t, [crm, second], { store: callers.store });
+    // Both clocks of the process go on while it waits.
+    let gone = 0;
+    const elapsed = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => elapsed() + gone);
+    const later = (ms: number): void => {
+      gone += ms;
+      host.later(ms);
+    };
+
+    const browser = host.as(author);
+    assert.equal(await connect(host, browser, crm), 1);
+    later(HOUR);
+    const late = await callers.begin(
+      () => browser.begin("crm"),
+      (since) => {
+        if (since === 1) later(first);
+        return since === number && sentTo(crm).length === 0;
+      },
+    );
+    /** Lets the time go by, while the caller has its run. */
+    const lives = async (ms: number): Promise<void> => {
       for (let beats = 0; beats < 4; beats += 1) {
-        later(LEASE_MS / 3);
         assert.equal(await beat(), 1, "the caller has its run");
+        later(ms / 4);
       }
-      const other = host.as({ ...author, sessionId: "another-session" });
-      assert.equal(await connect(host, other, second), 1);
       assert.equal(await beat(), 1, "the caller has its run");
+    };
+    const other = host.as({ ...author, sessionId: "another-session" });
+    return {
+      crm,
+      late,
+      waits: () => lives(here),
+      /** The person approves, by a clock of their own. */
+      approves: async () => {
+        await lives(ahead);
+        assert.equal(await connect(host, other, second), 1);
+        later(-ahead);
+        assert.equal(await beat(), 1, "the caller has its run");
+      },
+      /** How often they approve again to refresh, and what was sent twice by then. */
+      refreshes: async () => {
+        later(HOUR);
+        const approvals = await connect(host, other, second);
+        const sent = sentTo(crm);
+        return { approvals, twice: sent.length - new Set(sent).size };
+      },
+    };
+  };
+
+  for (const [which, slow] of slows) {
+    test(`${name}: a caller ${which} does not send a refresh token that was given again`, (t) =>
+      atEachStop(t, async (inner, number) => {
+        const { late, waits, approves, refreshes } = await besideSlow(
+          inner,
+          number,
+          slow,
+        );
+        if (!late.stopped) return false;
+        await waits();
+        await approves();
+        await Promise.allSettled([late.goesOn()]);
+        assert.deepEqual(await refreshes(), { approvals: 0, twice: 0 });
+        return true;
+      }));
+  }
+
+  test(`${name}: a slow caller does not send a refresh token whose mark has lapsed and is there yet`, (t) =>
+    atEachStop(t, async (inner, number) => {
+      const { crm, late, waits } = await besideSlow(inner, number, {
+        first: (LEASE_MS * 2) / 3,
+        here: (LEASE_MS * 5) / 12,
+        ahead: 0,
+      });
+      if (!late.stopped) return false;
+      await waits();
       await Promise.allSettled([late.goesOn()]);
-      later(HOUR);
-      const approvals = await connect(host, other, second);
-      const sent = sentTo(crm);
-      assert.deepEqual(
-        { approvals, twice: sent.length - new Set(sent).size },
-        { approvals: 0, twice: 0 },
-      );
+      assert.deepEqual(sentTo(crm), []);
+      return true;
+    }));
+
+  test(`${name}: a caller that takes less than a lease for all of it sends the token`, (t) =>
+    atEachStop(t, async (inner, number) => {
+      const { crm, late, waits, refreshes } = await besideSlow(inner, number, {
+        first: LEASE_MS / 3,
+        here: LEASE_MS / 3,
+        ahead: 0,
+      });
+      if (!late.stopped) return false;
+      await waits();
+      await late.goesOn();
+      assert.equal(sentTo(crm).length, 1);
+      assert.deepEqual(await refreshes(), { approvals: 1, twice: 0 });
       return true;
     }));
 }
