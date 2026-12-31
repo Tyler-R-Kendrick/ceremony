@@ -277,6 +277,8 @@ export function asking<F extends Facts, O extends Operators>(
       JSON.parse(over) as readonly [recorded: string, bare: string | null];
 
     return {
+      // No fact is staged under its own name, so none has a role here.
+      ...(vault.stage && { stage: vault.stage.bind(vault) }),
       get: async (fact: string): Promise<unknown> =>
         roleOf(fact) === undefined
           ? vault.get(fact)

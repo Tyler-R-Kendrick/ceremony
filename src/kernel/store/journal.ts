@@ -25,6 +25,15 @@ import {
   type Made,
 } from "./wakes.js";
 
+/** What a vault in the same store asks for the lease of a run by (`Held.lease`). */
+export class StoreLease {
+  constructor(
+    readonly store: AsyncCeremonyStore,
+    /** Rejects with LeaseLost unless the run is the caller's in this transaction. */
+    readonly assertIn: (tx: AsyncTransaction) => Promise<void>,
+  ) {}
+}
+
 /** Whose run it is, and which. The store takes letters, digits and `_.:@/-`. */
 export interface JournalOwner {
   readonly tenant: string;
@@ -214,6 +223,7 @@ export function storeJournal(
     /** What wakes the run if this caller dies before its next entry. */
     let answered: Made | undefined;
     return {
+      lease: new StoreLease(store, (tx) => asHolder(tx.assertFence(fence))),
       journal: {
         read: () => read(fence),
         append: async (entry) => {
