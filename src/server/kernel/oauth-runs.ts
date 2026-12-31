@@ -669,6 +669,9 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
                 if (!(await isMine())) {
                   throw new Error("The refresh token is another caller's now");
                 }
+                // This rejects where another caller has the run by now. It comes
+                // after the mark: whoever has the run still had it then too.
+                await leases.get(admitted)?.renew();
                 return options.fetch(input, init);
               }).refresh({
                 ...context,
