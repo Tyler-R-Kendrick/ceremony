@@ -238,6 +238,9 @@ const mayRegister = (actor: ActorContext): boolean =>
 
 const isoNow = (): string => new Date(Date.now()).toISOString();
 
+/** From when on a mark made then may be one of a caller that is gone. */
+const lapses = (made: string): number => Date.parse(made) + LEASE_MS;
+
 /**
  * Has `send` send a value that is good for once, or answers nothing where it may
  * have been sent before. `untaken` says of an answer that the value is still good.
@@ -245,8 +248,8 @@ const isoNow = (): string => new Date(Date.now()).toISOString();
  * Each value has a mark of its own, which stays. A caller may have read the value
  * long ago, and others may have sent it and later ones since. The mark says when it
  * was made, by which call and in which `place`. `send` can ask whether it is still
- * the one made here: it is not once the value was given again
- * (`GrantedToken.givenAgain`).
+ * the one made here, and less than a lease old: once the value was given again it may
+ * be neither (`GrantedToken.givenAgain`).
  */
 export async function sentOnce<T>(
   vault: Vault,
@@ -257,13 +260,16 @@ export async function sentOnce<T>(
 ): Promise<T | undefined> {
   const over = await vault.version(mark);
   if ((await vault.get(mark)) !== undefined) return undefined;
-  const mine = [isoNow(), randomUUID(), place].join(" ");
+  const made = isoNow();
+  const mine = [made, randomUUID(), place].join(" ");
   if (!(await vault.put(mark, mine, over))) return undefined;
-  const isMine = async () => (await vault.get(mark)) === mine;
+  const isThere = async () => (await vault.get(mark)) === mine;
+  // The clock is read after the answer of the store, however long that took.
+  const isMine = async () => (await isThere()) && Date.now() < lapses(made);
   const answer = await send(isMine, mine);
   if (untaken(answer)) {
     const now = await vault.version(mark);
-    if (await isMine()) await vault.delete(mark, now);
+    if (await isThere()) await vault.delete(mark, now);
   }
   return answer;
 }
@@ -317,7 +323,7 @@ function grantedToken(vault: Vault) {
       const sent = (await vault.get(SENT)) as string | undefined;
       if (sent === undefined) return;
       const [made = "", , place] = sent.split(" ");
-      const lapsed = new Date(Date.parse(made) + LEASE_MS).toISOString();
+      const lapsed = new Date(lapses(made)).toISOString();
       const at = place === quiet ? made : ((await ended())?.at ?? lapsed);
       if (at < asked) await vault.delete(SENT, over);
     },
@@ -664,14 +670,14 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
             (isMine, mine) => {
               mark = mine;
               return operatorsBy(async (input, init) => {
-                // Looked at last: this caller may have been given up on, and
-                // others have been given the token again and sent it.
+                // This rejects where another caller has the run by now. Whoever has
+                // it still keeps it for longer than the mark has yet to lapse.
+                await leases.get(admitted)?.renew();
+                // Looked at last: others may have been given the token again and
+                // sent it, or may be about to.
                 if (!(await isMine())) {
                   throw new Error("The refresh token is another caller's now");
                 }
-                // This rejects where another caller has the run by now. It comes
-                // after the mark: whoever has the run still had it then too.
-                await leases.get(admitted)?.renew();
                 return options.fetch(input, init);
               }).refresh({
                 ...context,
