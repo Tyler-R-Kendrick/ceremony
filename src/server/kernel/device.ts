@@ -9,6 +9,7 @@ import { oauthDevice } from "../../kernel/flows/catalog.js";
 import type { Adapters, FactDecl } from "../../kernel/index.js";
 import { resourceParameters } from "../connectors/auth/permissions.js";
 import { joinScope, requestOptions } from "../connectors/auth/wire.js";
+import { LONGEST_REST_MS } from "./calls.js";
 import {
   ConnectionFailed,
   OAUTH_CALL_MS,
@@ -70,8 +71,6 @@ const USUAL_SECONDS = 5;
 const SLOWER_MS = 5_000;
 /** Doubling an interval goes no further. */
 const DOUBLED_MS = 60_000;
-/** The longest a provider is left alone. A code is over long before. */
-const LONGEST_REST_MS = 24 * 60 * 60_000;
 
 /** The most characters a page has room for: the address, a space and the code. */
 const { longest: LONGEST = 0 }: FactDecl = oauthDevice.facts.deviceGrant;
