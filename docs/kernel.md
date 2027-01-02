@@ -873,7 +873,9 @@ client credentials, token exchange, JWT assertion and MCP authorization.
 
 A deployment serves GitHub App access on the
 kernel under `/api/v1/kernel/github/`, in place of the path that was there
-before, `AsyncGitHubChildren`, unless `CEREMONY_KERNEL_GITHUB` is `0`. No run begins on that path while the flag is on: a
+before, `AsyncGitHubChildren`, unless `CEREMONY_KERNEL_GITHUB` is `0`. A run on the
+kernel does not resume a host task when it is done, so a deployment with a
+`CEREMONY_CONTINUATION_URL` stays on the path before unless the flag is `1`. No run begins on that path while the flag is on: a
 connection, a recipe with a step at GitHub and an agent's `ceremony_connect` are
 refused before there is a run. A run that was begun there goes on and ends there,
 and connecting again in its session goes on with it. With the flag off the old
@@ -1206,8 +1208,10 @@ models that point at the code, each with a project skill that reruns it. See
 ## Not done
 
 - The existing server does not run on the kernel, but for the GitHub connection
-  of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0`. An embedded host has
-  that off unless it passes `kernelGitHub: true`.
+  of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0` and no host task is
+  configured. An embedded host has that off unless it passes `kernelGitHub: true`.
+- A run on the kernel resumes no host task: `continuation` is for the runs of the
+  existing server.
 - The OAuth and device routes, and those without a person, use no client that is a
   metadata document, since they serve none, check no ID token, and offer no connector of an MCP server.
 - The journal of a run, its record and the `state` of its hand-offs stay in the

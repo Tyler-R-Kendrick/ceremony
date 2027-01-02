@@ -150,6 +150,25 @@ test("the connection of a deployment is on the kernel, unless its flag is off", 
   assert.equal(old.status, 200);
 });
 
+test("a deployment whose host task waits for the connection keeps the path that resumes it", async (t) => {
+  const { deployed } = await deployments(t);
+  const task = {
+    CEREMONY_CONTINUATION_URL: "https://task.example/continue",
+    CEREMONY_CONTINUATION_TOKEN: "synthetic-".repeat(4),
+  };
+  for (const flag of [undefined, ""]) {
+    const at = await deployed({
+      ...task,
+      ...(flag === undefined ? {} : { CEREMONY_KERNEL_GITHUB: flag }),
+    });
+    assert.equal((await at.post(RUNS, {})).status, 404);
+    const old = await at.post(`${TEACHING}/runs`, { connectorId: "github" });
+    assert.equal(old.status, 200);
+  }
+  const on = await deployed({ ...task, CEREMONY_KERNEL_GITHUB: "1" });
+  assert.equal((await on.post(RUNS, {})).status, 200);
+});
+
 test("a run of the deployment before ends where it was begun, and no other begins there", async (t) => {
   const { github, deployed } = await deployments(t);
   const old = { connectorId: "github" };
