@@ -7,12 +7,15 @@ import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
 import { parse } from "yaml";
+import { captureTapResult } from "../node_modules/@stryker-mutator/tap-runner/dist/src/tap-helper.js";
+import { tempTapOutputFileName } from "../node_modules/@stryker-mutator/tap-runner/dist/src/setup/env.cjs";
 import { Instrumenter } from "../node_modules/@stryker-mutator/instrumenter/dist/src/index.js";
 import { shardRange, withShard } from "../scripts/mutation-shard.js";
 import {
   fastFirst,
   fileLimit,
   KillOrder,
+  resultOf,
 } from "../scripts/stryker-fast-first.mjs";
 
 const read = (path: string) =>
@@ -304,6 +307,87 @@ test("a file that hangs on a mutant is stopped by its own time, not by that of a
     });
     assert.deepEqual(fake.ran.sort(), ["last.js", "loop.js", "quick.js"]);
     assert.equal(childProcess.spawn, spawn);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+/**
+ * The tap runner's own way to wait for a file, on processes that say one thing
+ * and then never exit, or never reach their end.
+ */
+function tapRunner(directory: string, script: string) {
+  return {
+    testFiles: ["the.test.js"],
+    async runFile(_file: string, _options: object) {
+      const child = childProcess.spawn(process.execPath, ["--eval", script], {
+        cwd: directory,
+      });
+      const { result, failedTests } = await captureTapResult(child, false);
+      return {
+        testResult:
+          result.ok && !failedTests.length ? {} : { failureMessage: "failed" },
+      };
+    },
+    async dryRun(options: object) {
+      const ran = [];
+      for (const file of this.testFiles)
+        ran.push(await this.runFile(file, options));
+      return ran;
+    },
+    async mutantRun(_options: object) {},
+  };
+}
+const stands = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);";
+/** Stands still where Node does: after the hook of the tap runner has run. */
+const neverExits = (said: string) =>
+  `process.on("exit", () => {
+     require("node:fs").writeFileSync("stryker-output-" + process.pid + ".json", "{}");
+     ${stands}
+   });
+   require("node:fs").writeSync(1, ${JSON.stringify(said)});`;
+
+test("a file that is done and does not exit keeps its result, good or bad", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "fast-first-"));
+  try {
+    const run = (said: string) => {
+      const fake = tapRunner(directory, neverExits(said));
+      return fastFirst(fake, new KillOrder(), {
+        directory,
+        exitMs: 200,
+        dryRunMs: 20_000,
+      }).dryRun({});
+    };
+    assert.deepEqual(await run("TAP version 13\nok 1 - a\n1..1\n"), [
+      { testResult: {} },
+    ]);
+    const failed = { testResult: { failureMessage: "failed" } };
+    assert.deepEqual(await run("TAP version 13\nnot ok 1 - a\n1..1\n"), [
+      failed,
+    ]);
+    // Cut short: a test that was promised never reported.
+    assert.deepEqual(await run("TAP version 13\n1..2\nok 1 - a\n"), [failed]);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test("the name of that result is the tap runner's", () => {
+  assert.equal(resultOf(7), tempTapOutputFileName(7));
+});
+
+test("a file that hangs in the dry run ends it, and is named", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "fast-first-"));
+  try {
+    const runner = fastFirst(tapRunner(directory, stands), new KillOrder(), {
+      directory,
+      dryRunMs: 500,
+    });
+    const started = performance.now();
+    await assert.rejects(runner.dryRun({}), {
+      message: "the.test.js was not done after 500 ms",
+    });
+    assert.ok(performance.now() - started < 20_000);
   } finally {
     rmSync(directory, { recursive: true });
   }
