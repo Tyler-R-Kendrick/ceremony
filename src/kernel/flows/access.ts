@@ -13,6 +13,10 @@
  * for more than the run needs. What a flow learns about the server itself has no
  * scopes, so only the audience and tenant have to be the same. Values for
  * another audience or tenant have a place of their own in the vault.
+ *
+ * A token found to have lost some of its access is not the fact either, but it
+ * stays for runs that need no more than it has left. What it lost is only ever
+ * taken from its record: of two findings about one token, what both saw is left.
  */
 import {
   checked,
@@ -25,10 +29,12 @@ import {
 } from "../ceremony.js";
 import {
   advance,
+  sameData,
   type Adapters,
   type HumanAnswer,
   type ProbeContext,
   type ProbeResult,
+  type Reduced,
   type RunDeps,
   type RunStatus,
   type Vault,
@@ -61,6 +67,16 @@ interface Held {
   readonly access: Access;
 }
 
+/**
+ * What the vault has under a name of `placeOf`. `from` is there when the value
+ * is also kept without a record, under the fact's own name: the version it had
+ * there. The record is about that value and is worth nothing once it is changed
+ * or gone, so one change under one name ends both.
+ */
+interface Kept extends Held {
+  readonly from?: string;
+}
+
 type Values = Readonly<Record<string, unknown>>;
 
 const scopesIn = (list: string): string[] =>
@@ -82,7 +98,7 @@ function stated(value: unknown): string[] | undefined {
 function sameToken(a: unknown, b: unknown): boolean {
   const token = (value: unknown): unknown =>
     (value as { readonly token?: unknown } | null | undefined)?.token ?? value;
-  return token(a) === token(b);
+  return sameData(token(a), token(b));
 }
 
 /** Where values for one audience and tenant are kept. */
@@ -127,44 +143,159 @@ export function asking<F extends Facts, O extends Operators>(
     covers(hasScopes(fact) ? held : { ...held, scopes: asked.scopes }, asked) &&
     (roleOf(fact) !== "request" || covers(asked, held));
 
-  /** The vault as the interpreter uses it: facts with a role are `Held`. */
+  /** The scopes that everything in `held` has, or undefined for nothing. */
+  const common = (held: readonly Held[]): readonly string[] | undefined =>
+    held.length === 0
+      ? undefined
+      : held
+          .map((each) => each.access.scopes)
+          .reduce((a, b) => a.filter((scope) => b.includes(scope)));
+
+  // A value stored by the flow when it was run without `asking` has no record.
+  // Whose it is, is not known, so it is nobody's but the default's.
+  const unrecorded = asked.audience === undefined && asked.tenant === undefined;
+  // What such a value does not state about itself is not known.
+  const guessed = (value: unknown): Held => ({
+    value,
+    access: withScopes(stated(value) ?? []),
+  });
+
+  /**
+   * The vault with facts that have a role as `Held`. The version of such a fact
+   * is that of both names it may be kept under.
+   */
   const heldIn = (vault: Vault) => {
-    /** Every place the fact may be, with what is there for this run. */
+    /** What is there for this run, by the name it is kept under. */
     const found = async (fact: string) => {
-      const out: { readonly key: string; readonly held: Held }[] = [];
-      const key = placeOf(fact, asked);
-      const held = (await vault.get(key)) as Held | undefined;
-      if (held !== undefined) out.push({ key, held });
-      // A value stored by the flow when it was run without `asking`. What it
-      // does not state about itself is not known.
-      if (asked.audience === undefined && asked.tenant === undefined) {
-        const value = await vault.get(fact);
-        if (value !== undefined) {
-          const held = { value, access: withScopes(stated(value) ?? []) };
-          out.push({ key: fact, held });
-        }
+      const out: { readonly names: readonly string[]; readonly held: Held }[] =
+        [];
+      const name = placeOf(fact, asked);
+      const kept = (await vault.get(name)) as Kept | undefined;
+      const bare = unrecorded ? await vault.get(fact) : undefined;
+      const recorded =
+        kept?.from !== undefined && kept.from === (await vault.version(fact));
+      if (kept !== undefined && (kept.from === undefined || recorded)) {
+        const { value, access } = kept;
+        out.push({
+          // The value without the record goes first: the record goes with it.
+          names: recorded ? [fact, name] : [name],
+          held: { value, access },
+        });
       }
-      return out.filter((place) => fits(fact, place.held.access));
+      if (bare !== undefined && !recorded) {
+        out.push({ names: [fact], held: guessed(bare) });
+      }
+      return out.filter(({ held }) => fits(fact, held.access));
     };
+    /**
+     * The version of what is there for this run. A value without a record counts
+     * unless one with a record of its own is used in its place.
+     */
+    const version = async (fact: string): Promise<string> => {
+      if (roleOf(fact) === undefined) return vault.version(fact);
+      const name = placeOf(fact, asked);
+      const recorded = await vault.version(name);
+      const kept = (await vault.get(name)) as Kept | undefined;
+      const alone =
+        kept !== undefined &&
+        kept.from === undefined &&
+        fits(fact, kept.access);
+      return JSON.stringify([
+        recorded,
+        alone || !unrecorded ? null : await vault.version(fact),
+      ]);
+    };
+    /** The version under each name in what `version` gave. */
+    const split = (over: string) =>
+      JSON.parse(over) as readonly [recorded: string, bare: string | null];
+
     return {
       get: async (fact: string): Promise<unknown> =>
         roleOf(fact) === undefined
           ? vault.get(fact)
           : (await found(fact))[0]?.held,
-      put: async (fact: string, value: unknown): Promise<void> =>
-        vault.put(
-          roleOf(fact) === undefined
-            ? fact
-            : placeOf(fact, (value as Held).access),
-          value,
-        ),
+      version,
+      put: async (
+        fact: string,
+        value: unknown,
+        over?: string,
+      ): Promise<boolean> => {
+        if (roleOf(fact) === undefined) return vault.put(fact, value, over);
+        const name = placeOf(fact, asked);
+        const held = value as Held;
+        if (over === undefined) return vault.put(name, held);
+        const [recorded, before] = split(over);
+        if (before === null) return vault.put(name, held, recorded);
+        const bare = await vault.get(fact);
+        if ((await vault.version(fact)) !== before) return false;
+        if (bare === undefined) return vault.put(name, held, recorded);
+        if (sameToken(bare, held.value)) {
+          return vault.put(name, { ...held, from: before }, recorded);
+        }
+        const done = await vault.put(name, held, recorded);
+        // The fact this one replaces. Done last, and also when the first change
+        // was refused: a caller before this one may have got no further.
+        if (fits(fact, guessed(bare).access) && fits(fact, held.access)) {
+          await vault.delete(fact, before);
+        }
+        return done;
+      },
       // A value with less access than this run asks for is not the fact that
       // went. It stays for a run that asks for no more than it has.
-      delete: async (fact: string): Promise<void> => {
-        if (roleOf(fact) === undefined) return vault.delete(fact);
-        for (const { key } of await found(fact)) await vault.delete(key);
+      delete: async (fact: string, over?: string): Promise<boolean> => {
+        if (roleOf(fact) === undefined) return vault.delete(fact, over);
+        const names = (await found(fact)).flatMap((place) => place.names);
+        if (names.length === 0) {
+          return over === undefined || over === (await version(fact));
+        }
+        const [recorded, bare] = over === undefined ? [] : split(over);
+        let done = true;
+        for (const name of names) {
+          if (name === fact && bare === null) continue;
+          const made = await vault.delete(
+            name,
+            name === fact ? (bare ?? undefined) : recorded,
+          );
+          done &&= made;
+        }
+        return done;
       },
     } satisfies Vault;
+  };
+
+  /**
+   * The same vault for a run. A run that comes late with what it found out about
+   * a token does not undo what another has found, but adds to it.
+   */
+  const heldForRun = (vault: Vault): Vault => {
+    const held = heldIn(vault);
+    return {
+      ...held,
+      put: async (fact, value, over) => {
+        if (await held.put(fact, value, over)) return true;
+        if (roleOf(fact) !== "token") return false;
+        const name = placeOf(fact, asked);
+        for (;;) {
+          const now = await vault.version(name);
+          const kept = (await vault.get(name)) as Kept | undefined;
+          const mine = value as Held;
+          if (kept === undefined || !sameToken(kept.value, mine.value)) {
+            return false;
+          }
+          const scopes = common([kept, mine]) as readonly string[];
+          if (scopes.length === kept.access.scopes.length) return false;
+          const left = {
+            ...kept,
+            value:
+              stated(kept.value) === undefined
+                ? kept.value
+                : { ...(kept.value as object), scope: scopes.join(" ") },
+            access: withScopes(scopes),
+          };
+          if (await vault.put(name, left, now)) return true;
+        }
+      },
+    };
   };
 
   const plain = (fact: string, value: unknown): unknown =>
@@ -174,14 +305,6 @@ export function asking<F extends Facts, O extends Operators>(
     Object.fromEntries(
       Object.entries(values).map(([fact, value]) => [fact, plain(fact, value)]),
     );
-
-  /** The scopes that everything in `held` has, or undefined for nothing. */
-  const common = (held: readonly Held[]): readonly string[] | undefined =>
-    held.length === 0
-      ? undefined
-      : held
-          .map((each) => each.access.scopes)
-          .reduce((a, b) => a.filter((scope) => b.includes(scope)));
 
   /**
    * What `op` established, each value with its access. `inputs` are the held
@@ -243,7 +366,9 @@ export function asking<F extends Facts, O extends Operators>(
         const role = roleOf(fact);
         return [
           fact,
-          async ({ read }: ProbeContext): Promise<ProbeResult<unknown>> => {
+          async ({
+            read,
+          }: ProbeContext): Promise<ProbeResult<unknown> | Reduced> => {
             const seen: Held[] = [];
             const result = await probe({
               read: async (other) => {
@@ -265,16 +390,21 @@ export function asking<F extends Facts, O extends Operators>(
             // vault has, and nothing at all about one it does not have. A
             // proof is worth what the values it was made with are worth.
             const mine = (await read(fact)) as Held | undefined;
+            const again =
+              role !== "proof" &&
+              mine !== undefined &&
+              sameToken(mine.value, result.value);
             const known =
               role === "proof"
                 ? common(seen)
-                : mine !== undefined && sameToken(mine.value, result.value)
+                : again
                   ? mine.access.scopes
                   : undefined;
             const found = withScopes(stated(result.value) ?? known ?? []);
-            return covers(found, asked)
-              ? { held: true, value: { value: result.value, access: found } }
-              : { held: false };
+            const value = { value: result.value, access: found };
+            if (covers(found, asked)) return { held: true, value };
+            // Another token than the one held is not written anywhere.
+            return again ? { held: false, left: value } : { held: false };
           },
         ];
       }),
@@ -349,18 +479,20 @@ export function asking<F extends Facts, O extends Operators>(
       const held = heldIn(vault);
       return {
         get: async (fact) => plain(fact, await held.get(fact)),
-        put: async (fact, value) =>
+        version: held.version,
+        put: async (fact, value, over) =>
           held.put(
             fact,
             roleOf(fact) === undefined
               ? value
               : { value, access: withScopes(stated(value) ?? asked.scopes) },
+            over,
           ),
-        delete: (fact) => held.delete(fact),
+        delete: held.delete,
       };
     },
     advance: async (deps, answer) => {
-      const vault = heldIn(deps.vault);
+      const vault = heldForRun(deps.vault);
       const status = await advance(
         wrapped,
         {
