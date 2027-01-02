@@ -201,6 +201,20 @@ test("a step is a person's for any one of: a secret, a hand-off, consent, or a s
   assert.equal(agentMayAnswer(ceremony(account), "constructor"), false);
 });
 
+test("a step that makes a secret beside something else is a person's, and so is one that makes what nobody declared", () => {
+  const making = (...establishes: string[]): Asking =>
+    ({
+      facts: { target: { secret: false }, key: { secret: true } },
+      operators: {
+        choose: { actor: "human", establishes, interface: account },
+      },
+    }) as unknown as Asking;
+  assert.equal(agentMayAnswer(making("target"), "choose"), true);
+  assert.equal(agentMayAnswer(making("target", "key"), "choose"), false);
+  assert.equal(agentMayAnswer(making("key", "target"), "choose"), false);
+  assert.equal(agentMayAnswer(making("target", "unknown"), "choose"), false);
+});
+
 let made = 0;
 const stepOf = (given: StepOptions) => {
   const answers: StepAnswer[] = [];
