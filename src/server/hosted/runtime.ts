@@ -56,6 +56,8 @@ export function hostedRunPolicy(policy: {
    * which issuer, their approval says.
    */
   kernelOAuth?: boolean;
+  /** The same for those whose person approves on another device. */
+  kernelDevice?: boolean;
 }) {
   const targets: Readonly<Record<string, (run: RunRecord) => boolean>> = {
     stripe: (run) => run.target === "self",
@@ -78,7 +80,10 @@ export function hostedRunPolicy(policy: {
       ? run.target === run.provider
       : run.profile === "oauth-authorization-code"
         ? policy.kernelOAuth === true
-        : Object.hasOwn(targets, run.provider) && targets[run.provider]!(run));
+        : run.profile === "oauth-device"
+          ? policy.kernelDevice === true
+          : Object.hasOwn(targets, run.provider) &&
+            targets[run.provider]!(run));
 }
 
 export async function createHostedRuntime(
@@ -105,6 +110,8 @@ export async function createHostedRuntime(
       kernelGitHub: z.enum(["0", "1"]).default("1"),
       /** Approved connectors on the kernel: "1" is on, "0" or unset is off. */
       kernelOAuth: z.enum(["0", "1"]).default("0"),
+      /** The same for approved connectors with device authorization. */
+      kernelDevice: z.enum(["0", "1"]).default("0"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({
@@ -123,6 +130,9 @@ export async function createHostedRuntime(
         : {}),
       ...(env.CEREMONY_KERNEL_OAUTH
         ? { kernelOAuth: env.CEREMONY_KERNEL_OAUTH }
+        : {}),
+      ...(env.CEREMONY_KERNEL_DEVICE
+        ? { kernelDevice: env.CEREMONY_KERNEL_DEVICE }
         : {}),
       ...(env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT
         ? { jiraSetupOwner: env.CEREMONY_JIRA_SETUP_OWNER_SUBJECT }
@@ -197,6 +207,7 @@ export async function createHostedRuntime(
     tenancy,
     ...(c.account ? { account: c.account } : {}),
     kernelOAuth: c.kernelOAuth === "1",
+    kernelDevice: c.kernelDevice === "1",
   });
   try {
     await store.migrate();
@@ -269,6 +280,9 @@ export async function createHostedRuntime(
       kernelGitHub: c.kernelGitHub === "1",
       ...(c.kernelOAuth === "1" && connectors
         ? { kernelOAuth: bindingProviders(connectors.runtime) }
+        : {}),
+      ...(c.kernelDevice === "1" && connectors
+        ? { kernelDevice: bindingProviders(connectors.runtime, "oauth-device") }
         : {}),
       ...(continuation ? { continuation } : {}),
       modelConfiguration: modelConfigurationFromEnvironment(env),

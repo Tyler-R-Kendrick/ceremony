@@ -941,8 +941,10 @@ No page here shows these runs yet.
 
 ## The device routes
 
-An embedded host that passes `kernelDevice` to `createGitHubRuntime` serves device
-authorization (RFC 8628) under `/api/v1/kernel/device/`. No other does.
+A deployment with `CEREMONY_KERNEL_DEVICE=1` serves device authorization (RFC 8628)
+under `/api/v1/kernel/device/`. It is off otherwise. The providers are the approved
+connectors whose operations need one device authorization profile. An embedded host
+passes `kernelDevice` to `createGitHubRuntime`.
 
 | Route                      | What it does                                                                                    |
 | -------------------------- | ----------------------------------------------------------------------------------------------- |
