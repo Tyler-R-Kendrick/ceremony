@@ -54,9 +54,17 @@ const claims = (seq: number): JournalEntry => ({ seq, kind: "claim", lease });
 async function hostOf(t: TestContext) {
   const backend = await onSqlite(t);
   let ahead = 0;
-  const store = around(backend.stores[0], async (name, call) =>
-    name === "now" ? Number(await call()) + ahead : call(),
-  );
+  let out: string | undefined;
+  const store = around(backend.stores[0], async (name, call) => {
+    if (name === out) throw new Error(`The store is out at ${name}`);
+    return name === "now" ? Number(await call()) + ahead : call();
+  });
+  const outbox = async () =>
+    (
+      await store.transaction((tx) =>
+        tx.list<{ status: string }>(tenant, "outbox"),
+      )
+    ).map(({ value }) => value);
   const owner = { tenant, runId, subjectId };
   const journal = storeJournal(store, owner);
   let calls = 0;
@@ -86,12 +94,11 @@ async function hostOf(t: TestContext) {
           ],
         ]),
       ),
+    /** From now on this call of a transaction fails, or none does. */
+    outAt: (name?: string) => void (out = name),
+    outbox,
     pending: async () =>
-      (
-        await store.transaction((tx) =>
-          tx.list<{ status: string }>(tenant, "outbox"),
-        )
-      ).filter(({ value }) => value.status === "pending").length,
+      (await outbox()).filter(({ status }) => status === "pending").length,
   };
 }
 
@@ -196,4 +203,50 @@ test("work that a caller has nobody woken for has an entry from the next caller 
   h.wait(LEASE_MS + 1);
   await h.pass(success);
   assert.equal(h.calls(), 1);
+});
+
+test("an entry that is not needed any more still says what it was about", async (t) => {
+  const h = await hostOf(t);
+  await h.journal.append(looks(0));
+  const [made] = await h.outbox();
+  assert.equal(made?.status, "pending");
+  await h.journal.append(asks(1));
+  assert.deepEqual(await h.outbox(), [{ ...made, status: "resolved" }]);
+});
+
+test("a store that is out when an entry is closed keeps nothing of the append", async (t) => {
+  const h = await hostOf(t);
+  await h.journal.append(looks(0));
+  const before = await h.outbox();
+  h.outAt("claim");
+  await assert.rejects(h.journal.append(asks(1)), /The store is out at claim/);
+  h.outAt();
+  assert.deepEqual(await h.journal.read(), [looks(0)]);
+  assert.deepEqual(await h.outbox(), before);
+  await h.journal.append(asks(1));
+  assert.equal(await h.pending(), 0);
+});
+
+test("a store that is out when a person answers is told to the caller", async (t) => {
+  const h = await hostOf(t);
+  await h.journal.append(asks(0));
+  const held = await h.hold();
+  h.outAt("put");
+  await assert.rejects(held.answering(), /The store is out at put/);
+  h.outAt();
+  assert.equal(await h.pending(), 0);
+  // The same caller may try again.
+  await held.answering();
+  assert.equal(await h.pending(), 1);
+  await held.release();
+});
+
+test("an answer to a run that names nobody leaves nothing in the outbox", async (t) => {
+  const h = await hostOf(t);
+  await h.silent.append(asks(0));
+  const held = await h.hold(h.silent);
+  await held.answering();
+  await held.journal.append(answers(1));
+  assert.deepEqual(await h.outbox(), []);
+  await held.release();
 });

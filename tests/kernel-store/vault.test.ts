@@ -131,6 +131,10 @@ for (const open of [onSqlite, onPostgres]) {
         Symbol("a"),
         () => 1,
         [undefined, 1],
+        // What JSON would drop without a word.
+        Object.assign([1, 2], { more: 3 }),
+        Object.assign([1, 2], { [Symbol("a")]: 3 }),
+        { one: 1, [Symbol("a")]: 3 },
         { deep: [{ at: new Date(0) }] },
         circle,
       ];
@@ -140,7 +144,12 @@ for (const open of [onSqlite, onPostgres]) {
         const version = await vault.version("token");
         const kept = await vault.put("token", value).then(
           () => true,
-          () => false,
+          (error: unknown) => {
+            assert.ok(error instanceof TypeError, String(error));
+            assert.match(error.message, /keeps only values that JSON has/);
+            assert.equal(error.cause, undefined);
+            return false;
+          },
         );
         const got = await vaultOf("others", two).get("token");
         if (kept) {
