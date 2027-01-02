@@ -149,9 +149,9 @@ try {
     await store.close();
   }
 
-  // BrokenNoGenerationCheck.cfg, index.ts:260: the old holder's fenced write
+  // BrokenNoGenerationCheck.cfg, index.ts:262: the old holder's fenced write
   // commits on the newer lease. Its heartbeat no longer does: the heartbeat
-  // UPDATE names the generation itself (index.ts:448-457).
+  // UPDATE names the generation itself (index.ts:450-459).
   {
     const store = sqlite(
       await variant(
@@ -181,7 +181,7 @@ try {
     await store.close();
   }
 
-  // BrokenNoGenerationBump.cfg, index.ts:416
+  // BrokenNoGenerationBump.cfg, index.ts:418
   {
     const store = sqlite(
       await variant(
@@ -208,7 +208,7 @@ try {
     await store.close();
   }
 
-  // BrokenClaimLiveLease.cfg, index.ts:416
+  // BrokenClaimLiveLease.cfg, index.ts:418
   {
     const store = sqlite(
       await variant(
@@ -229,7 +229,7 @@ try {
     await store.close();
   }
 
-  // BrokenNoExpiryCheck.cfg, index.ts:262
+  // BrokenNoExpiryCheck.cfg, index.ts:264
   {
     const store = sqlite(
       await variant(
@@ -253,7 +253,7 @@ try {
     await store.close();
   }
 
-  // BrokenNoRevisionCheck.cfg, index.ts:357
+  // BrokenNoRevisionCheck.cfg, index.ts:359
   {
     const store = sqlite(
       await variant(
@@ -354,7 +354,7 @@ try {
       );
     }
 
-    // BrokenNoRowLock.cfg, index.ts:243: a cancel lands inside the open
+    // BrokenNoRowLock.cfg, index.ts:245: a cancel lands inside the open
     // fenced transaction, and the transaction still commits.
     {
       const unlocked = await variant(

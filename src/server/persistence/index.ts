@@ -62,6 +62,8 @@ export const recordKinds = [
   "connector-oauth-registration",
   // The journal of one kernel run (src/kernel/store/journal.ts).
   "kernel-journal",
+  // The values of a kernel vault, one record each (src/kernel/store/vault.ts).
+  "kernel-vault",
 ] as const;
 export type RecordKind = (typeof recordKinds)[number];
 export type RecordKey = { tenant: string; kind: RecordKind; id: string };
