@@ -14,6 +14,7 @@ import {
   type ConnectorHttpHandler,
 } from "../connectors/commands/http.js";
 import type { GitHubRuntime } from "../github-runtime.js";
+import { KERNEL_DEVICE_PATH } from "../kernel/device-routes.js";
 import { KERNEL_OAUTH_PATH } from "../kernel/oauth-routes.js";
 import { KERNEL_GITHUB_PATH } from "../kernel/routes.js";
 import type { TeachingRuntime } from "../teaching-runtime.js";
@@ -120,6 +121,8 @@ export async function hostedHttp(
       return await runtime.kernelGitHub.http(request);
     if (runtime.kernelOAuth && path.startsWith(KERNEL_OAUTH_PATH))
       return await runtime.kernelOAuth.http(request);
+    if (runtime.kernelDevice && path.startsWith(KERNEL_DEVICE_PATH))
+      return await runtime.kernelDevice.http(request);
     // Also before the browser boundary, and for two distinct reasons. The
     // connector handler enforces its own boundary, bounded bodies and rate
     // limit, so wrapping it here would double-check its mutations; and its

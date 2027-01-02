@@ -54,9 +54,14 @@ import {
 } from "./commands.js";
 import type { ModelConfiguration } from "./agent/model.js";
 import {
+  createKernelDevice,
+  type KernelDeviceHost,
+} from "./kernel/device-routes.js";
+import {
   createKernelOAuth,
   type KernelOAuth,
   type KernelOAuthHost,
+  type KernelOAuthOptions,
 } from "./kernel/oauth-routes.js";
 import { createKernelGitHub, type KernelGitHub } from "./kernel/routes.js";
 import { wakesOf } from "./kernel/runs.js";
@@ -125,6 +130,8 @@ export interface GitHubRuntimeOptions {
    * needs no GitHub, and `authorize` is asked about every run.
    */
   kernelOAuth?: KernelOAuthHost;
+  /** The same for device authorization, under `/api/v1/kernel/device/`. */
+  kernelDevice?: KernelDeviceHost;
   modelConfiguration?: ModelConfiguration;
   browser?: AuthorizationBrowser;
   /**
@@ -212,6 +219,7 @@ export interface GitHubRuntimeOptions {
 export type GitHubRuntime = TeachingRuntime & {
   kernelGitHub?: KernelGitHub;
   kernelOAuth?: KernelOAuth;
+  kernelDevice?: KernelOAuth;
 };
 const escape = (text: string) =>
   text.replace(
@@ -628,21 +636,24 @@ export function createGitHubRuntime(
             : {}),
         })
       : undefined;
-  const { kernelOAuth: oauthHost } = options;
+  const kernelOAuthOptions = (host: KernelOAuthHost): KernelOAuthOptions => ({
+    store,
+    identity,
+    origin,
+    environment: options.environment,
+    provider: (actor, name) => host.provider(actor, name),
+    fetch: host.fetch ?? authoredFetch,
+    returnUrl: (runId) => returnUrl(runId, "kernelRun"),
+    // These runs are under no provider entry of the teaching runtime.
+    authorize: (actor, run, operationId) =>
+      options.authorize(actor, run, operationId),
+  });
   const kernelOAuth =
-    oauthHost &&
-    createKernelOAuth({
-      store,
-      identity,
-      origin,
-      environment: options.environment,
-      provider: (actor, name) => oauthHost.provider(actor, name),
-      fetch: oauthHost.fetch ?? authoredFetch,
-      returnUrl: (runId) => returnUrl(runId, "kernelRun"),
-      // These runs are under no provider entry of the teaching runtime.
-      authorize: (actor, run, operationId) =>
-        options.authorize(actor, run, operationId),
-    });
+    options.kernelOAuth &&
+    createKernelOAuth(kernelOAuthOptions(options.kernelOAuth));
+  const kernelDevice =
+    options.kernelDevice &&
+    createKernelDevice(kernelOAuthOptions(options.kernelDevice));
   const runtime = createTeachingRuntime({
     store,
     identity,
@@ -1472,7 +1483,7 @@ export function createGitHubRuntime(
       if (result.state !== "complete") break;
     }
   }
-  const families = [kernelGitHub, kernelOAuth].filter(
+  const families = [kernelGitHub, kernelOAuth, kernelDevice].filter(
     (family) => family !== undefined,
   );
   if (families.length === 0) return runtime;
@@ -1480,6 +1491,7 @@ export function createGitHubRuntime(
   return Object.assign(runtime, {
     ...(kernelGitHub ? { kernelGitHub } : {}),
     ...(kernelOAuth ? { kernelOAuth } : {}),
+    ...(kernelDevice ? { kernelDevice } : {}),
     // The two have different tasks, and one that fails does not stop the other.
     flushContinuations: async (actor: ActorContext) => {
       const passes = await Promise.allSettled([

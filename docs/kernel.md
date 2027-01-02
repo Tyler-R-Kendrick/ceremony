@@ -711,8 +711,11 @@ declares. `probes.ts` beside it asks GitHub what is true now, and `routes.ts`
 binds GitHub App access to a browser ([below](#the-github-routes)). `oauth.ts` has
 the steps of the authorization code flow, with
 `tests/contracts/kernel-oauth.test.ts` for its answers, and `oauth-routes.ts` binds
-it to a browser ([below](#the-oauth-routes)). GitHub user access is bound to no
-host, and no other flow to a live provider.
+it to a browser ([below](#the-oauth-routes)). `device.ts` and `device-routes.ts` do
+the same for device authorization ([below](#the-device-routes)), with
+`tests/contracts/kernel-device.test.ts`, and what the two share is in
+`oauth-runs.ts`. GitHub user access is bound to no host, and no other flow to a live
+provider.
 
 Every family in [the auth catalog](auth-catalog.md) has a declaration.
 `tests/kernel/flows.test.ts` states what each one promises: every ending and the
@@ -936,6 +939,48 @@ What is said of runs, sessions, actions, `authorize` and wake-ups
 
 No page here shows these runs yet.
 
+## The device routes
+
+An embedded host that passes `kernelDevice` to `createGitHubRuntime` serves device
+authorization (RFC 8628) under `/api/v1/kernel/device/`. No other does.
+
+| Route                      | What it does                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `POST runs`                | Takes `{ provider }`. Begins a run for it, or goes on with the one this session has open for it |
+| `GET runs/{runId}`         | Goes on with the run if it can, and answers the same                                            |
+| `POST runs/{runId}/answer` | Takes `{ requestId, action }` from a page, and answers the same                                 |
+
+What is said of clients, refresh tokens and what a person approved
+[of OAuth](#the-oauth-routes) holds here too, and what is written down of a refresh
+token is shared with those routes. Beyond that:
+
+- The open request shows the address and the code, in at most 160 characters. The
+  address has to be one with `https`, without a name or a password in it. A code that
+  cannot be shown so is shown to nobody, and the step fails.
+- Only a request asks the provider whether the person has approved: each of the three
+  asks once, if the provider may be asked by then. `wakeAt` of the run says when to ask
+  again. No timer asks, so an approval is found when the page is open or opened again.
+- The first time is one interval after the code was given. `slow_down` adds five
+  seconds to the interval. A poll without an answer doubles it up to a minute, and adds
+  five seconds from there. It never gets shorter. It is kept in the store, for each
+  code. A `Retry-After` is kept to as well, for a day at most.
+- One caller asks at a time, and the others are shown the code meanwhile. A poll that
+  ends nothing writes nothing to the run and spends none of its attempts.
+- An action that says the person is done asks the provider like the others do. One that
+  cancels ends the code here, and tokens that come for it later are dropped. They stay
+  live at the provider until they expire.
+- How a code ended is kept before the run is told, so a caller that dies in between
+  loses no tokens. It is kept until a request has taken it: where the deadline of one
+  passes meanwhile, the next request for the code is told, and an approval also goes to
+  the next run. One whose access token has expired by then is refreshed. After a caller
+  that died while it asked, the provider is asked again a minute later, or half a minute
+  after the interval where that is more. A code is for one session, and another session of the person that
+  has the approval by then goes on with it.
+- The deadline of the request, half an hour, says nothing about the code. The same code
+  is shown until the provider says that it is over.
+
+No page here shows these runs yet.
+
 ## The existing code
 
 The state machines already in the server are verified separately, as TLA+
@@ -947,10 +992,11 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel, but for the GitHub connection
   of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0`. An embedded host has
   that off unless it passes `kernelGitHub: true`.
-- The OAuth routes use no client that is a metadata document, since they serve
+- The OAuth and device routes use no client that is a metadata document, since they serve
   none, check no ID token, and offer no connector of an MCP server.
 - The journal of a run, its record and the `state` of its hand-offs stay in the
   store after the run is over, and so does the note that a code or a refresh token
-  was sent, with the refresh token that replaced it. Nothing deletes them.
+  was sent, with the refresh token that replaced it. Nothing deletes them. What is
+  known of a device code goes when it has ended, and stays where nobody asks again.
 - The harness keeps its journal in memory and sets a timer for `wakeAt`. It sets
   its own deadline on the two steps at GitHub.
