@@ -12,6 +12,7 @@ left behind. Each of these protocols has a model of its own here:
 | `told` | `Told.tla` | what a person is told of an access token that may have ended, or come since |
 | `poll` | `Poll.tla` | the polls for one device code, and how it ended |
 | `shared` | `Shared.tla` | the token that all runs of a tenant share, for which nobody approves |
+| `entered` | `Entered.tla` | what a person has entered, until the run is over |
 
     verification/kernel-tokens/check.sh
 
@@ -575,3 +576,155 @@ tenant has. TLC prints the same 10 ends (`SharedMeets.tla`, `MeetsShared`). Anot
 caller whose token must not replace the one there is, and one has a late caller that must not end
 the trade of the next one. They fail without the look of line 818, where line 357 puts without a
 comparison, and where line 328 of `runs.ts` ends any trade.
+
+## What a person has entered
+
+`Entered.tla` has one run that asks for a secret (an API key, or a name and a password), checks it with
+the provider, and is over. The secret is in the vault under its own name, and before that in what a
+caller stages to say how a step ended. Where the provider takes it, it becomes the `credential` of the
+person, in a vault of theirs, which is what they came for. But `abandon` hands the runner no vault but
+that of the run, and that one takes no `credential` (lines 215 to 219 of `credential-routes.ts`): it
+would be there for nobody (`kept`). Two callers bring an answer, ask for the run, begin another one
+where the host does not allow this one any more, or deliver a wake-up.
+
+| Rule | What it says | Result |
+| --- | --- | --- |
+| `NothingLeft` | Where no caller is at the run and no wake-up is left, nothing in the vault has the secret | Holds where one caller dies or is given up on, wherever that is, and where two die. Findings 3 and 6, which are closed, broke it |
+| `NothingLeftAtTheEnd`, `NothingLeftWhereOver`, `NothingLeftWhereAsked` | The same, only where nobody may go on with the run or it is over, only where it is over, and only where it may go on and is not over | Hold. The first two break without the repair of finding 3, the last two without that of finding 6 |
+| `OverIsClean` | A run whose record says that it is over has no secret under its own name | Holds |
+
+`NothingLeft` says more than was asked for: while the run waits for its person, no secret is
+left there either. "No wake-up is left" is what "once a lease is over" means for a caller that
+died: until then its wake-up is there.
+
+| Action | Code | Config without it |
+| --- | --- | --- |
+| `Answers`, `AsksFor`, `BeginsAnother` | the routes, and `ready` in `credential-routes.ts`, line 386 | |
+| `Delivers`, `DeliversLater` | `wake` in `runs.ts`, lines 779 to 804 | |
+| `Arms` | `held.answering`, line 1111 of `src/kernel/run.ts` | `BrokenEnteredAnswerWake` |
+| `Enlists`, `Puts` | lines 1112 and 1119 of `src/kernel/run.ts`, and `stage` in `src/kernel/store/vault.ts`: the lease and the change are one transaction | `BrokenEnteredFence`, `BrokenEnteredFenceOver` (the lease) |
+| `Ends`, `Sweeps`, `Applies`, `Unstages` | lines 1122 to 1154 of `src/kernel/run.ts`. `Applies` stores the `credential` in the vault that its caller has: that of `vaultOf`, or in `abandon` one that refuses it, line 218 of `credential-routes.ts` | `BrokenEnteredKeepsKey`, `BrokenEnteredKeepsAsks` (line 218) |
+| `Seeks` | line 1481 of `src/kernel/run.ts`, and the probe `credential`: a caller that finds none in its vault asks the person anew. The probe of `abandon` always fails, and so does the run then | |
+| `Writes` | an entry of the journal, with `wakeForWork` in the same transaction | `BrokenEnteredWorkWake` |
+| `DropsEntered`, `SaysOver` | `ended`, lines 162 to 165 of `credential-routes.ts` | `BrokenEnteredEndedDrops` |
+| `WakesAgain`, `Drops` | `abandon`, lines 229 to 235 of `credential-routes.ts` | `BrokenEnteredAgain` (line 229), `BrokenEnteredDrops` (`credential` in line 235, together with line 218). Line 233: `EnteredAgainTaken`, and `entered` in line 235: `EnteredDropsTaken`. Those two hold |
+
+`Enlists` reads and changes a list over its version until nothing came in between. `ended` finds the
+secret there only where the runner has not dropped it with the outcome of the check, so its config
+breaks only where a check ends in another way. What `sweep` drops (`Sweeps`) can be seen only after a
+caller was given up on, so it has no config of its own. A test has two callers stage an answer to one
+request, and fails without it.
+
+Without line 218 `Applies` stores a `credential` in the vault of the run once at most: the change is
+over the version of nothing that the vault of the person had, and a name that was dropped has another
+one. `Seeks` is one entry of the journal. In the code the runner of `abandon` asks its probe five times
+before the run has failed, and each entry it makes for that leaves the run to be woken.
+
+Nothing here needs that line 235 drops the `credential`, as none comes there (line 218). It is for what
+an earlier version of this code has left. `BrokenEnteredDrops` takes out both.
+
+Nothing here needs that line 235 drops `entered` (`EnteredDropsTaken`): where `abandon` brings the
+run to its end `ended` drops it, and where it loses the run a wake-up is left.
+
+Nothing here needs line 233, which has the run woken again where whoever gives it up has lost it. A
+delivery is claimed for half a lease (`deliverContinuations` in `src/server/commands.ts`, lines 1358 to
+1362) and before the run is. So a delivery that loses the run has lost its claim too: its entry stays,
+and comes again. Where the run was given up by a request, the entry is there that whoever was at work
+before has left. `EnteredAgainTaken` takes the line out and has a caller that dies and one that is given
+up on. It says so only for wake-ups that come through `deliverContinuations`.
+
+`Ends` keeps what the caller has staged where the entry that ended the step names it (`needed`,
+lines 1138 to 1143 of `src/kernel/run.ts`), and else drops it once the journal has moved on.
+
+A person whose answer finds the run in use tries again for five seconds. In the model that is
+one more request, for which `MaxStarts` has to leave room, or none. `EnteredMeets.tla` has it
+as a second try of the same request.
+
+Bounds: two callers, four requests or deliveries, two answers, one answer to come later, one death.
+What differs from that:
+
+| Config | |
+| --- | --- |
+| `ClosedStagedLate` | a caller that dies or is given up on |
+| `ClosedStagedLateOver`, `FindingStagedLateOver`, `BrokenEnteredFenceOver` | three requests, one caller that is given up on besides one that dies, and a host that does not allow the run again |
+| `EnteredAgainTaken` | one caller that dies and one that is given up on, one answer, and a host that does not allow the run again |
+| `FindingStagedLate`, `BrokenEnteredFence` | one answer, one caller that is given up on, and a host that does not allow the run again |
+| `ClosedKeyKept` | three callers, of which two die, and one answer |
+| `FindingKeyKept`, `BrokenEnteredKeepsKey` | three requests, one answer, two deaths, and a host that does not allow the run again |
+| `FindingKeyKeptAsks`, `BrokenEnteredKeepsAsks` | three callers, of which two die, three requests and one answer |
+
+Left out: a third caller, but for finding 6, an answer of the person that is no secret (it closes the
+request and brings nothing), a store that fails, a person who had a `credential` in this place before,
+and a vault that has no `stage` (`storeVault` has it; `verification/kernel/` has one that has none). The
+group takes two and a half minutes, with a minute and a quarter for `ClosedKeyKept`.
+
+### Finding 3, closed: a secret is staged by a caller that was given up on
+
+The path is that of `BrokenEnteredFence`, which has the code without the lease in `stage`.
+`entered.test.ts` and `tests/kernel-bind/credential-staged-late.test.ts` go there on the real routes.
+In `tests/kernel-bind/routes-staged-late.test.ts` the person comes back from an OAuth provider and from
+GitHub, whose answers are staged in the same way.
+
+1. A caller A has the answer of the person. It is on the list of those who stage one
+   (line 1100), and is held up there for longer than its lease.
+2. The wake-up for that answer comes. It finds a run that waits for its person and nothing
+   that is staged, and it is done.
+3. The configuration of the host changes, or the host does not allow the run any more.
+4. A goes on. `vault.stage` (line 1107) asks for the lease of the run in the transaction of the change.
+   Another caller has it or it is over, so nothing is staged, and A finds that it has lost the run.
+
+Without the lease A stages the answer in step 4, with the secret in it, and dies there, or leaves what
+it staged for whoever has the run now (`needed`, line 1126). No wake-up is left, and nobody may go on
+with the run. The secret stays until the same session asks for this connection again. Where another
+caller has taken an answer and ended the run in step 2, it stays for good: a run that is over is neither
+woken nor given up (`BrokenEnteredFenceOver`).
+
+`FindingStagedLate` and `FindingStagedLateOver` have the shortest ways there, and hold. `NothingLeft`
+holds where one caller dies or is given up on (`ClosedStagedLate`), and where one dies and another one
+is given up on (`ClosedStagedLateOver`).
+
+### Finding 6, closed: a key that the provider took stays in the vault of a run that was given up
+
+The path is that of `BrokenEnteredKeepsKey`, which has the code without line 218 of
+`credential-routes.ts`. `entered.test.ts` and `tests/kernel-bind/credential-given-up.test.ts` go there
+on the real routes. Two callers die in it, and nobody is held up.
+
+1. The provider takes what the person has entered. A caller A stages that, with the `credential` in
+   it, and dies before it has stored it for the person.
+2. The configuration of the host changes, or the host does not allow the run any more. The person
+   begins another run, or the wake-up comes, and a caller B gives the run up (`abandon`).
+3. The runner of B finds what is staged. The vault it was handed is that of the run, and it takes no
+   `credential` (line 218). What was entered goes, and then the stage.
+4. The run fails, as B may ask nobody whether the key is good, and the journal says that it is over.
+5. B dies before line 235. Nothing is left of the key.
+
+Without line 218 the `credential` is in the vault of the run from step 3 on, and only line 235 drops it.
+A run that is over is not woken, so the key stays until the same session begins a run for this
+connection again, under another configuration. Where B dies before step 4 and the host allows the run again by then, the wake-up has
+the run go on for its person. It asks them anew, and the key stays in the vault while it waits and after
+they answer (`BrokenEnteredKeepsAsks`). To drop it in `ended` too (line 163) would not be enough for
+that: no run ends there before the person is asked again.
+
+`FindingKeyKept` and `FindingKeyKeptAsks` have the shortest ways there, and hold. `NothingLeft` holds
+where two callers die and a third one comes (`ClosedKeyKept`).
+
+### Against the code
+
+`entered.test.ts` has a person enter a key at the real routes, where the provider takes it or does
+not allow it, so the run is over then. A name and a password have the same routes. A second request
+meets that one, as in `refresh.test.ts`. The end is whether the secret is there under its own name,
+whether it is in the vault of the run as `credential` (`kept`), whether it is staged, whether the
+run is over, and whether a wake-up is left. TLC prints the same ends (`EnteredMeets.tla`).
+
+| Config | The provider | The second request | Ends |
+| --- | --- | --- | --- |
+| `MeetsEntered` | does not allow it | asks for the run | 10 |
+| `MeetsAbandoned` | does not allow it | begins another run, under another configuration | 12 |
+| `MeetsTaken` | takes it | asks for the run | 10 |
+| `MeetsTakenAbandoned` | takes it | begins another run, under another configuration | 12 |
+
+The first two fail without line 163 of `credential-routes.ts`, the second and the fourth without line
+229. Two tests go on until every wake-up has come. One has the path of `BrokenEnteredAgain`: a run is
+given up while its caller is alive, and that caller dies later. It fails without line 229. In the other
+a caller dies with the answer staged, and the delivery of the last wake-up gives the run up, is held up
+after each of its steps, and loses the run there. It passes without line 233 too, as the model says.

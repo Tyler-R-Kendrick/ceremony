@@ -11,7 +11,7 @@
 # Exit 0: every config did what is recorded, and the code does what the models
 # say.  Exit 1: something changed.  Exit 2: there is no such group.
 set -u
-groups='refresh told poll shared'
+groups='refresh told poll shared entered'
 group=${1:-all}
 case " all $groups " in
   *" $group "*) ;;
@@ -128,6 +128,27 @@ shared|Shared|BrokenSharedUnlockMine|OneAsksOfThose|broken variant: a late calle
 shared|Shared|BrokenSharedTakeOver|LaterWhileOut|broken variant: the trade of a caller that died is not taken over
 shared|Shared|ReachTaken|NeverTaken|reached: two runs have one token
 shared|Shared|ReachTakenAfter|NeverTakenOver|reached: a run asks after the one that asked has died
+entered|Entered|Entered|holds|two answers, a check, wake-ups, a host that takes the run back and allows it again, and a caller that dies
+entered|Entered|ClosedStagedLate|holds|the same, where a caller dies, or is given up on and lives
+entered|Entered|ClosedStagedLateOver|holds|... also where both happen
+entered|Entered|ClosedKeyKept|holds|... and where two callers die and a third one comes
+entered|Entered|FindingStagedLate|holds|finding 3, closed: a caller that was given up on is about to stage a secret after the run was woken, and the host has other plans by then
+entered|Entered|FindingStagedLateOver|holds|finding 3, closed: ... or somebody else has brought the run to its end
+entered|Entered|FindingKeyKept|holds|finding 6, closed: a caller dies with a key that the provider took, and so does the one that gives the run up
+entered|Entered|FindingKeyKeptAsks|holds|finding 6, closed: ... and the run is allowed again and asks its person anew
+entered|Entered|BrokenEnteredAnswerWake|NothingLeft|broken variant: a run is not woken where the caller with an answer dies
+entered|Entered|BrokenEnteredWorkWake|NothingLeft|broken variant: a run is not woken where the caller at work dies
+entered|Entered|BrokenEnteredAgain|NothingLeft|broken variant: a run that is given up and found busy is not woken again
+entered|Entered|BrokenEnteredFence|NothingLeftAtTheEnd|broken variant: a caller stages an answer and is not asked whether it has the run, which is finding 3
+entered|Entered|BrokenEnteredFenceOver|NothingLeftWhereOver|broken variant: ... where somebody else has brought the run to its end
+entered|Entered|BrokenEnteredKeepsKey|NothingLeftWhereOver|broken variant: who gives a run up stores the key that the provider took, which is finding 6
+entered|Entered|BrokenEnteredKeepsAsks|NothingLeftWhereAsked|broken variant: ... where the run asks its person again
+entered|Entered|BrokenEnteredDrops|NothingLeft|broken variant: ... and leaves it, so that one death is enough
+entered|Entered|EnteredAgainTaken|holds|without the line that has it woken again where whoever gives it up has lost it: no rule needs that
+entered|Entered|EnteredDropsTaken|holds|without the line that has whoever gives a run up drop what was entered: no rule needs that
+entered|Entered|BrokenEnteredEndedDrops|OverIsClean|broken variant: a run is over without a look at what was entered
+entered|Entered|ReachAdopted|NeverAdopted|reached: a caller goes on with what one that died has staged
+entered|Entered|ReachAbandonedBusy|NeverAbandonedBusy|reached: a run that is given up is in use
 '
 
 status=0
