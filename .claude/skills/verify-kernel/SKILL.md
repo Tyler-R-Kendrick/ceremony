@@ -14,7 +14,7 @@ If it breaks, a person gets two apps, two orders or two mails for one consent, i
 | Model | What it has | Rules |
 | --- | --- | --- |
 | `Leases.tla` | Several callers, a journal with no lease of its own | `OneStepOut`, `OneOwner`, `OneHandInVault`, `VaultFollowsJournal` |
-| `Held.tla` | Several processes, the lease of the run in the store | `HolderCalls`, `OneStepOut`, `HolderWrites`, `VaultFollowsJournal` |
+| `Held.tla` | Several processes, the lease of the run in the store | `HolderCalls`, `OneStepOut`, `HolderWrites`, `HolderStages`, `VaultFollowsJournal` |
 | `Stages.tla` | What is staged under no lease: a person's answer, a value found missing | `NothingLeft`, `NamedIsThere` |
 | `Wakes.tla` | Entries in the outbox and the passes that deliver them | `NotStranded`, `OldIsLeft`, `OverIsLeft`, `PassCloses`, `Woken`, `AnswerWoken`, `WorkClosed`, `AnswerClosed`, `NothingKept` |
 | `Custody.tla` | Values that go missing, facts that go, callers that die | `OneEffect`, `NeverBlank`, `ReportsBelieved`, `Ends`, `NeverLapsed` |
@@ -45,6 +45,7 @@ Yes, if it changes any of these:
 | `src/kernel/run.ts`: `inCustody`, `together`, `probe`, `settle`, `unseen`, `isInterrupted`, `resumes` and the `over` entry; `src/kernel/policy.ts`: `decide`, `absorb`, `learn`, `reportStale` | `Custody.tla` |
 | `src/kernel/store/journal.ts`: `append`, `hold`, `renew`, `beat`, `release` | `Held.tla`; `append` also `Leases.tla` and `Wakes.tla` |
 | `src/kernel/store/vault.ts`: a change over a version | `Leases.tla` |
+| `src/kernel/store/vault.ts`: `stage`, and `StoreLease` in `journal.ts` | `Held.tla` |
 | `src/kernel/store/wakes.ts`, `workWith`, `answering` and `ended` in `journal.ts`, `ended` of `journalOf` in `src/server/kernel/credential-routes.ts`, `deliverContinuations` in `src/server/commands.ts` | `Wakes.tla` |
 | `src/kernel/model.ts`, `plan.ts`, `policy.ts`, `tla.ts`, `src/kernel/flows/` | The second checker |
 
@@ -53,10 +54,10 @@ It also does if it adds, anywhere: a write to the journal, a vault key that star
 To see what changed since the models were last confirmed:
 
 ```sh
-git diff 8c5e3baf793917d3192431731219d90d6c244328 -- src/kernel/run.ts src/kernel/store src/kernel/policy.ts src/kernel/model.ts src/kernel/plan.ts src/kernel/tla.ts src/server/commands.ts src/server/kernel/credential-routes.ts
+git diff b21530c8142aa36b85fa80513eb83bfca9c28a00 -- src/kernel/run.ts src/kernel/store src/kernel/policy.ts src/kernel/model.ts src/kernel/plan.ts src/kernel/tla.ts src/server/commands.ts src/server/kernel/credential-routes.ts
 ```
 
-If git does not know that commit, compare single files with what they were then: `git diff <blob> HEAD:<path>`, with `183c35d6ae37e90f2097db5cb8a1bfdcd8232ae2` for `src/kernel/run.ts`, `5bff1e303108edc036cefc030f9c4bd42c151857` for `store/journal.ts`, `741d9f6000e3400f733257102e29a5c1482540de` for `store/wakes.ts` and `cf1c04a93a66641b33e33993172c721f8f1367ee` for `store/vault.ts`.
+If git does not know that commit, compare single files with what they were then: `git diff <blob> HEAD:<path>`, with `1fadec36cc8213100a3c0ff6027ebd4a3b252942` for `src/kernel/run.ts`, `35531d2072cc0aba690cd345b19b965bb30bc37a` for `store/journal.ts`, `741d9f6000e3400f733257102e29a5c1482540de` for `store/wakes.ts` and `12afd5fb1d32e28a61dae7c2911e18d6d861f6ec` for `store/vault.ts`.
 
 Types, comments, messages, a new kind of record and what a page looks like do not touch the models. The store's own claim, `cancel` and `heartbeat` are taken as given: they are checked by the `verify-persistence` skill. A changed flow only needs the second checker; for the GitHub flow use `verify-connect-github` too.
 
@@ -72,7 +73,7 @@ It needs Java 11 or later and `node_modules`. It took 32 minutes with `JOBS=2` o
 verification/tlc.sh kernel Leases BrokenNoStartCheck
 ```
 
-The words are the folder, the model and the config. A `Broken*`, `Reach*` or `Custody*` config takes seconds; `BrokenNoClaim`, `BrokenNoLookAgain` and `BrokenNoCompare` take one or two minutes. Of those that hold, `Leases`, `LateVaultWrite` and `Held` take two minutes each, `LeasesLong`, `HeldLong` and `StagesLost` under one, `WakesCallerDies` five, `WakesCaller` thirteen and `Wakes` nineteen. Before you hand off, run the whole script.
+The words are the folder, the model and the config. A `Broken*`, `Reach*` or `Custody*` config takes seconds; `BrokenNoClaim`, `BrokenNoLookAgain` and `BrokenNoCompare` take one or two minutes. Of those that hold, `Leases`, `LateVaultWrite`, `Held` and `HeldOwnVault` take one to two minutes each, `LeasesLong`, `HeldLong` and `StagesLost` under one, `WakesCallerDies` five, `WakesCaller` thirteen and `Wakes` nineteen. Before you hand off, run the whole script.
 
 It prints one line for each config, then the tests of the comparison, the rows of the second checker and the tests of the CI job list:
 
@@ -99,6 +100,7 @@ Each switch of the models stands for one check in the code. The last column name
 | The version a vault compares | `BrokenNoCompare`, `VaultFollowsJournal` | `tests/kernel/store-compare` (memory), `tests/kernel-store/vault` (store) |
 | The place an entry is written for, in `append` | `BrokenNoRevision`, `OneStepOut` | `tests/kernel-store/journal` |
 | `FenceAppend`: `assertFence` in `append` | `BrokenHeldNoFence`, `HolderWrites` | `tests/kernel-store/held` |
+| `FenceStage`: `lease.assertIn(tx)` in `stage` | `BrokenHeldStagesLate`, `HolderStages` | `tests/kernel-store/staged-late`, `vault-stage`, `tests/kernel-bind/credential-staged-late` |
 | `RenewFirst`: `held.renew()` before a call | `BrokenHeldNoRenew`, `HolderCalls` | `tests/kernel/store-held`, `tests/kernel-store/held`, `lease` |
 | `RenewWhole`: `beat()` in `renew` | `BrokenHeldRenewsNothing`, `HolderCalls` | `tests/kernel-store/held` |
 | `AgeCheck`: `performance.now()` around it | `BrokenHeldNoAgeCheck`, `HolderCalls` | `tests/kernel-store/held` |
@@ -194,7 +196,7 @@ Then run `verification/kernel/check.sh`.
 | Check | Covers |
 | --- | --- |
 | `Leases`, `LeasesLong`, `LateVaultWrite` | `src/kernel/run.ts` on a journal with no lease of its own; `append` and the vaults' comparison |
-| `Held`, `HeldLong` | The same on `storeJournal`: `hold`, `append`, `renew`, `release` |
+| `Held`, `HeldLong`, `HeldOwnVault` | The same on `storeJournal`: `hold`, `append`, `renew`, `release`; `stage` of `storeVault`, and a vault without it |
 | `Stages`, `StagesLost` | `enlist`, `delist`, `sweep`, `sweepLost`, `commit` in `run.ts` |
 | `Wakes`, `WakesCaller`, `WakesCallerDies` | `src/kernel/store/wakes.ts`, its callers in `journal.ts` and `run.ts`, `deliverContinuations`, `journalOf` in `credential-routes.ts` |
 | `Custody`, `CustodyUnfindable`, `CustodyDies`, `CustodyUnfindableDies` | `inCustody`, `probe`, `unseen`, `isInterrupted` and the `over` entry in `run.ts`; `decide` and `learn` in `policy.ts` |
@@ -206,7 +208,7 @@ Not covered: what each model's "Left out" and limits in the README name; anythin
 
 ## Sync commit
 
-`8c5e3baf793917d3192431731219d90d6c244328`
+`b21530c8142aa36b85fa80513eb83bfca9c28a00`
 
 At this commit every action of the five models was compared with the function it names, and `check.sh` exited 0.
 

@@ -36,8 +36,10 @@ Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after it
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
 Leases|ReachLeaseRefusedChange|NeverRefusedChange|reached: a late vault change is refused, as its version is gone
 Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
-Held|Held|holds|the four rules for a lease the store has, three callers
+Held|Held|holds|the five rules for a lease the store has, three callers
 Held|HeldLong|holds|the same, two callers on longer runs
+Held|HeldOwnVault|holds|the first four rules, with a vault that has no `stage`
+Held|BrokenHeldStagesLate|HolderStages|broken variant: a change is staged by a caller that has lost the run
 Held|BrokenHeldNoFence|HolderWrites|broken variant: an entry is taken from a caller whose lease is over
 Held|BrokenHeldNoRenew|HolderCalls|broken variant: a caller makes its call and does not ask if the run is still its own
 Held|BrokenHeldRenewsNothing|HolderCalls|broken variant: before its call a caller asks if the lease runs and does not renew it
