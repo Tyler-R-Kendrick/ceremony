@@ -23,7 +23,7 @@ import {
 } from "../../kernel/index.js";
 import { storeJournal, WAKE_TASK, wakeRuns } from "../../kernel/store/index.js";
 import { keptOf } from "../../kernel/store/journal.js";
-import { agentMayAnswer, type Asking } from "../../kernel/ui/agent.js";
+import { type Asking } from "../../kernel/ui/agent.js";
 import {
   assertRequestBoundary,
   boundedJson,
@@ -377,10 +377,9 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
               request: {
                 ...status.request,
                 longest: longestOf(status.request.shows),
-                agentAnswers: agentMayAnswer(
-                  family.flow,
-                  status.request.operator,
-                ),
+                // An agent on the page answers over the person's own session, so
+                // nothing here could tell or record that it was not the person.
+                agentAnswers: false,
               },
             }
           : {}),

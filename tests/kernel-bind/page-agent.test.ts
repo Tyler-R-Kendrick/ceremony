@@ -1,7 +1,6 @@
 /**
- * What the page is told of an agent. The host works out from the declaration
- * which open requests an agent may answer: the account, and neither of the
- * steps a person takes at GitHub.
+ * What the page is told of an agent: it may answer no request. Its answer would
+ * come over the person's session, and the host could not tell the two apart.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -10,13 +9,13 @@ import { ACCOUNT, asked, open, RUNS, type State, withApp } from "./host.js";
 const agentAnswers = (state: State, operator: string): unknown =>
   (asked(state, operator) as { agentAnswers?: unknown }).agentAnswers;
 
-test("an open request says that an agent may name the account and may not make the app", async (t) => {
+test("an open request says that an agent may not name the account or make the app", async (t) => {
   const browser = open(t, {
     expectedAccount: undefined,
     allowTarget: async () => true,
   } as object).as();
   const first = await browser.begin();
-  assert.equal(agentAnswers(first, "chooseTarget"), true);
+  assert.equal(agentAnswers(first, "chooseTarget"), false);
   const { requestId } = asked(first, "chooseTarget");
   const named = await browser.post(`${RUNS}/${first.runId}/answer`, {
     requestId,

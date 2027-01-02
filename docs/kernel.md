@@ -974,8 +974,9 @@ in `examples/web` shows it for the services that `/api/config` names in
   phone the connection has the whole width of its drawer. In a narrower one the
   texts still get their lines.
 - The host answers each open request with `longest`, the bound of each value it
-  shows, which the layout needs, and with `agentAnswers`: an agent on the page may
-  name the account, and may not make or install the app.
+  shows, which the layout needs, and with `agentAnswers`, which is always `false`: an
+  agent on the page answers over the person's session, and the host could not tell
+  its answer from theirs.
 - The page asks when a person does something and at the moment the host has named
   (`wakeAt`), and not otherwise. It reckons that moment from the `Date` of the
   host's answer, so a computer whose clock is wrong does not ask too soon. A run
