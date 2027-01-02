@@ -99,7 +99,7 @@ Expire ==
     /\ holder' = NoOne
     /\ UNCHANGED <<log, staged, key, ver, pc, known, cur>>
 
-\* proceed: `entries = await journal.read()`, refused to who holds no lease.
+\* proceed: `entries = (await journal.read()).slice()`, refused to who holds no lease.
 Read(c) ==
     /\ pc[c] = "read"
     /\ IF Holds(c)

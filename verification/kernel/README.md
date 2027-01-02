@@ -30,7 +30,7 @@ one step makes it, another uses it and may report it bad, which drops it.
 
 | Action                             | Code in `run.ts`                                                            |
 | ---------------------------------- | --------------------------------------------------------------------------- |
-| `Read`, `LookForDue`, `LeaseCheck` | the start of `advance`: `journal.read()`, `due`, `out` and `releasedKey`     |
+| `Read`, `LookForDue`, `LeaseCheck` | the start of `proceed`: `journal.read()`, `due`, `out` and `releasedKey`     |
 | `ClaimDue`, `Again`                | `if (due !== undefined)` in `drive`: the claim, then the stage read once more |
 | `Apply`, `Unstage`                 | `apply`: the change over the version the stage names; the stage dropped       |
 | `Relook`, `Confirm`, `Store`       | `apply`: `while (made && !done)`, for a value refused that was just made      |
@@ -40,7 +40,7 @@ one step makes it, another uses it and may report it bad, which drops it.
 | `Decide`, `BeginStep`, `Call`, `Reply` | the main loop: `decide` and the version `inCustody` reads; the `begin` entry; `starts(mine, now())` and the adapter's call; its reply |
 | `LengthCheck`, `Stage`, `Commit`, `Conflict` | `commit`                                                           |
 | `Takes`, `Write`                   | `append` in `src/kernel/store/journal.ts`: one transaction that looks, compares and replaces the record; `memoryJournal` does the same in one turn |
-| `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `advance`; a process that stops                    |
+| `Fail`, `FailAfterCommit`, `Die`   | the `catch` at the end of `proceed`; a process that stops                    |
 
 | Variable                   | Code                                                       |
 | -------------------------- | ---------------------------------------------------------- |
@@ -159,7 +159,7 @@ lists them there. A process here is one call of `advance`.
 
 | Action                                        | Code in `run.ts`                                              |
 | --------------------------------------------- | ------------------------------------------------------------- |
-| `Read`, `ClaimDue`, `Apply`                   | the start of `advance`; `if (due !== undefined)`; `apply`      |
+| `Read`, `ClaimDue`, `Apply`                   | the start of `proceed`; `if (due !== undefined)`; `apply`      |
 | `SweepLook`, `SweepDrop`, `SweepList`         | `sweep`                                                       |
 | `SweepLost`                                   | `sweepLost`                                                   |
 | `Pending`                                     | `if (mind.pending !== null)`, for a person's step             |
@@ -498,3 +498,6 @@ while a value is missing, and a page shows the values that were found though the
 vault drops one before it opens. `tests/kernel/world.ts` drops values at random
 in every scripted run. When `run.ts` changes in one of the places in the
 tables, change the model first to match, then run `check.sh`.
+
+`.claude/skills/verify-kernel/SKILL.md` says how to keep the models in step with
+the code, and the commit at which the two were last compared.
