@@ -1,0 +1,43 @@
+---
+title: "Connect GitHub: the runs behind the routes"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: you
+    lg1: ceremony
+    lg2: connected
+    lg3: failed
+  }
+  class lg0 blue
+  class lg1 yellow
+  class lg2 teal
+  class lg3 pink
+  s0: Nothing begun
+  s1: You are asked to create a GitHub App
+  s2: The run has failed
+  s3: Your app is at GitHub, and its code is not traded
+  s4: The code is being traded for the app
+  s5: The app is kept
+  s6: You are asked to install the app
+  s7: The app is installed, and the run does not know
+  s8: Connected
+  [*] --> s0
+  s0 --> s1: you begin, and a run is made
+  s1 --> s2: GitHub is silent
+  s2 --> s1: you begin, and a run is made
+  s1 --> s3: you create the app at GitHub
+  s3 --> s4: the run goes on with the code
+  s4 --> s5: the app is stored
+  s4 --> s3: GitHub is silent
+  s5 --> s6: the run writes down that it has the app
+  s6 --> s7: you install the app at GitHub
+  s7 --> s8: you come back, and GitHub confirms it
+  class s0 blue
+  class s1 blue
+  class s2 pink
+  class s3 yellow
+  class s4 yellow
+  class s5 yellow
+  class s6 blue
+  class s7 blue
+  class s8 teal

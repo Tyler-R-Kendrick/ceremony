@@ -16,10 +16,12 @@ if [ -z "$jar" ]; then
   jar=$cache/tla2tools-$version.jar
   if [ ! -f "$jar" ]; then
     mkdir -p "$cache"
-    curl -fsSL -o "$jar.part" \
+    # Runs that start at once each have a file of their own to download to.
+    part=$(mktemp "$jar.XXXXXX")
+    curl -fsSL -o "$part" \
       "https://github.com/tlaplus/tlaplus/releases/download/v$version/tla2tools.jar"
-    echo "$sum  $jar.part" | sha256sum -c - >/dev/null
-    mv "$jar.part" "$jar"
+    echo "$sum  $part" | sha256sum -c - >/dev/null
+    mv "$part" "$jar"
   fi
 fi
 # TLC unpacks its standard modules into Java's temp folder, so each run gets
