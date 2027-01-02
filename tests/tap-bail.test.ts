@@ -114,3 +114,24 @@ test("a hung test with no failure before it is bounded by the runner's own timeo
     child.kill();
   }
 });
+
+test("a runner made to exit compiles nothing on a background thread, which could keep it from exiting", () => {
+  // `--test-force-exit` ends a file with `process.exit()`, and in Node 24 that
+  // can wait for ever: the main thread joins a compiler thread, and the
+  // compiler thread waits for a garbage collection that only the main thread
+  // can run (nodejs/node#64274). All tests have passed by then, so
+  // `--test-timeout` ends nothing, and the file holds the dry run until its
+  // limit. A mutant that meets it is counted as killed by a timeout.
+  //
+  // It is too rare to be waited for here, so this reads the flags. Remove them
+  // when every Node 24 that `.nvmrc` may choose has the fix.
+  const { tap } = JSON.parse(
+    readFileSync(new URL("../stryker.config.json", import.meta.url), "utf8"),
+  ) as { tap: { nodeArgs: string[] } };
+  assert.ok(tap.nodeArgs.includes("--test-force-exit"));
+  for (const flag of [
+    "--no-concurrent-sparkplug",
+    "--no-concurrent-recompilation",
+  ])
+    assert.ok(tap.nodeArgs.includes(flag), `${flag} is missing`);
+});

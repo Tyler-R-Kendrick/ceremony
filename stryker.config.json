@@ -13,6 +13,8 @@
       "tests/contracts/*.test.ts"
     ],
     "nodeArgs": [
+      "--no-concurrent-sparkplug",
+      "--no-concurrent-recompilation",
       "--import",
       "tsx",
       "--test",

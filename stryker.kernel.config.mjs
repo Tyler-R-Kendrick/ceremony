@@ -173,10 +173,13 @@ export default {
     ],
     // Forced to exit, Node sometimes drops the end of what the tests said, and
     // Stryker takes a file that passed for one that failed. Nothing here holds
-    // a process open.
+    // a process open. The compilers it stops are stopped for a forced exit only.
     nodeArgs: [
       "--no-experimental-webstorage",
-      ...base.tap.nodeArgs.filter((arg) => arg !== "--test-force-exit"),
+      ...base.tap.nodeArgs.filter(
+        (arg) =>
+          arg !== "--test-force-exit" && !arg.startsWith("--no-concurrent-"),
+      ),
     ],
   },
   thresholds: { high: 90, low: 80, break: 80 },
