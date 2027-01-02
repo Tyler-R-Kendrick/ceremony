@@ -1746,12 +1746,7 @@ export class ConnectorCommandService {
       // reference of its own says so.
       if (!handoff.settled() && !result.handoffSettled)
         await port(() =>
-          handoff.port.complete(
-            handoff.handoffRef,
-            handoff.generation,
-            state,
-            handoff.attempt,
-          ),
+          handoff.port.complete(handoff.handoffRef, handoff.generation, state),
         );
       // A handoff is settled once, so the connection shows the state the
       // store holds, even if the adapter's answer names another.

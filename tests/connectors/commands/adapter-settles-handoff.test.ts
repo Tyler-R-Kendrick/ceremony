@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type {
   AdapterCallContext,
   CompletionInput,
@@ -55,7 +56,11 @@ const store = (ctx: AdapterCallContext) =>
     { access_token: "dummy-access-token" },
   );
 
-async function hostAdapter(t: TestContext, complete: Complete) {
+async function hostAdapter(
+  t: TestContext,
+  complete: Complete,
+  options: { kind?: "input-required"; callTimeoutMs?: number } = {},
+) {
   /** A reference to the port that did not come through the call context. */
   const own = {} as { handoffs: HandoffPort };
   const adapter: ConnectorAdapter = {
@@ -73,13 +78,19 @@ async function hostAdapter(t: TestContext, complete: Complete) {
     capabilities: () => [],
     authorize: async (ctx) => ({
       kind: "handoff",
-      handoff: proposal(ctx, "host.sign-in"),
+      handoff: {
+        ...proposal(ctx, "host.sign-in"),
+        ...(options.kind ? { kind: options.kind } : {}),
+      },
     }),
     complete: (ctx, input) => complete(ctx, input, own),
   };
   const rig = await providerRig(t, {
     adapter,
     origin: ORIGIN,
+    ...(options.callTimeoutMs === undefined
+      ? {}
+      : { callTimeoutMs: options.callTimeoutMs }),
     binding: runtimeBindingSchema.parse({
       bindingRef: "binding:host-1",
       definitionRef: "definition:host",
@@ -291,6 +302,50 @@ for (const way of ["callback", "poll"] as const) {
     assert.equal((await host.rig.handoff(host.handoffRef)).state, "completed");
   });
 }
+
+test("a submission whose claim has passed to another cannot settle the hand-off through its adapter", async (t) => {
+  const host = await hostAdapter(
+    t,
+    async (ctx, _input, own) => {
+      // The run outlives its claim (twice the call timeout), and another
+      // submission claims the hand-off meanwhile.
+      await sleep(150);
+      assert.equal(
+        await own.handoffs.claim(
+          ctx.handoff!.handoffRef,
+          ctx.generation,
+          "b".repeat(64),
+          "attempt-of-another",
+          60_000,
+        ),
+        "claimed",
+      );
+      await settle(ctx, "completed");
+      return { state: "complete", claims: [], credentialRef: await store(ctx) };
+    },
+    { kind: "input-required", callTimeoutMs: 50 },
+  );
+  const before = await host.rig.record(host.connectionRef);
+  await assert.rejects(
+    host.rig.service.provideInput(
+      host.rig.person,
+      host.connectionRef,
+      host.handoffRef,
+      { value: "first" },
+    ),
+    (error: unknown) =>
+      error instanceof ConnectorError && error.code === "conflict",
+  );
+  assert.equal(
+    (await host.rig.handoff(host.handoffRef)).state,
+    "issued",
+    "the hand-off is still there for the submission that holds it",
+  );
+  const after = await host.rig.record(host.connectionRef);
+  assert.equal(after.lifecycle, before.lifecycle);
+  assert.equal(after.handoff?.state, "issued");
+  assert.deepEqual(host.rig.stored, []);
+});
 
 /*
  * The same with an adapter of the product: the Vercel account sign-in settles
