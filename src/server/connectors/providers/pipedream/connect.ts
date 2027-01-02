@@ -269,6 +269,7 @@ export async function pipedreamAuthorize(
       // The routing index holds a digest, not the token: correlation needs to
       // recognise a completion, not to be able to complete one.
       correlationKey: sha256Hex(data.token),
+      returnStateDigest: sha256Hex(state),
       private: {
         connectToken: data.token,
         connectLinkUrl: link,

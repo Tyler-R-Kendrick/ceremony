@@ -86,6 +86,12 @@ export type HandoffIssue = {
   intent: string;
   /** External correlation (OAuth state, broker session id) used to route a completion back. */
   correlationKey?: string;
+  /**
+   * SHA-256 (hex) of the `state` in the return URL, when `correlationKey` is
+   * another value (a broker's request id): the browser's return names only the
+   * state. A digest, so the one-use state itself stays in `private`.
+   */
+  returnStateDigest?: string;
   /** Protected transient material: destination URL, PKCE verifier, widget token, device code. */
   private: Record<string, string>;
 };
@@ -110,10 +116,14 @@ export interface HandoffPort {
     actor: ActorContext,
     handoffRef: HandoffRef,
   ): Promise<HandoffRecord | undefined>;
-  /** Routes an external completion by its correlation key within one tenant; grants nothing. */
+  /**
+   * Routes an external completion within one tenant, by the correlation key
+   * the handoff was issued with or by the return state whose digest it holds;
+   * grants nothing.
+   */
   resolveCorrelation(
     tenantId: string,
-    correlationKey: string,
+    correlation: string,
   ): Promise<HandoffRecord | undefined>;
   /**
    * One-use completion fenced by generation; a stale or repeated completion is

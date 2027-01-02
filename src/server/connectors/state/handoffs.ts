@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ConnectorHandoffSummary } from "../../../core/connectors/index.js";
 import type {
@@ -17,6 +18,7 @@ import {
   withoutClaim,
 } from "./handoff-claims.js";
 import {
+  correlationRows,
   dropCorrelation,
   pending,
   settlePendingHandoffs,
@@ -40,6 +42,7 @@ import {
   correlationKey,
   handoffKey,
   handoffPointerKey,
+  returnStateKey,
 } from "./keys.js";
 import {
   correlationIndexSchema,
@@ -150,8 +153,7 @@ export function createHandoffPort(
           state: "issued",
           issuedAt: at,
         });
-        if (issue.correlationKey !== undefined) {
-          const key = correlationKey(actor.tenantId, issue.correlationKey);
+        for (const key of correlationRows(actor.tenantId, issue)) {
           const existing = await readRecord(tx, key, correlationIndexSchema);
           if (existing) {
             const owner = await readRecord(
@@ -167,25 +169,16 @@ export function createHandoffPort(
               throw new ConnectorError("conflict", {
                 detail: "handoff.correlation-in-use",
               });
-            await tx.put(
-              key,
-              {
-                schemaVersion: SCHEMA_VERSION,
-                handoffRef,
-                expiresAt: issue.expiresAt,
-              },
-              existing.revision,
-            );
-          } else
-            await tx.put(
-              key,
-              {
-                schemaVersion: SCHEMA_VERSION,
-                handoffRef,
-                expiresAt: issue.expiresAt,
-              },
-              null,
-            );
+          }
+          await tx.put(
+            key,
+            {
+              schemaVersion: SCHEMA_VERSION,
+              handoffRef,
+              expiresAt: issue.expiresAt,
+            },
+            existing?.revision ?? null,
+          );
         }
         await tx.put(handoffKey(actor.tenantId, handoffRef), record, null);
         await tx.put(
@@ -245,18 +238,29 @@ export function createHandoffPort(
       )
         return undefined;
       return transact(store, async (tx) => {
-        const index = await readRecord(
-          tx,
-          correlationKey(tenantId, correlation),
-          correlationIndexSchema,
-        );
+        const returned = createHash("sha256").update(correlation).digest("hex");
+        const index =
+          (await readRecord(
+            tx,
+            correlationKey(tenantId, correlation),
+            correlationIndexSchema,
+          )) ??
+          (await readRecord(
+            tx,
+            returnStateKey(tenantId, returned),
+            correlationIndexSchema,
+          ));
         if (!index) return undefined;
         const record = await readRecord(
           tx,
           handoffKey(tenantId, index.value.handoffRef),
           storedHandoffSchema,
         );
-        if (!record || record.value.correlationKey !== correlation)
+        if (
+          !record ||
+          (record.value.correlationKey !== correlation &&
+            record.value.returnStateDigest !== returned)
+        )
           return undefined;
         return recordOf(
           await settleExpiry(tx, tenantId, record, await time(tx)),

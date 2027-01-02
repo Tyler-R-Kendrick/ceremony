@@ -90,6 +90,7 @@ export const handoffIssueInputSchema = z.strictObject({
   expiresAt: z.number().int().positive(),
   intent: stateCodeSchema,
   correlationKey: z.string().min(1).max(1024).regex(noControl).optional(),
+  returnStateDigest: sha256HexSchema.optional(),
   private: stringRecordSchema(32, 65536),
 });
 /**

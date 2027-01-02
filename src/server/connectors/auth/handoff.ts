@@ -91,6 +91,9 @@ export async function issueHandoff(
     ...(proposal.correlationKey !== undefined
       ? { correlationKey: proposal.correlationKey }
       : {}),
+    ...(proposal.returnStateDigest !== undefined
+      ? { returnStateDigest: proposal.returnStateDigest }
+      : {}),
     private: { ...proposal.private },
     actor: ctx.actor,
     connectionRef,

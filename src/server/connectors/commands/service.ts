@@ -1680,6 +1680,9 @@ export class ConnectorCommandService {
         ...(proposal.correlationKey
           ? { correlationKey: proposal.correlationKey }
           : {}),
+        ...(proposal.returnStateDigest
+          ? { returnStateDigest: proposal.returnStateDigest }
+          : {}),
         private: proposal.private,
       }),
     );

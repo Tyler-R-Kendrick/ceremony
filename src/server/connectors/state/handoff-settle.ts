@@ -1,7 +1,12 @@
 import type { AsyncTransaction } from "../../persistence/index.js";
 import { readRecord, scanPrefix } from "./common.js";
 import { withoutClaim } from "./handoff-claims.js";
-import { correlationKey, handoffKey, handoffPointerPrefix } from "./keys.js";
+import {
+  correlationKey,
+  handoffKey,
+  handoffPointerPrefix,
+  returnStateKey,
+} from "./keys.js";
 import {
   correlationIndexSchema,
   handoffPointerSchema,
@@ -38,7 +43,7 @@ import {
  * caller's holds their locks for a moment: the connection read that follows
  * refuses a connection it does not own and the transaction ends.
  *
- * Not covered here, and not changed: the correlation index row is taken after
+ * Not covered here, and not changed: a correlation index row is taken after
  * a handoff by a settlement and before one by `issue` (a handoff issued on a
  * correlation another handoff still holds), and two disconnects of connections
  * that share an upstream grant read each other's connection row. Neither
@@ -142,9 +147,22 @@ export async function dropCorrelation(
   tenantId: string,
   record: StoredHandoff,
 ): Promise<void> {
-  if (record.correlationKey === undefined) return;
-  const key = correlationKey(tenantId, record.correlationKey);
-  const index = await readRecord(tx, key, correlationIndexSchema);
-  if (index && index.value.handoffRef === record.handoffRef)
-    await tx.delete(key, index.revision);
+  for (const key of correlationRows(tenantId, record)) {
+    const index = await readRecord(tx, key, correlationIndexSchema);
+    if (index && index.value.handoffRef === record.handoffRef)
+      await tx.delete(key, index.revision);
+  }
 }
+
+/** Every index row that leads to a handoff: its correlation key's, and its return state's. */
+export const correlationRows = (
+  tenantId: string,
+  handoff: Pick<StoredHandoff, "correlationKey" | "returnStateDigest">,
+) => [
+  ...(handoff.correlationKey === undefined
+    ? []
+    : [correlationKey(tenantId, handoff.correlationKey)]),
+  ...(handoff.returnStateDigest === undefined
+    ? []
+    : [returnStateKey(tenantId, handoff.returnStateDigest)]),
+];

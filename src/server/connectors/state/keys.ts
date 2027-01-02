@@ -67,6 +67,13 @@ export const correlationKey = (
   id: `correlation:${sha256Hex(correlation)}`,
 });
 
+/** The index row of a handoff's return state; the handoff holds only the digest of that state. */
+export const returnStateKey = (tenant: string, digest: string): RecordKey => ({
+  tenant,
+  kind: "connector-handoff",
+  id: `correlation:return-state:${digest}`,
+});
+
 export const handoffPointerPrefix = (connectionRef: string): string =>
   `connection:${sha256Hex(connectionRef)}:`;
 
