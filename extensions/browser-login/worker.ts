@@ -345,6 +345,8 @@ type MultiRun = {
   submissions: number;
   usedDocuments: string[];
   handoffs: number;
+  /** Polls that came while one page was replacing another. */
+  missed: number;
   resume: boolean;
   next: "initial" | "password" | "verification";
   documentId: string;
@@ -367,21 +369,43 @@ async function checkTarget(run: MultiRun) {
     if (!(await platform.permissions.contains({ origins: [`${origin}/*`] })))
       throw new Error("permission");
 }
+/** The page went away while the worker was talking to it. */
+class PageGone extends Error {}
+/**
+ * A call into the page. The engine rejects it when the document is replaced
+ * before it answers, which is what a submitted form is there to cause.
+ */
+async function reach<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch {
+    throw new PageGone("page gone");
+  }
+}
+/**
+ * How many polls of one run may find no page. A poll meets a page change once at
+ * most, so a page that stays out of reach still ends the run within seconds.
+ */
+const MISSED_POLLS = 5;
 async function observeMulti(run: MultiRun) {
   await checkTarget(run);
-  const injected = await platform.scripting.executeScript({
-    target: { tabId: run.tabId, frameIds: [run.frameId] },
-    files: ["content.js"],
-  });
+  const injected = await reach(
+    platform.scripting.executeScript({
+      target: { tabId: run.tabId, frameIds: [run.frameId] },
+      files: ["content.js"],
+    }),
+  );
   const native = injected[0]?.documentId;
   if ((binds && !native) || injected.length !== 1) throw new Error("document");
   const page = observationSchema.parse(
-    await platform.tabs.sendMessage(
-      run.tabId,
-      { type: "observe" },
-      native
-        ? { documentId: native, frameId: run.frameId }
-        : { frameId: run.frameId },
+    await reach(
+      platform.tabs.sendMessage(
+        run.tabId,
+        { type: "observe" },
+        native
+          ? { documentId: native, frameId: run.frameId }
+          : { frameId: run.frameId },
+      ),
     ),
   );
   if (page.origin !== run.origin) throw new Error("frame origin");
@@ -502,6 +526,7 @@ async function inspectMulti(input: Extract<Input, { type: "multi-inspect" }>) {
     submissions: 0,
     usedDocuments: [],
     handoffs: 0,
+    missed: 0,
     resume: false,
     next: "initial",
     documentId: "",
@@ -561,14 +586,16 @@ async function advanceMulti(
           run.profile === "owned-fixture-login" &&
           new URL(run.origin).hostname === "127.0.0.1"
         ) {
-          const result = await platform.tabs.sendMessage(
-            run.tabId,
-            bound(run.documentId, {
-              type: "verify-fixture",
-              origin: run.origin,
-              expectedAccount: run.expectedAccount,
-            }),
-            delivery(run.documentId, run.frameId),
+          const result = await reach(
+            platform.tabs.sendMessage(
+              run.tabId,
+              bound(run.documentId, {
+                type: "verify-fixture",
+                origin: run.origin,
+                expectedAccount: run.expectedAccount,
+              }),
+              delivery(run.documentId, run.frameId),
+            ),
           );
           verified = (result as { verified?: boolean })?.verified === true;
         }
@@ -635,6 +662,16 @@ async function advanceMulti(
     } catch {
       // Navigation can close the reply channel. Observe only; never replay.
     }
+    return { status: "waiting" };
+  } catch (error) {
+    // Nothing was sent and nothing about the run was kept: look again. A changed
+    // origin, opener or permission is another error and still ends the run.
+    if (input.type !== "multi-observe" || !(error instanceof PageGone))
+      throw error;
+    const kept = (await platform.sessionStorage.get(id))[id] as
+      MultiRun | undefined;
+    if (!kept || kept.missed >= MISSED_POLLS) throw error;
+    await checkpoint(id, { ...kept, missed: kept.missed + 1 });
     return { status: "waiting" };
   } finally {
     active.delete(id);

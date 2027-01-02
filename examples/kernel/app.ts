@@ -27,6 +27,8 @@ type Status =
 const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
 let scale = 1;
 let current: Status | null = null;
+/** What is on the page for the present request, by the box's name. */
+let step: { root: HTMLElement; parts: Map<string, HTMLElement> } | null = null;
 
 async function post(path: string, body: unknown): Promise<Status> {
   document.body.dataset.phase = "working";
@@ -54,12 +56,67 @@ function place(
   });
 }
 
+/** The elements of a request, not yet placed. */
+function build(request: InterfaceRequest): NonNullable<typeof step> {
+  const spec = request.interface;
+  const root = document.createElement("ceremony-step");
+  root.dataset.request = request.requestId;
+  root.addEventListener("answer", (event) => {
+    const answer = (event as CustomEvent<{ value: StepAnswer }>).detail.value;
+    void post("/api/advance", {
+      requestId: request.requestId,
+      action: answer.action,
+      fields: answer.fields,
+    }).then(show);
+  });
+
+  /** An element for each box, by the box's name. */
+  const parts = new Map<string, HTMLElement>();
+  const title = document.createElement("h1");
+  title.textContent = spec.title;
+  parts.set("title", title);
+  if (spec.body.length > 0) {
+    const body = document.createElement("p");
+    body.textContent = spec.body;
+    parts.set("body", body);
+  }
+  for (const field of spec.fields ?? []) {
+    const part = document.createElement("ceremony-step-field");
+    part.setAttribute("name", field.name);
+    const label = document.createElement("label");
+    label.textContent = field.label;
+    const input = document.createElement("input");
+    input.type = field.kind === "secret" ? "password" : "text";
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", field.label);
+    label.append(input);
+    part.append(label);
+    parts.set(`field:${field.name}`, part);
+  }
+  for (const action of spec.actions) {
+    const part = document.createElement("ceremony-step-action");
+    part.setAttribute("value", action.id);
+    const button = document.createElement("button");
+    button.textContent = action.label;
+    button.dataset.emphasis = action.emphasis;
+    part.append(button);
+    parts.set(`action:${action.id}`, part);
+  }
+  return { root, parts };
+}
+
+/**
+ * Lay the page out for its present size and text. The elements of a request
+ * stay and only move, so that what a person has typed, and where they are in
+ * it, is still there. The first drawing changes the stage's height, so one more
+ * always follows it.
+ */
 function draw(): void {
   const status = current;
   if (status === null) return;
-  stage.replaceChildren();
   stage.style.setProperty("--scale", String(scale));
   if (status.status !== "awaiting") {
+    stage.replaceChildren();
     document.body.dataset.phase = "ended";
     document.body.dataset.ending =
       status.status === "success" ? "success" : status.ending;
@@ -88,64 +145,17 @@ function draw(): void {
   document.body.dataset.ending = "";
   stage.style.height = `${drawn.height}px`;
 
-  const root = document.createElement("ceremony-step");
-  root.dataset.request = request.requestId;
-  root.addEventListener("answer", (event) => {
-    const answer = (event as CustomEvent<{ value: StepAnswer }>).detail.value;
-    void post("/api/advance", {
-      requestId: request.requestId,
-      action: answer.action,
-      fields: answer.fields,
-    }).then(show);
-  });
-
-  const title = document.createElement("h1");
-  title.textContent = spec.title;
-  place(title, "title", drawn.boxes.title as never);
-  root.append(title);
-  if (spec.body.length > 0) {
-    const body = document.createElement("p");
-    body.textContent = spec.body;
-    place(body, "body", drawn.boxes.body as never);
-    root.append(body);
+  step ??= build(request);
+  for (const [name, part] of step.parts) {
+    place(part, name, drawn.boxes[name] as never);
+    if (part.parentElement === null) step.root.append(part);
   }
-  for (const field of spec.fields ?? []) {
-    const part = document.createElement("ceremony-step-field");
-    part.setAttribute("name", field.name);
-    const label = document.createElement("label");
-    label.textContent = field.label;
-    const input = document.createElement("input");
-    input.type = field.kind === "secret" ? "password" : "text";
-    input.autocomplete = "off";
-    input.setAttribute("aria-label", field.label);
-    label.append(input);
-    part.append(label);
-    place(
-      part,
-      `field:${field.name}`,
-      drawn.boxes[`field:${field.name}`] as never,
-    );
-    root.append(part);
-  }
-  for (const action of spec.actions) {
-    const part = document.createElement("ceremony-step-action");
-    part.setAttribute("value", action.id);
-    const button = document.createElement("button");
-    button.textContent = action.label;
-    button.dataset.emphasis = action.emphasis;
-    part.append(button);
-    place(
-      part,
-      `action:${action.id}`,
-      drawn.boxes[`action:${action.id}`] as never,
-    );
-    root.append(part);
-  }
-  stage.append(root);
+  if (step.root.parentElement === null) stage.replaceChildren(step.root);
 }
 
 function show(status: Status): void {
   current = status;
+  step = null;
   draw();
 }
 

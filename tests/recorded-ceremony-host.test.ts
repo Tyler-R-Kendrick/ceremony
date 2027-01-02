@@ -7,12 +7,13 @@ import { createCeremonyMcpHandler } from "../src/server/mcp.js";
 import { SQLiteCeremonyStore } from "../src/server/persistence/index.js";
 import { createFixtureVerifier } from "../src/server/browser-verification.js";
 import type { CeremonyInterpreter } from "../src/server/browser-interpreter.js";
-import { totpCode, totpSeedSpellings } from "../src/server/totp.js";
+import { totpSeedSpellings } from "../src/server/totp.js";
 import type { ActorContext } from "../src/core/operation-contracts.js";
 import {
   startAuthProvider,
   type ProviderDouble,
 } from "./doubles/auth-provider/server.js";
+import { codesFoundIn } from "./doubles/authenticator-codes.js";
 import { createScriptedInterpreter } from "./doubles/scripted-interpreter.js";
 
 /**
@@ -415,21 +416,21 @@ describe("RECORDED-HOST: record, publish by a person, replay with no model", () 
 
   test("no protected value reached any tool result or route response", () => {
     const text = surfaces.join("\n").toLowerCase();
-    const now = Date.now();
-    const codes = [-120_000, -90_000, -60_000, -30_000, 0, 30_000].map((skew) =>
-      totpCode(SEED, now + skew),
-    );
     for (const canary of [
       USERNAME,
       EMAIL,
       PASSWORD,
       ...totpSeedSpellings(SEED),
-      ...codes,
     ])
       assert.ok(
         !text.includes(canary.toLowerCase()),
         "a protected value reached a client",
       );
+    assert.deepEqual(
+      codesFoundIn(text, SEED),
+      [],
+      "an authenticator code reached a client",
+    );
   });
 });
 
