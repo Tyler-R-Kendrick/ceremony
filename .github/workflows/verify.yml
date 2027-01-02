@@ -295,9 +295,10 @@ jobs:
   models:
     # The TLA+ verifications: each area's check.sh compares every config's
     # result with its expected row and runs that area's conformance test, and
-    # the kernel flow model must pass. The TLC jar is cached under the key of
-    # verification/tlc.sh, which pins its version and sha256, so a new pin
-    # fetches a new jar and tlc.sh checks its hash.
+    # the kernel flow model must pass. The kernel's also asks TLC about every
+    # flow and compares its answer with the kernel's own checker. The TLC jar
+    # is cached under the key of verification/tlc.sh, which pins its version
+    # and sha256, so a new pin fetches a new jar and tlc.sh checks its hash.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

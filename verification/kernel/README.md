@@ -9,7 +9,7 @@ several callers on one run, and values the vault no longer has.
     verification/kernel/check.sh
 
 runs every config and compares it with the row it has in that script, then asks
-two checkers about every flow (see "The second checker"). It takes about ten
+two checkers about every flow (see "The second checker"). It takes about six
 minutes on four cores. `verification/tlc.sh kernel <Spec> <Config>` runs one
 config.
 
@@ -116,6 +116,19 @@ is generated.
 | `StepOf`, `Drop`, `ReportLost`             | `inCustody` in `run.ts`; `stepFor` and `drops` in `model.ts` |
 | `Landing`, `Removal`, `Probe`, `Act`       | `successors` and `replies` in `model.ts`                  |
 | `pass = "few"`, `"helped"`, `StillPossible` | the second pass of `check`                               |
+
+`bounds-and-moves.ts` holds more rows. `npm run verify:models` runs it after
+`check.sh`, and it takes the same three variables. It takes about two minutes on
+four cores.
+
+    node --no-experimental-webstorage --import tsx verification/kernel/bounds-and-moves.ts
+
+| Rows                       | What they show                                                                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| every flow, 0 and 1 faults | Neither records a step that goes past the fault bound                                                                                                                  |
+| `mistake`, 0 to 2 faults   | They agree on whether a mistake can be seen under a bound that small                                                                                                   |
+| `generated`                | They agree under changing bounds, also with one stale report and with every input spent                                                                                |
+| `needs`                    | A dropped value, a late write, a removal and the second look at what a lost fact rests on each change an answer: with that line taken out of the module the two differ |
 
 **Bounds.** Those of `check`. A flow of more than 100,000 states is compared for
 every combination of up to four faults, and its line says so.
