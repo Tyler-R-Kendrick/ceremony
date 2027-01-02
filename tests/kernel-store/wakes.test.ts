@@ -613,11 +613,11 @@ for (const open of [onSqlite, onPostgres]) {
     });
 
     /*
-     * A caller that is no pass dies in the middle of the work. A run has an entry
-     * for that only where somebody has made one.
+     * A caller that is no pass dies in the middle of the work. The run is woken
+     * whether or not somebody who found it busy has asked for that.
      */
     await t.test(
-      "is woken when who found it busy has asked for it",
+      "is woken though who had it died, asked for or not",
       async () => {
         const h = hostOn(backend);
         const reached = new Map([
@@ -642,12 +642,12 @@ for (const open of [onSqlite, onPostgres]) {
           runId: "asked-for",
           subjectId: h.actor.subjectId,
         };
-        // Two callers find it busy, and neither takes the place of the other.
+        // Two callers find it busy.
         for (let more = 0; more < 2; more += 1) {
           assert.equal((await h.call("asked-for")).status, "busy");
           await wakeAfterLease(h.stores[0], run);
         }
-        assert.equal((await h.outbox("asked-for")).length, 2);
+        assert.ok((await h.outbox("asked-for")).length > 0);
         h.wait(LEASE_MS - 10_000);
         await h.pass();
         assert.equal(h.went.length, 0, "it was woken early");
@@ -656,9 +656,8 @@ for (const open of [onSqlite, onPostgres]) {
         await h.pass();
         assert.equal(await h.vaultOf("asked-for").get("receipt"), "receipt");
         await h.passUntilDone("asked-for");
-        await h.settled("asked-for");
-        assert.equal(await h.vaultOf("left").get("receipt"), undefined);
-        assert.ok(!h.went.includes("left"));
+        await h.passUntilDone("left");
+        for (const each of reached.keys()) await h.settled(each);
       },
     );
 

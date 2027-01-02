@@ -239,12 +239,15 @@ nothing. If the host never wakes it, the next call finds the deadline passed.
 outcome that is a retry: how many milliseconds the provider asked to be left
 alone. The journal keeps the moment that ends, and until then `advance` returns
 `{ status: "waiting", wakeAt }`, asks nobody and reads no fact. A `retryAfter`
-that is no positive whole number is no rest.
+that is no positive whole number is no rest. Where the step is given up with that
+answer, the run fails or goes another way at once, and the journal says so beside the
+moment (`goesOn`).
 
 **Woken by the outbox.** `storeJournal(store, { tenant, runId, subjectId })` puts
-each such moment, a deadline or the end of a rest, in the outbox of the store, in
-the transaction of the journal entry that names it. The host's pass then goes on
-with the run, and nobody else has to call:
+each such moment, a deadline or the end of a rest it waits for, in the outbox of the
+store, in the transaction of the journal entry that names it. So does the work of the
+run, for the case that whoever does it dies. The host's pass then goes on with the run,
+and nobody else has to call:
 
 ```ts
 await deliverContinuations(
@@ -265,11 +268,24 @@ gets another entry for it, due a minute later, which is closed once the run wait
 or has ended. So a pass that dies, fails, finds the run busy or has a clock that is
 behind is made up for by a later one. That other entry is about the run wherever
 it is by then. `verification/kernel/Wakes.tla` checks that a run always has an entry
-left that will wake it, whichever pass dies. Only passes are made up for: another
-caller that dies in the middle of the work leaves the run there until somebody
-calls. A caller that finds a run busy and will not come back can leave an entry for
-it: `wakeAfterLease(store, { tenant, runId, subjectId })` has the run woken a minute
-later, wherever it is by then.
+left that will wake it, whichever caller dies.
+
+From its first `begin` on, a run that is neither over nor waiting has one entry for
+all the work it does until then, however long that is. It is made in the transaction
+of the journal entry that begins the work, due a minute later, and closed in the one
+that ends it. An entry that a pass is delivering just then is left to that pass. A
+caller that lives for longer renews its lease: the pass finds the run busy and leaves
+another entry. While a person's answer is put in the vault the journal still says that
+the run waits for them. So the run gets an entry before that, in a transaction of its
+own, which the answer's own journal entry closes. A run whose journal is given no
+`subjectId` gets none of these.
+
+A provider's rest wakes the run when it ends, not before. One that the run does not wait
+for wakes nobody: the run is in the middle of its work, and is woken as such.
+
+A caller that finds a run busy and has more to do for it than going on can leave an
+entry too: `wakeAfterLease(store, { tenant, runId, subjectId })` has the run woken a
+minute later, wherever it is by then.
 
 A run that is over is not woken. `advance` on it would make again, or ask the person
 again for, whatever the host has taken out of the vault since. So the run's record
@@ -516,9 +532,7 @@ What it found that stays a limit:
 - **A deadline is read from the caller's clock.** Callers on different machines
   close a request at different moments if their clocks differ. A run whose journal
   names no `subjectId` is woken by nobody: it stays as it is until the host calls.
-  So does one whose caller, and not a pass over the outbox, died in the middle of
-  its work. And a request opened before its operator declared `expires` has no
-  deadline.
+  And a request opened before its operator declared `expires` has no deadline.
 - **A value is only as strict as its schema.** Each fact declares a validator
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
@@ -1121,7 +1135,8 @@ What is said of runs, sessions, `authorize` and wake-ups
   is woken again a minute later, until it is deleted. What the provider took is kept for
   the person, for each provider and each configuration of it.
 - A process that dies as it takes an answer may leave what was entered in the vault,
-  sealed. A run that nobody asks for again, and that has no wake-up, keeps it there.
+  sealed. The run is woken a minute later and goes on, and what was entered goes with its
+  end: a run is said to be over only once that is gone.
 - A new run checks the secret that is kept and asks the person only where there is none
   or the provider refuses it. Where the provider keeps giving a status that is none of
   those above, the run fails and the secret is deleted, so the next one asks. A run that

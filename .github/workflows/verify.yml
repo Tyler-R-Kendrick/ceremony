@@ -38,9 +38,10 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    # Every stage of `npm run verify` but the browser suite, which has the job
-    # below. In one job they took 29 to 43 minutes, and on 2026-12-26 one was
-    # cancelled at 45. Without the browsers it is 18 to 27.
+    # Every stage of `npm run verify` but the browser suite and the mutation of
+    # the security guards, which have the two jobs below. On 2026-12-29 this job
+    # was cancelled at 40 minutes with every stage passed. The mutation was 8 to
+    # 11 of them, so without it that run is 29, and the others are 19 to 23.
     #
     # The limit is a guard against a hang, not a target: one that trips at
     # stage three of eight tells nothing about the stages after it.
@@ -53,7 +54,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: scripts/install-browsers.sh chromium firefox webkit
-      - run: npm run verify -- format:check check build build:hosted build:vercel test:coverage test:workflow test:security:mutation
+      - run: npm run verify -- format:check check build build:hosted build:vercel test:coverage test:workflow
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -61,9 +62,29 @@ jobs:
           path: |
             artifacts/coverage/coverage-summary.json
             artifacts/verification/
-            artifacts/security-mutation/mutation.json
             artifacts/bundle/size.json
             artifacts/workflow/results.json
+  verify-security-mutation:
+    # The mutation of the security guards, a stage of `npm run verify`. It took
+    # 8 to 11 minutes at the end of the job above. Its tests need no build and
+    # no browser.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run verify -- test:security:mutation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-security-guards
+          path: |
+            artifacts/verification/
+            artifacts/security-mutation/
   verify-browsers:
     # The browser suite of `npm run verify`, one test at a time, because its
     # tests share one server. It took 17 to 25 minutes before the pages of the
@@ -359,31 +380,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: src/kernel/run.ts:1-813
+          - file: src/kernel/run.ts:1-834
             part: conditions
-          - file: src/kernel/run.ts:814-1075
+          - file: src/kernel/run.ts:835-1097
             part: conditions
-          - file: src/kernel/run.ts:1076-1180
+          - file: src/kernel/run.ts:1098-1205
             part: conditions
-          - file: src/kernel/run.ts:1181-1407
+          - file: src/kernel/run.ts:1206-1426
             part: conditions
-          - file: src/kernel/run.ts:1408-9999
+          - file: src/kernel/run.ts:1427-9999
             part: conditions
           - file: src/kernel/run.ts
             part: bodies
-          - file: src/kernel/run.ts:1-1180
+          - file: src/kernel/run.ts:1-1205
             part: comparisons
-          - file: src/kernel/run.ts:1181-9999
+          - file: src/kernel/run.ts:1206-9999
             part: comparisons
-          - file: src/kernel/run.ts:1-644
+          - file: src/kernel/run.ts:1-655
             part: rest
-          - file: src/kernel/run.ts:645-893
+          - file: src/kernel/run.ts:656-914
             part: rest
-          - file: src/kernel/run.ts:894-1075
+          - file: src/kernel/run.ts:915-1097
             part: rest
-          - file: src/kernel/run.ts:1076-1218
+          - file: src/kernel/run.ts:1098-1243
             part: rest
-          - file: src/kernel/run.ts:1219-9999
+          - file: src/kernel/run.ts:1244-9999
             part: rest
     steps:
       - uses: actions/checkout@v4

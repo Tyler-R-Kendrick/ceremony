@@ -225,6 +225,11 @@ export type JournalEntry =
        * the clock of `RunDeps.now`, before which it is not called for this step.
        */
       readonly notBefore?: number;
+      /**
+       * Beside `notBefore`: the run does not wait for that moment. The step will not
+       * be done again, or not next, so the run goes another way or fails at once.
+       */
+      readonly goesOn?: true;
     })
   /**
    * What a caller that is gone has left is taken over: the changes of the last
@@ -284,6 +289,12 @@ export interface Held {
    * begin. Rejects with LeaseLost when it is not, or nobody can tell.
    */
   renew(): Promise<void>;
+  /**
+   * What a person has answered is about to be put in the vault, and the journal still
+   * says that the run waits for them. Once this has resolved, a run whose holder dies
+   * before its next entry is woken like one in the middle of its work.
+   */
+  answering?(): Promise<void>;
   /**
    * The run has ended with its last entry, by success or failure. The journal
    * remembers it until the next entry. `advance` answers such an end only once
@@ -683,6 +694,10 @@ async function proceed<F extends Facts, O extends Operators>(
     readonly stage: Staged;
   }
 
+  type Rest = Pick<
+    Extract<JournalEntry, { kind: "end" }>,
+    "notBefore" | "goesOn"
+  >;
   type WorkResult = Exclude<JournalResult, { kind: "custody" }>;
   /** What a missing value is staged as: no work was begun that has a name. */
   const LOST = "#lost";
@@ -778,6 +793,12 @@ async function proceed<F extends Facts, O extends Operators>(
     compiled.factNames[index] as string;
   const operatorAt = (index: number): CompiledOperator =>
     compiled.operators[index] as CompiledOperator;
+
+  /** Whether one who knows this does that step next. Only then is its rest waited for. */
+  const isNext = (operator: string, known: Mind): boolean => {
+    const next = decide(compiled, known);
+    return next.kind === "act" && operatorAt(next.op).id === operator;
+  };
 
   /** The next entry is the first of a caller that resumes another's work. */
   let resumes = false;
@@ -1023,15 +1044,15 @@ async function proceed<F extends Facts, O extends Operators>(
      * `read` has the versions the ending was decided on. A value is dropped only
      * over one of those: with none, nobody can tell whether what is stored is
      * what the ending is about. A value that was made replaces what there is now,
-     * unless `read` names the one it replaces. `notBefore` is the end of the rest
-     * a provider asked for.
+     * unless `read` names the one it replaces. `rest` is what the entry says of the
+     * one a provider asked for.
      */
     const commit = async (
       opened: number,
       result: WorkResult,
       values: Readonly<Record<string, unknown>> = {},
       read: Versions = {},
-      { found, notBefore }: { found?: Found; notBefore?: number } = {},
+      { found, rest }: { found?: Found; rest?: Rest } = {},
     ): Promise<void> => {
       const [work, outcome] = ending(result);
       // A caller that was given up on may not write to the vault.
@@ -1054,6 +1075,7 @@ async function proceed<F extends Facts, O extends Operators>(
             key: `${place}:${owner}`,
             stage: { outcome, values, gone, over },
           };
+          if (!named && result.kind === "act") await held?.answering?.();
           if (!named) await enlist(place);
           await deps.vault.put(mine.key, mine.stage);
         }
@@ -1064,7 +1086,7 @@ async function proceed<F extends Facts, O extends Operators>(
           kind: "end",
           result,
           ...(changes ? { stage: changes.key, lease: lease() } : {}),
-          ...(notBefore === undefined ? {} : { notBefore }),
+          ...rest,
         });
       } catch (error) {
         if (mine !== undefined && error instanceof JournalConflict) {
@@ -1149,17 +1171,20 @@ async function proceed<F extends Facts, O extends Operators>(
           }
         }
       }
-      await commit(
-        opened,
-        { kind: "act", operator: op.id, outcome: tag },
-        accepted,
-        replaces,
+      const result = { kind: "act", operator: op.id, outcome: tag } as const;
+      let rest: Rest | undefined;
+      if (
         rested !== undefined &&
-          index !== undefined &&
-          op.outcomes[index]?.kind === "retry"
-          ? { notBefore: rested }
-          : {},
-      );
+        index !== undefined &&
+        op.outcomes[index]?.kind === "retry"
+      ) {
+        const after = absorb(compiled, mind, toObservation(compiled, result));
+        rest = {
+          notBefore: rested,
+          ...(isNext(op.id, after) ? {} : { goesOn: true }),
+        };
+      }
+      await commit(opened, result, accepted, replaces, rest ? { rest } : {});
     };
 
     const interfaceOf = (op: CompiledOperator): InterfaceSpec =>
@@ -1322,13 +1347,7 @@ async function proceed<F extends Facts, O extends Operators>(
         return pending.kind === "probe" || !operatorAt(pending.op).human;
       }
       if (tail.kind !== "end" || tail.notBefore === undefined) return true;
-      // Only the step that is to be done next is waited for.
-      const next = decide(compiled, mind);
-      return (
-        next.kind !== "act" ||
-        tail.result.kind !== "act" ||
-        tail.result.operator !== operatorAt(next.op).id
-      );
+      return tail.result.kind !== "act" || !isNext(tail.result.operator, mind);
     };
     resumes = isInterrupted();
 

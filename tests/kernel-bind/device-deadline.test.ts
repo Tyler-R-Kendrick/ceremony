@@ -51,7 +51,7 @@ function openWatched(t: TestContext, providers: readonly DeviceProvider[]) {
         work({
           ...tx,
           cancel: async (key) => {
-            isRelease = true;
+            isRelease ||= key.kind === "kernel-journal";
             await tx.cancel(key);
           },
           put: async (key, value, revision) => {
