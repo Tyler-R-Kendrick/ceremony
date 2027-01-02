@@ -307,7 +307,8 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
       return status;
     },
   });
-  const { admit, begin, chosen, goOn, goOnSoon, handOver, latestKey } = runs;
+  const { admit, begin, chosen, goOn, goOnSoon, handOver, lastOf, latestKey } =
+    runs;
 
   /**
    * What a caller may be told of a run, which looks for a secret only once. One that
@@ -315,18 +316,22 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
    * on in its place and looks again.
    */
   const settled = async (
-    admitted: AdmittedRun,
-    status: RunStatus,
+    first: AdmittedRun,
+    found: RunStatus,
   ): Promise<Status> => {
+    const place = latestKey(first.actor, first.run.provider);
+    const { admitted, status } = await lastOf(first, found, place);
     if (
       status.status !== "awaiting" ||
       (await vaultOf(admitted).get(CREDENTIAL)) === undefined
     ) {
       return { admitted, status };
     }
-    const { actor, run } = admitted;
-    const place = latestKey(actor, run.provider);
-    const next = await admit(actor, await handOver(admitted, place));
+    const { requestId } = status.request;
+    const next = await admit(
+      admitted.actor,
+      await handOver(admitted, place, requestId),
+    );
     return { admitted: next, status: await goOnSoon(next) };
   };
 

@@ -512,6 +512,8 @@ test("EndsStep: a code that is put while another one is out stays when that trad
     await first.until("policy");
     await first.until("configuration");
     await first.step();
+    // It has looked for the last run of its session as well, and that is this one.
+    await first.steps(7);
     says.configurationVersion = "v2";
     await one.browser.begin();
     says.configurationVersion = "v1";

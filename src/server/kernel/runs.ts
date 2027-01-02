@@ -95,7 +95,11 @@ export const waitsFor = (
 ): status is Awaiting =>
   status.status === "awaiting" && status.request.requestId === requestId;
 
-/** `waitsFor`, by what the journal of the run says in this transaction. */
+/**
+ * `waitsFor`, by what the journal of the run says in this transaction. A request names
+ * its run first, and last where the journal opens it. A flow for an access token has
+ * the digest of what it asks for in between.
+ */
 const waitsIn = async (
   tx: AsyncTransaction,
   tenant: string,
@@ -107,8 +111,19 @@ const waitsIn = async (
   return (
     last?.kind === "begin" &&
     last.work.kind === "act" &&
-    requestId === `${runId}:${last.work.operator}:${last.seq}`
+    requestId.startsWith(`${runId}:`) &&
+    requestId.endsWith(`:${last.work.operator}:${last.seq}`)
   );
+};
+
+/** Whether the run is over, by what its journal says in this transaction. */
+const isOverIn = async (
+  tx: AsyncTransaction,
+  tenant: string,
+  runId: string,
+): Promise<boolean> => {
+  const { over } = await keptOf(tx, tenant, runId);
+  return over;
 };
 
 export const unavailable = (status: 404 | 405): Response =>
@@ -493,8 +508,17 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
       );
       const admitted = await admit(actor, run);
       await beginning.ready?.(admitted, last, ended);
+      let isBegun: boolean;
       try {
-        await store.transaction(async (tx) => {
+        isBegun = await store.transaction(async (tx) => {
+          // One that was over may have been opened again since, and is gone on with.
+          if (
+            last !== undefined &&
+            ended !== undefined &&
+            !(await isOverIn(tx, actor.tenantId, last.id))
+          ) {
+            return false;
+          }
           // Nobody could ask the last run whether it is over. The host may allow
           // it again, and it would then be open beside this one. `handOver` reads
           // the two records in this order too, so neither waits for the other.
@@ -511,21 +535,69 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
               left.revision,
             );
           }
+          return true;
         });
       } catch (error) {
         // This session has just begun a run elsewhere, and that is the one.
         if (error instanceof PersistenceConflict) continue;
         throw error;
       }
+      if (!isBegun) continue;
       return { admitted, status: await goOn(admitted) };
     }
+  };
+
+  /**
+   * The run that was begun since this one, by what the place has. One for another
+   * configuration is none: the host has gone back to the one of this run.
+   */
+  const sinceIn = async (
+    tx: AsyncTransaction,
+    run: R,
+    tenant: string,
+    latest: { readonly value: { readonly runId: string } } | undefined,
+  ): Promise<R | undefined> => {
+    if (latest === undefined || latest.value.runId === run.id) return undefined;
+    const last = (await tx.get<R>(runKey(tenant, latest.value.runId)))?.value;
+    return last?.configurationVersion === run.configurationVersion
+      ? last
+      : undefined;
+  };
+
+  /**
+   * What a caller may be told of a run that waits for the person. One that was over is
+   * opened again where what it got is gone, and its session may have begun another
+   * since. A session has one open run, so that one is answered.
+   */
+  const lastOf = async (
+    first: A,
+    found: RunStatus,
+    place: RecordKey,
+  ): Promise<{ readonly admitted: A; readonly status: RunStatus }> => {
+    let admitted = first;
+    let status = found;
+    while (status.status === "awaiting") {
+      const { actor, run } = admitted;
+      const since = await store.transaction(async (tx) =>
+        sinceIn(tx, run, actor.tenantId, await tx.get(place)),
+      );
+      if (since === undefined) break;
+      const { requestId } = status.request;
+      const next = await handOver(admitted, place, requestId);
+      // Where the host has moved, that one may be followed as well.
+      admitted = await admit(actor, await current(actor.tenantId, next.id));
+      status = await goOnSoon(admitted);
+    }
+    return { admitted, status };
   };
 
   /**
    * Has a new run go on in place of this one, and answers the new one. `place` is
    * the one the run was begun with. With a `requestId`, the run gives way only while
    * it waits for that request, and otherwise is answered itself: it may have ended
-   * since the caller looked, and its session have begun another.
+   * since the caller looked, and its session have begun another. Without one the run
+   * is over. A run that is not the last one of that place gives way to the last one,
+   * and none is made.
    */
   const handOver = async (
     { actor, run }: A,
@@ -550,8 +622,17 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
           ) {
             return record.value;
           }
-          const following = { ...begun, id: randomUUID() } as unknown as R;
           const latest = await tx.get<{ runId: string }>(place);
+          const last = await sinceIn(tx, record.value, actor.tenantId, latest);
+          if (last !== undefined) {
+            await tx.put(
+              key,
+              { ...record.value, next: last.id } satisfies Run,
+              record.revision,
+            );
+            return last;
+          }
+          const following = { ...begun, id: randomUUID() } as unknown as R;
           if (latest?.value.runId === run.id) {
             await tx.put(place, { runId: following.id }, latest.revision);
           }
@@ -735,6 +816,7 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     inUse,
     json,
     keepHandOff,
+    lastOf,
     latestKey,
     read,
     says,
