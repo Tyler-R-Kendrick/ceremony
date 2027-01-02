@@ -32,11 +32,12 @@ const isMark = (value: unknown): boolean =>
 for (const [name, opens] of stores) {
   /**
    * A code whose first poll is answered, and whose caller is stopped before it has
-   * kept that. Its request leaves so many milliseconds after it has said that it polls.
+   * kept that. Its request leaves so many milliseconds after it has said that it polls,
+   * and the provider reads it so many after that.
    */
   const answered = async (
     t: TestContext,
-    { seconds = 5, slower = true, leavesAfter = 0 },
+    { seconds = 5, slower = true, leavesAfter = 0, travels = 0 },
   ) => {
     const tv = await deviceProvider(t, "tv", { deviceInterval: seconds });
     const callers = heldUpIn(await opens(t), isMark);
@@ -44,6 +45,10 @@ for (const [name, opens] of stores) {
     const browser = host.as();
     const begun = await browser.begin();
     wait(host, begun);
+    tv.onItsWay = () => {
+      delete tv.onItsWay;
+      host.later(travels);
+    };
     if (slower) {
       tv.instead.push({
         path: TOKEN,
@@ -83,18 +88,24 @@ for (const [name, opens] of stores) {
     assert.deepEqual(tv.early, []);
   });
 
-  test(`${name}: the next poll waits for the longer interval where the one of a dead caller left late`, async (t) => {
-    const leavesAfter = 29 * SECOND;
-    const { tv, host, begun, caller, until } = await answered(t, {
-      seconds: 30,
-      leavesAfter,
+  for (const [how, travels] of [
+    ["", 0],
+    [" and was read late", 14 * SECOND],
+  ] as const) {
+    test(`${name}: the next poll waits for the longer interval where the one of a dead caller left late${how}`, async (t) => {
+      const leavesAfter = 29 * SECOND;
+      const { tv, host, begun, caller, until } = await answered(t, {
+        seconds: 30,
+        leavesAfter,
+        travels,
+      });
+      await caller.dies();
+      host.later(LEASE_IS_OVER - leavesAfter - travels);
+      tv.enter(begun);
+      assert.equal((await until(2)).status, "success");
+      assert.deepEqual(tv.early, []);
     });
-    await caller.dies();
-    host.later(LEASE_IS_OVER - leavesAfter);
-    tv.enter(begun);
-    assert.equal((await until(2)).status, "success");
-    assert.deepEqual(tv.early, []);
-  });
+  }
 
   for (const [slower, seconds] of [
     [true, 10],
