@@ -74,6 +74,8 @@ export class DeviceProvider extends Provider {
   polls = 0;
   /** Polls that came before they might, two at a time, or after the end. */
   readonly early: string[] = [];
+  /** Called for each poll that has left, before the provider reads it. */
+  onItsWay?: () => void;
   private readonly shown = new Map<string, Shown>();
 
   /** `fetch`, with an eye on when the polls come. */
@@ -83,6 +85,7 @@ export class DeviceProvider extends Provider {
     );
     const one = code === null ? undefined : this.shown.get(code);
     if (code !== null) {
+      this.onItsWay?.();
       this.polls += 1;
       const said = `poll ${this.polls}`;
       if (one === undefined) this.early.push(`${said}: a code nobody gave`);

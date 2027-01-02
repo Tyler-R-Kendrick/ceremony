@@ -1051,8 +1051,9 @@ token is shared with those routes. Beyond that:
   again. No timer asks, so an approval is found when the page is open or opened again.
 - The first time is one interval after the code was given. `slow_down` adds five
   seconds to the interval. A poll without an answer doubles it up to a minute, and adds
-  five seconds from there. It never gets shorter. It is kept in the store, for each
-  code. A `Retry-After` is kept to as well, for a day at most.
+  five seconds from there, and so does one whose caller died before it had kept the
+  answer. It never gets shorter. It is kept in the store, for each code. A
+  `Retry-After` is kept to as well, for a day at most.
 - One caller asks at a time, and the others are shown the code meanwhile. A poll that
   ends nothing writes nothing to the run and spends none of its attempts.
 - An action that says the person is done asks the provider like the others do. One that
@@ -1063,7 +1064,7 @@ token is shared with those routes. Beyond that:
   passes meanwhile, the next request for the code is told, and an approval also goes to
   the next run. One whose access token has expired by then is refreshed. After a caller
   that died while it asked, the provider is asked again a minute later, or half a minute
-  after the interval where that is more. A code is for one session, and another session of the person that
+  after the longer interval where that is more. A code is for one session, and another session of the person that
   has the approval by then goes on with it.
 - The deadline of the request, half an hour, says nothing about the code. The same code
   is shown until the provider says that it is over.

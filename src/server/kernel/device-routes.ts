@@ -27,6 +27,7 @@ import { oauthDevice } from "../../kernel/flows/catalog.js";
 import { LEASE_MS, type RunStatus, type Vault } from "../../kernel/index.js";
 import { boundedJson } from "../authorization.js";
 import { storeJournal } from "../../kernel/store/index.js";
+import { CALL_MS } from "./calls.js";
 import {
   deviceOperators,
   pollDevice,
@@ -61,7 +62,8 @@ const REQUEST = "deviceRequest";
 
 /**
  * How long after a caller has said that it polls the poll goes out at the latest. The
- * provider may have to be asked about itself before.
+ * provider may have to be asked about itself before. The rest of the lease is for the
+ * answer, which takes `CALL_MS` at most, and to keep it before anybody else may poll.
  */
 const POLL_OUT_MS = LEASE_MS / 2;
 
@@ -162,10 +164,11 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
     unreached,
   });
 
-  /** Asks the provider once, as the only one who does. */
+  /** Asks the provider once, unless `isMine` says that another caller may by now. */
   const poll = async (
     admitted: AdmittedOAuth,
     known: Known,
+    isMine: () => Promise<boolean>,
   ): Promise<DevicePoll> => {
     const server = await serverOf(admitted);
     if (server === undefined) return { outcome: "clientRejected" };
@@ -181,7 +184,13 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
             redirectUri: options.origin + KERNEL_DEVICE_PATH,
             scopes,
             resource: policy.resource,
-            fetch: options.fetch,
+            fetch: async (input, init) => {
+              // Looked at last: this caller may have been held up.
+              if (!(await isMine())) {
+                throw new Error("The poll is another caller's now");
+              }
+              return options.fetch(input, init);
+            },
           },
           known,
         ),
@@ -271,23 +280,34 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
       return { at: out === undefined ? nextAt : Math.min(nextAt, soon) };
     }
     const out = randomUUID();
-    // If this caller dies, the provider still has its interval after the poll.
-    const free = now + Math.max(LEASE_MS, POLL_OUT_MS + known.interval);
-    const asking: Known = { ...known, out, nextAt: free };
+    // Nobody knows what a poll came to that is still out, so it counts as unanswered.
+    const interval =
+      known.out === undefined
+        ? known.interval
+        : unanswered(known.interval).interval;
+    // If this caller dies, the provider still has its interval after it has read the
+    // poll, which may be longer from then on.
+    const { retryAfter: longer } = unanswered(interval);
+    const read = POLL_OUT_MS + CALL_MS;
+    const free = now + Math.max(LEASE_MS, read + longer);
+    const asking: Known = { ...known, interval, out, nextAt: free };
     if (!(await vault.put(name, asking, over))) return { at: soon };
+    const isMine = async (): Promise<boolean> => {
+      const there = (await vault.get(name)) as Known | undefined;
+      return there?.out === out && Date.now() <= now + POLL_OUT_MS;
+    };
 
     let said: DevicePoll;
     try {
-      said = await poll(admitted, known);
+      said = await poll(admitted, asking, isMine);
     } catch {
       // An answer nobody can use, or none. If the code is over the next poll says so.
-      said = unanswered(known.interval);
+      said = unanswered(interval);
     }
-    const { out: _, ...before } = known;
+    const { out: _, ...before } = asking;
     if (said.outcome === "pending") {
-      const { interval, retryAfter } = said;
-      const nextAt = Date.now() + retryAfter;
-      const next = { ...before, interval, nextAt };
+      const nextAt = Date.now() + said.retryAfter;
+      const next = { ...before, interval: said.interval, nextAt };
       const there = await keepHeard(vault, name, out, next);
       return there?.ending === undefined
         ? { at: there?.nextAt ?? nextAt }
