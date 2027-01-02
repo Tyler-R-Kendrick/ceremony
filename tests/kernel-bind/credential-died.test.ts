@@ -249,8 +249,7 @@ for (const flow of flows) {
     collecting(next);
     assert.ok((await host.secretsIn()).length > 0);
     host.later(over);
-    // The pass says that the host refuses the run it woke.
-    await assert.rejects(host.pass());
+    await host.pass();
     assert.deepEqual(await host.secretsIn(), []);
     // The run is over by now, so it is not woken any more.
     host.later(over);

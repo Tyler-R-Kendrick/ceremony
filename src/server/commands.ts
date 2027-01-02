@@ -1310,11 +1310,20 @@ async function reconciliationOf(
 }
 
 /**
+ * Thrown by a delivery handler that cannot do its entry for now, though nothing
+ * went wrong. The entry stays pending for a later pass, which is no failure.
+ */
+export class DeliverLater extends Error {
+  override readonly name = "DeliverLater";
+}
+
+/**
  * Delivery handlers must use the stable ID to deduplicate/reconcile their own external effect.
  *
  * An entry with `dueAt` is left alone until the store's clock reads that. A
  * delivery that fails leaves its entry pending and does not keep the entries after
- * it waiting. The first failure is thrown once every entry has had its turn.
+ * it waiting. The first failure is thrown once every entry has had its turn. A
+ * handler that throws `DeliverLater` leaves its entry pending and has not failed.
  */
 export async function deliverContinuations(
   store: AsyncCeremonyStore,
@@ -1386,7 +1395,7 @@ export async function deliverContinuations(
             await tx.cancel(key(actor, "outbox", entry.id));
           })
           .catch(() => {});
-        failures.push(error);
+        if (!(error instanceof DeliverLater)) failures.push(error);
       }
     }
     if (entries.length < 100) break;

@@ -29,6 +29,7 @@ import {
   boundedJson,
   reserveRequest,
 } from "../authorization.js";
+import { DeliverLater } from "../commands.js";
 import {
   authenticatedActor,
   AuthorizationError,
@@ -214,7 +215,8 @@ export const wakesOf = (
         for (const { wake } of families) {
           if (await wake(subject, input)) return;
         }
-        throw denied();
+        // Its connection is switched off here, and may be on again later.
+        throw new DeliverLater();
       },
     ],
   ]);
@@ -789,7 +791,12 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     };
     // A run whose configuration is gone goes on for nobody, so its moments
     // pass. The person who asks for a connection then gets another run.
-    if (!(await family.isCurrent(actor, run))) {
+    const current = await family.isCurrent(actor, run).catch((error) => {
+      // The host may allow it again.
+      if (error instanceof AuthorizationError) throw new DeliverLater();
+      throw error;
+    });
+    if (!current) {
       await family.lapsed?.(actor, run);
       return true;
     }
@@ -797,7 +804,7 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
       const admitted = await stillAdmitted(actor, run);
       if (admitted !== undefined) return goOn(admitted);
       await family.lapsed?.(actor, run);
-      throw denied();
+      throw new DeliverLater();
     })(input);
     return true;
   };
