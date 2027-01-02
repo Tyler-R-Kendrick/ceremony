@@ -127,6 +127,11 @@ import {
   releaseSession,
   SESSION_RELEASE_TIMEOUT_MS,
 } from "./session-release.js";
+import {
+  watchHandoff,
+  withinSettling,
+  type WatchedHandoff,
+} from "./settled-handoff.js";
 import type { ConnectorPolicy, PolicySubject } from "./policy.js";
 
 /*
@@ -244,12 +249,6 @@ type Applied = {
   presentation?: HumanPresentation | undefined;
   replaced?: string | undefined;
 };
-type HandoffHandle = {
-  handoffRef: string;
-  generation: number;
-  /** The attempt holding the handoff's claim, presented when the handoff is settled. */
-  attempt?: string | undefined;
-};
 
 /** A pending revocation request as recorded on a connection's server-side state. */
 const revocationRequestSchema = z.object({
@@ -364,6 +363,7 @@ export class ConnectorCommandService {
     binding: RuntimeBinding,
     connection?: ConnectionRecord,
     handoff?: HandoffRecord,
+    handoffs: HandoffPort = this.ports.handoffs,
   ): AdapterCallContext {
     return {
       actor,
@@ -377,7 +377,7 @@ export class ConnectorCommandService {
         now: this.now,
         random: this.random,
         credentials: this.ports.credentials,
-        handoffs: this.ports.handoffs,
+        handoffs,
         effects: this.ports.effects,
         evidence: this.ports.evidence,
         configuration: narrowConfiguration(
@@ -1730,7 +1730,7 @@ export class ConnectorCommandService {
     actor: ActorContext,
     entry: ConnectionEntry,
     result: CompletionResult,
-    handoff: HandoffHandle | undefined,
+    handoff: WatchedHandoff | undefined,
     intent: IntentInput,
     mode: "authorize" | "verify",
   ): Promise<Applied> {
@@ -1742,17 +1742,24 @@ export class ConnectorCommandService {
       if (!handoff) return;
       // An adapter that settled the handoff itself did so under the same
       // generation fence; completing it again would be refused as a repeat.
-      if (!result.handoffSettled)
+      // The port it was given saw that, and one that settled through a
+      // reference of its own says so.
+      if (!handoff.settled() && !result.handoffSettled)
         await port(() =>
-          this.ports.handoffs.complete(
+          handoff.port.complete(
             handoff.handoffRef,
             handoff.generation,
             state,
             handoff.attempt,
           ),
         );
+      // A handoff is settled once, so the connection shows the state the
+      // store holds, even if the adapter's answer names another.
       if (record.handoff?.handoffRef === handoff.handoffRef)
-        patch.handoff = { ...record.handoff, state };
+        patch.handoff = {
+          ...record.handoff,
+          state: handoff.settled() ?? state,
+        };
     };
     const scope = this.scope(record);
     switch (result.state) {
@@ -1848,23 +1855,40 @@ export class ConnectorCommandService {
             : "authorization.complete";
         return { patch, ...replaced };
       }
-      case "pending":
+      case "pending": {
+        // A handoff the adapter settled is not waited for: nothing polls it
+        // or can answer it any more, so the person starts again.
+        if (handoff?.settled()) {
+          await finish("completed");
+          patch.lifecycle = "authorization-required";
+        }
         // A pending answer can still carry state the next poll needs (a
         // device grant's grown `slow_down` interval); dropping it would have
         // the next poll ignore what the issuer asked for.
         return {
           patch: {
+            ...patch,
             lastOutcome: code(result.code, "authorization.pending"),
             ...(result.adapterState
               ? { state: boundedState(record.state, result.adapterState) }
               : {}),
           },
         };
+      }
       case "denied":
         await finish("denied");
         patch.lifecycle =
           mode === "verify" ? "reconnect-required" : "authorization-required";
         patch.lastOutcome = code(result.code, "authorization.denied");
+        // A refusal names no new credential, so one that was stored is
+        // dropped after the write; the one already bound stays.
+        if (
+          result.credentialRef &&
+          result.credentialRef !== record.credentialRef
+        ) {
+          patch.state = noteDropped(record.state, result.credentialRef);
+          return { patch, replaced: result.credentialRef };
+        }
         return { patch };
       case "expired":
         await finish("expired");
@@ -2091,11 +2115,20 @@ export class ConnectorCommandService {
     if (journal.prior && input.kind !== "input" && input.kind !== "poll")
       throw new ConnectorError("conflict", { detail: "handoff.consumed" });
     const intent = intentOf(record);
+    const watched = watchHandoff(this.ports.handoffs, {
+      handoffRef: handoff.handoffRef,
+      generation: handoff.generation,
+      attempt,
+    });
     let result: CompletionResult;
     try {
-      result = await adapterCall(() =>
-        adapter.complete!(this.context(actor, binding, record, handoff), input),
+      const answer = await adapterCall(() =>
+        adapter.complete!(
+          this.context(actor, binding, record, handoff, watched.port),
+          input,
+        ),
       );
+      result = withinSettling(answer, watched);
     } catch (error) {
       await this.ports.effects
         .complete(journal.effectRef, {
@@ -2119,11 +2152,7 @@ export class ConnectorCommandService {
       actor,
       entry,
       result,
-      {
-        handoffRef: handoff.handoffRef,
-        generation: handoff.generation,
-        attempt,
-      },
+      watched,
       intent,
       "authorize",
     );
@@ -2238,23 +2267,29 @@ export class ConnectorCommandService {
     await this.requireSupport(actor, adapter, binding);
     if (!adapter.complete) return this.project(actor, entry);
     const handoff = await this.pendingHandoff(actor, record);
-    const result = await adapterCall(() =>
-      adapter.complete!(this.context(actor, binding, record, handoff), {
-        kind: "poll",
-      }),
+    const watched = watchHandoff(this.ports.handoffs, {
+      handoffRef: summary.handoffRef,
+      generation: summary.generation,
+    });
+    const answer = await adapterCall(() =>
+      adapter.complete!(
+        this.context(actor, binding, record, handoff, watched.port),
+        { kind: "poll" },
+      ),
     );
+    const result = withinSettling(answer, watched);
     const applied = await this.applyCompletion(
       actor,
       entry,
       result,
-      { handoffRef: summary.handoffRef, generation: summary.generation },
+      watched,
       intentOf(record),
       "authorize",
     );
     const updated = await this.commit(actor, entry, applied);
     const presentation =
       applied.presentation ??
-      (result.state === "pending"
+      (result.state === "pending" && !watched.settled()
         ? presentationOf(handoff?.private ?? {})
         : undefined);
     return this.project(actor, updated, presentation);

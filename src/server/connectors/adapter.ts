@@ -138,7 +138,9 @@ export type CompletionResult = {
    * The adapter already moved the handoff to its terminal state itself, under
    * the generation fence, before binding any credential (the OAuth grants in
    * `connectors/auth` do). The command layer then records that state on the
-   * connection and does not complete the handoff a second time.
+   * connection and does not complete the handoff a second time. The port in
+   * the call context notes this by itself; an adapter has to say so only when
+   * it settled the handoff through another reference to the port.
    */
   handoffSettled?: boolean;
 };
