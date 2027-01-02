@@ -758,6 +758,8 @@ export async function authorizeStart(
     expiresAt: Math.min(response.expiresAt, now + HANDOFF_MAX_MS),
     intent: `vercel.connect.${label}`,
     correlationKey: response.request,
+    // The browser comes back with the state alone.
+    returnStateDigest: createHash("sha256").update(state).digest("hex"),
     private: {
       url: url.href,
       verifier: response.verifier,

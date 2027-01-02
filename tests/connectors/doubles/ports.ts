@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { ActorContext } from "../../../src/core/operation-contracts.js";
 import type { ConnectorHandoffSummary } from "../../../src/core/connectors/index.js";
 import type {
@@ -173,11 +173,13 @@ export function memoryPorts(options: { now?: () => number } = {}) {
         record.state = "expired";
       return record;
     },
-    async resolveCorrelation(tenantId, correlationKey) {
+    async resolveCorrelation(tenantId, correlation) {
+      const returned = createHash("sha256").update(correlation).digest("hex");
       for (const record of handoffRecords.values())
         if (
           record.tenantId === tenantId &&
-          record.correlationKey === correlationKey
+          (record.correlationKey === correlation ||
+            record.returnStateDigest === returned)
         )
           return record;
       return undefined;
