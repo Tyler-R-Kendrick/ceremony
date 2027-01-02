@@ -77,6 +77,23 @@ the vault. A caller that fails without dying, because its journal
 or vault rejected a call, gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
 
+**Deadlines.** A human operator may declare `expires: { after, outcome }`:
+how many milliseconds its request stays open, and the declared outcome that is
+recorded when nobody has answered by then. The moment is written to the journal
+when the request is opened, and `advance` returns it as `wakeAt`. The kernel
+holds no timer: the host calls `advance` with no answer at `wakeAt`. An answer
+one tick before it is taken; from `wakeAt` on every call records the declared
+outcome and ignores the answer it carries. Waking a run early, or twice, changes
+nothing. If the host never wakes it, the next call finds the deadline passed.
+
+A request that ran out says nothing about what the person did elsewhere: a
+write behind it may still land. So a step that is not idempotent may only expire
+as `unsure`, the same ending as a lost reply. It is asked for again only after a
+probe has found its fact absent. If a probe finds the fact, the run goes on from
+it; if no probe can tell, the step leaves the plan and is reported in
+`leftBehind`. The checker plays an expiry as what it is, one of the operator's
+declared outcomes.
+
 ## What was compared
 
 | Approach                                 | What it gives                                         | Why it is not the kernel                                                                                 |
@@ -145,7 +162,7 @@ Property tests carry the claims past the flows that happen to be declared:
 - a finished ceremony run again does nothing but look;
 - each property is shown failing for a controller with one deliberate fault;
 - the interpreter is driven through scripted crashes, lost replies, removals,
-  replayed answers and second callers on random ceremonies, with a world double
+  replayed answers, deadlines and second callers on random ceremonies, with a world double
   written against the declarations (`run.test.ts`).
 
 ## What the checks found while this was built
@@ -223,6 +240,10 @@ What it found that stays a limit:
   the reply, no probe can say that: the step leaves the plan, and a run with no
   other way fails as `unreachable` with the step in `leftBehind`. Creating a
   GitHub App is such a step. The host decides whether to start another run.
+- **A deadline is read from the caller's clock.** Callers on different machines
+  close a request at different moments if their clocks differ. A host that never
+  calls again leaves the request as it is, and a request opened before its
+  operator declared `expires` has no deadline.
 - **A value is only as strict as its schema.** Each fact declares a validator
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
@@ -245,6 +266,9 @@ one it cannot), `discoverable-observable`, `goal-observable`,
 (a single-use fact is an input to exactly one step), `ambiguous-invalidation`,
 `invalidates-required`, `operator-success`, `interface-required`,
 `interface-outcome`, `secret-exposure`, `interface-shows`, `goal`, `bounds`,
+`deadline` (only a human step expires, after a positive whole number of
+milliseconds, with a declared outcome that is unsure, retry, blocked or
+terminal, and only unsure where the step is not idempotent),
 `value-unchecked` (a fact a person establishes declares a validator),
 `shows-unbounded` (a fact an interface shows declares the longest value it can
 hold).
@@ -351,8 +375,7 @@ models that point at the code, each with a project skill that reruns it. See
   makes, split by the outcomes the declaration names.
 - Journal and vault have in-memory implementations only. `AsyncCeremonyStore`
   already has the revision check the journal needs.
-- Timers. An expiry is modelled as the environment removing a fact; nothing
-  schedules a wake-up.
+- No host schedules a wake-up at `wakeAt` yet, and no flow declares a deadline.
 - The UI SDK primitive lives in the example. It moves into the package with
   the first host that renders kernel interfaces.
 - `npm run test:bombadil` is not in CI.
