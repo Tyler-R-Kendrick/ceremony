@@ -9,6 +9,11 @@ import type {
 import { runtimeBindingSchema } from "../../../src/server/connectors/binding.js";
 import { ConnectorError } from "../../../src/server/connectors/errors.js";
 import type { HandoffPort } from "../../../src/server/connectors/ports.js";
+import {
+  accountSetup,
+  connectionRefOf,
+  userCodeOf,
+} from "../vercel-account/harness.js";
 import { providerRig } from "./provider-rig.js";
 
 /*
@@ -142,6 +147,26 @@ for (const way of ["callback", "poll"] as const) {
     assert.equal(record.credentialRef, host.rig.stored[0]);
   });
 
+  test(`an adapter that settles its hand-off as denied and then fails leaves no open hand-off behind (${way})`, async (t) => {
+    const host = await hostAdapter(t, async (ctx) => {
+      await settle(ctx, "denied");
+      throw new ConnectorError("denied", { detail: "host.refused" });
+    });
+    await assert.rejects(
+      host[way](),
+      (error: unknown) =>
+        error instanceof ConnectorError && error.detail === "host.refused",
+    );
+    const record = await host.rig.record(host.connectionRef);
+    assert.equal(
+      record.handoff?.state,
+      "denied",
+      "the connection does not show a hand-off as open that is over",
+    );
+    assert.equal(record.lifecycle, "authorization-required");
+    assert.equal(record.lastOutcome, "host.refused");
+  });
+
   test(`an adapter that settles its hand-off as denied cannot make the connection active (${way})`, async (t) => {
     const host = await hostAdapter(t, async (ctx) => {
       await settle(ctx, "denied");
@@ -266,3 +291,53 @@ for (const way of ["callback", "poll"] as const) {
     assert.equal((await host.rig.handoff(host.handoffRef)).state, "completed");
   });
 }
+
+/*
+ * The same with an adapter of the product: the Vercel account sign-in settles
+ * its device hand-off and can fail after that. The double answers as Vercel's
+ * documentation and published discovery document describe.
+ */
+
+async function vercelAccount(t: TestContext) {
+  const setup = await accountSetup(t);
+  const connected = await setup.service.connect(setup.person, {
+    bindingRef: setup.binding.bindingRef,
+    intent: {},
+  });
+  const connectionRef = connectionRefOf(connected);
+  setup.fixture.approve(userCodeOf(connected));
+  setup.advance(6_000);
+  /** The failed poll, then what the page sees when it goes on polling. */
+  const failedPoll = async (settled: string) => {
+    await assert.rejects(setup.service.poll(setup.person, connectionRef));
+    const { handoff, lifecycle } = await setup.record(connectionRef);
+    const stored = await setup.ports.handoffs.present(
+      setup.person,
+      handoff!.handoffRef,
+    );
+    assert.equal(stored?.state, settled);
+    assert.equal(
+      handoff?.state,
+      settled,
+      "the connection shows the hand-off as it was settled",
+    );
+    assert.equal(lifecycle, "authorization-required");
+    setup.advance(6_000);
+    const sent = setup.fixture.counts.token;
+    await setup.service.poll(setup.person, connectionRef);
+    assert.equal(setup.fixture.counts.token, sent, "nothing is asked again");
+  };
+  return { setup, failedPoll };
+}
+
+test("Vercel account: a device code the issuer refuses ends the attempt on the connection too", async (t) => {
+  const { setup, failedPoll } = await vercelAccount(t);
+  setup.fixture.failTokens(400);
+  await failedPoll("denied");
+});
+
+test("Vercel account: teams that cannot be listed after the sign-in end the attempt on the connection too", async (t) => {
+  const { setup, failedPoll } = await vercelAccount(t);
+  setup.fixture.failRest(503);
+  await failedPoll("completed");
+});
