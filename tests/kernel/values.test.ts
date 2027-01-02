@@ -150,6 +150,72 @@ test("an adapter value the validator rejects is a defect and never reaches the v
   assert.equal(status.status, "failed");
 });
 
+/** A step that makes two values at once. */
+const pair = defineCeremony({
+  id: "pair-values",
+  title: "pair-values",
+  facts: {
+    first: fact({
+      description: "",
+      value: of<string>(z.string()),
+      observable: true,
+      discoverable: true,
+    }),
+    second: fact({
+      description: "",
+      // Makes a value of nothing.
+      value: of<string>(z.string().max(3).default("own")),
+      observable: true,
+      discoverable: true,
+    }),
+  },
+  operators: {
+    make: operator({
+      description: "",
+      establishes: ["first", "second"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: { made: established("") },
+    }),
+  },
+  goal: ["first", "second"],
+});
+
+for (const [what, second] of [
+  ["one its validator rejects", { second: "much too long" }],
+  ["none, though its validator would make one up", {}],
+] as const) {
+  test(`a step that gives a good value and for the other ${what} is a defect, and neither is kept`, async () => {
+    const journal: JournalEntry[] = [];
+    const r = recording();
+    const status = await advance(
+      pair,
+      deps(
+        journal,
+        r.vault,
+        {
+          make: async () => ({
+            outcome: "made",
+            values: { first: "good", ...second },
+          }),
+        },
+        {
+          first: async () => ({ held: false }),
+          second: async () => ({ held: false }),
+        },
+      ),
+    );
+    assert.equal(status.status, "failed");
+    assert.deepEqual([...new Set(actOutcomes(journal))], [DEFECT_TAG]);
+    assert.equal(r.values.get("first"), undefined);
+    assert.equal(r.values.get("second"), undefined);
+    assert.deepEqual(
+      r.puts.filter((put) => put.includes("good")),
+      [],
+    );
+  });
+}
+
 test("an adapter value the validator accepts is kept", async () => {
   const journal: JournalEntry[] = [];
   const r = recording();
