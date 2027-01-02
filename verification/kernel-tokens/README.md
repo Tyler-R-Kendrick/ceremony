@@ -8,6 +8,7 @@ left behind. Each of these protocols has a model of its own here:
 
 | Group | Model | About |
 | --- | --- | --- |
+| `refresh` | `Refresh.tla` | a refresh token that is replaced whenever it is used |
 | `told` | `Told.tla` | what a person is told of an access token that may have ended, or come since |
 | `shared` | `Shared.tla` | the token that all runs of a tenant share, for which nobody approves |
 
@@ -62,6 +63,271 @@ is stopped too (`meetingsBehind` of `meets.ts`), or it is over before the first 
 
 These tests do not see every line of the tables below. Where a section says that a test fails
 without a line, or does not notice one, that line was taken out of the code to see it.
+
+## A refresh token
+
+`Refresh.tla` has two places (a person, a name and a configuration) that begin with the same
+refresh token, and two callers. A caller is a step `refresh` or an approval of the person.
+The provider replaces a token whenever it is used, and may answer with one there was before.
+
+| Rule | What it says | Result |
+| --- | --- | --- |
+| `SentOnce` | The provider never sees a refresh token that it has taken already | Holds where a caller dies or is given up on, up to the limit below (`LimitSendsLate`). Holds for one that is slow and has its run still. Findings 1 and 7, which are closed, broke it |
+| `OneIsOut` | While a caller that has its run is out with a token, no other such caller is | Holds. Two lines keep it, the lock of a token and the look at its mark, and it breaks only without both (`BrokenTokenAlone`) |
+| `SendsMarked` | A token is sent only while the store says that it is sent | Holds |
+| `SpentIsKnown` | A place whose token is spent has what replaced it, or the store says that the token was sent. The next run then asks the person | Holds as `SentOnce` does |
+| `NewerStays` | What a refresh got takes the place only of the token that it began with, or of nothing | Holds |
+| `NobodyAsked`, `NothingStuck` | Where nothing goes wrong, or the provider only says that it is down, nobody is asked again and every place has a token that is good | Holds |
+| `NewerAccessStays` | The access token a refresh got takes the place only of the one there was as it began, of nothing, or of one that has ended | Holds, also where a caller dies, is given up on or is slow. Finding 4, which is closed, broke it (`BrokenStoresOnce`) |
+| `SendsForNone` | No token is sent for a place that has a good access token | Holds without approvals and where nothing goes wrong. Finding 4, which is closed, broke it (`BrokenStoresOnceEnded`) |
+| `Settles` | Once no access token ends any more and callers go on, every place gets an access token that is good and keeps it, or its person is asked | Holds where a caller dies. A refresh is begun as often as it takes. That the person is asked only where something went wrong is `NobodyAsked` |
+
+A caller that dies while it is out leaves the mark that the token was sent, and the person is
+asked. That is meant: nobody can say what came of it.
+
+| Action | Code (`oauth-runs.ts`) | Config without it |
+| --- | --- | --- |
+| `Begins` | the step `refresh`, line 734, begun by the runner where `freshIn` has found nothing | |
+| `TakesPlace`, `FreesPlace` | `aloneAs(admitted, vault, ...)`, line 735 | `BrokenAlonePlace`, `BrokenTakeOver` (`tradeLeft` of `runs.ts`) |
+| `Looks` | lines 736 to 753, and `latestOf`, line 765 | `BrokenLookFresh`, `BrokenFollow` |
+| `TakesToken`, `FreesToken` | `aloneAs(admitted, one.vault, ...)`, line 663 | `BrokenAloneToken`, `BrokenTokenAlone` (with the look of `Marks`) |
+| `LooksNext` | `one.next()`, line 664, and then `latestOf` again, line 765 | `BrokenLookNext` |
+| `Marks` | `sentOnce`, lines 262 to 266 | `BrokenLookMark` |
+| `Renews` | `renew()`, the look at the lease of the run, line 678 | `BrokenLookLease`, `BrokenLastLook` (with the look at the mark) |
+| `LooksMine`, `Sends` | `isMine()`, the last look before the request, line 681, which is lines 267 to 270, and the request | `BrokenLookMine` (line 681), `BrokenLookLapsed` (the clock in line 270), `BrokenLookRoomSent` (`CALL_MS` there), `BrokenLastLook` |
+| `Unmarks` | `untaken`, lines 272 to 275 and 690 to 698 | `BrokenUnmark`, `BrokenUnmarkMine`, `BrokenLostIsUnknown` |
+| `KeepsRefresh`, `KeepsAccess` | `keepAll`, lines 755 to 763 | `BrokenKeepKnown` |
+| `Given` | `givenAgain(asked)`, lines 707 to 709 | `BrokenGivenCompared` |
+| `Ends` | `one.end(mark, next)`, line 716 | `BrokenEndMine` |
+| `Commits` | the runner writes how a step ended, and drops the refresh token for `refreshRejected`. What a refresh got is stored by then: `stored`, line 761, and lines 1212 to 1215 of `src/kernel/run.ts` | `BrokenStoresOnce`, `BrokenStoresOnceEnded` (those lines) |
+| `Asks`, `IsQuiet`, `Approves` | `approvedBy`, lines 796 to 799 | `BrokenQuiet` |
+| `ApprovedAgain` | lines 803 to 807 | `BrokenGiven`, `BrokenGivenCompared` |
+| `Stores`, `StoresRefresh`, `StoresAccess` | the runner reads the versions (`commit`, line 1105 of `src/kernel/run.ts`), says how the step ended, and stores one value after the other (`apply`, lines 1060 to 1068), for an approval | |
+
+`Looks` reads two versions and two values, and then follows the marks from token to token. The
+versions come first, so a change in between is seen when the values are stored. A token that is
+replaced in between is seen by `LooksNext`. That one then follows the marks once more, from the
+token that the place had as `Looks` read it (`from`): where the mark of an earlier token was dropped
+meanwhile, because that one was given again, the caller goes back to it (`ReachWentBack`). `Marks`
+reads the version, looks, and puts over that version: who loses that comparison has sent nothing, as
+whoever finds the mark. `givenAgain` and `end` read and then change over the version they read. A
+mark that is made in between keeps them from changing anything, which in the model is the order in
+which they come after it and find a younger mark.
+
+`Commits` is the entry of the journal and then the drop, over the version that the step began
+with. Whoever stores something between the two makes the drop fail, as if they had come after
+both. Whoever reads the refused token between them finds its mark, sends nothing, and is refused
+as well. A caller that dies there leaves the drop to the next caller of its run, as one that dies
+before the entry leaves the whole step. `StoresRefresh` is the entry of an approval and the first
+of its two changes. A caller that loses its run after the entry goes on, as in the code: each
+change is over a version, so one that comes late changes nothing.
+
+What a refresh has got, or has found there, is stored once: by `keepAll`, under the lock of its place
+and over the versions from before. The step says so (`stored`), and its runner stores none of that. For
+a step that says nothing the runner takes a value that the step does not require for newer than whatever
+was stored meanwhile (lines 1208 to 1210), and stores it over the version it reads after the step (line
+1105). For a refresh that is what `BrokenStoresOnce` does.
+
+The store may fail as a refresh stores what it got, with the change or without it (`unkept`). `keepAll`
+ends there, and what it has not stored is for the runner (`left`). The step names the versions it knew
+before the request (`over`, line 1211), and the runner puts nothing over a newer one
+(`BrokenStoresOver`).
+
+`keep` puts a token over the version from before the step, or where there is none. A caller that was
+given up on between its two tokens may so bring its access token after the next one has stored a newer
+refresh token, and before that one has stored its access token, which then stays out. The place has an
+access token that is good and not the last one. `MeetsRefresh` has that end.
+
+A caller looks twice before the request, and each look is a step. `renew` asks for the lease of the
+run, and gets a whole one from then on (`renew` in `src/kernel/store/journal.ts`). `isMine` asks for the
+mark, and reads the clock once it has the answer. That clock is what holds the two together. The mark
+was made before the lease was renewed, so a caller that loses its run after `renew` comes to its request
+when the mark is a lease old (`IsRenewed` in `Fails`), and sends nothing. It does not matter whether one
+transaction took that long, or all of them together.
+
+Each look stops another caller. One that was given up on may find its mark still there, and less than a
+lease old: its lease began before it made the mark (`BrokenLookLease`). One that is slow and alive
+(`IsSlow`) has its lease, which its process renews. But `givenAgain` takes its mark for lapsed a lease
+after it was made (line 328), and an approval that gives the token again drops it (`BrokenLookMine`), or
+is about to (`BrokenLookLapsed`). Where nobody is slow the look at the lease is enough by itself, as
+nothing comes between it and the request then (`LookMineTaken`). `RefreshSlow` has the rules for a slow
+caller. `refresh.test.ts` and `tests/kernel-bind/oauth-slow.test.ts` have one on the real routes.
+
+By one clock no mark is gone that is less than a lease old and whose caller has its run. So no rule needs
+that `isMine` asks whether the mark is there, beside its age (line 267). By the clock of another process,
+which may be ahead, a mark lapses sooner. `oauth-slow.test.ts` has such a process, and fails without that
+half. The clocks can differ by so much that the mark is dropped after this look, and nothing here
+prevents that.
+
+`isMine` leaves the time that a call may take (`CALL_MS`) before the mark is a lease old. A request that
+leaves after that look is over before the mark lapses, also where the provider takes its time to read it.
+Without that the provider may read it after an approval that was asked for once the mark had lapsed, and
+the token is sent twice (`BrokenLookRoomSent`). In the model a mark is a lease old or it is not, so a
+caller that comes in the last quarter of its lease sends nothing in the code, and sends here.
+
+`Sends` has the last look and the request in one step. A caller that is held up between
+those two sends a token that others may have by then. Nothing in this process can prevent
+that: `LimitSendsLate` shows it, and the `Meets` configs have it too (`SendsLate`).
+
+Bounds: two callers, two places, three tokens, three beginnings of a refresh, one end of an
+access token, one approval and one fault. What differs from that:
+
+| Config | |
+| --- | --- |
+| `RefreshCalm`, `FindingAccessBackEnded`, `ClosedAccessBackEnded`, `BrokenStoresOnceEnded`, `BrokenLookFresh`, `BrokenAloneToken`, `BrokenTokenAlone`, `BrokenLookNext`, `BrokenFollow` | four tokens, four beginnings, two ends, no approval and no fault |
+| `RefreshStalls` | two faults |
+| `RefreshDown`, `BrokenUnmark` | two faults, no approval |
+| `RefreshGiven`, `BrokenGiven`, `BrokenQuiet` | one place, two ends, two approvals, no fault |
+| `ClosedGivenBetween` | the one fault is a caller that is given up on. `Refresh` has the others |
+| `FindingAccessBack`, `BrokenStoresOnce` | one place, no fault |
+| `RefreshMarked`, `BrokenLastLook`, `LookMineTaken`, `FindingGivenBetween`, `BrokenLookLease`, `LimitSendsLate` | one place, four tokens |
+| `RefreshSlow`, `BrokenLookMine`, `BrokenLookLapsed`, `BrokenLookRoomSent`, `FindingSlowSends` | one place, four tokens, and the one fault is a slow caller |
+| `ClosedSlowSends` | the one fault is a slow caller |
+| `RefreshSettles`, `BrokenTakeOver` | six tokens, no approval, and no bound on the beginnings |
+| `BrokenUnmarkMine` | two tokens, two beginnings, two faults |
+| `BrokenEndMine` | one place, two faults |
+| `Chart` | one caller, one place, two beginnings |
+
+Left out:
+
+- a slow caller beside anything else that goes wrong, and in the `Meets` configs;
+- three callers at once, scopes that are not enough (`isEnough`), and a store that fails anywhere but in `keepAll`;
+- a provider that answers a refresh with the token it was sent (line 692 takes the mark back
+  then, and line 702 says that nothing replaced it): in the model every refresh gets another
+  one. The tests here do not notice line 692, and four `oauth-` tests in `tests/kernel-bind/`
+  fail without it;
+- a caller that finishes the changes of one that died (`apply` with `made` false). It puts them
+  over the versions that the dead one read, so it changes nothing that the other would not have;
+- a client that is refused, and the registration of one (`registerClient`, line 723: `aloneAs`
+  and a second look at the client that is held);
+- the limit in `latestOf` (`MOST_REPLACED`): after a thousand replacements that one place has not
+  followed, its person is asked again;
+- the trade of an authorization code. `exchangeCode` in `oauth-routes.ts` (line 84) sends the
+  code through `sentOnce`, with a mark in the vault of the person and without a look at that mark
+  before the request. Only one session has the code, and its mark is made and taken back by the
+  lines that `Marks` and `Unmarks` stand for. Nobody gives a code a second time, so its mark never
+  goes in any other way, and whoever finds it asks the person anew. Here the trade is one step,
+  `Approves`, as in `Told.tla`. `refresh.test.ts` shows on the real routes that a code is not
+  sent again after its caller died.
+
+The group takes eight to nine minutes with two configs at a time, about half of them for the
+tests. `ClosedGivenBetween` is the longest config, with a minute and a half.
+
+### Finding 1, closed: a token is given again while a caller may still send it
+
+The path is that of `BrokenLookLease`, which has the code without line 678. `refresh.test.ts` and
+`tests/kernel-bind/oauth-slow.test.ts` go there on the real routes. `oauth-held-up.test.ts` there has
+callers that either of the two looks stops.
+
+1. A caller A marks the refresh token T as sent, and is held up for longer than its lease
+   before it looks whether the mark is still its own.
+2. The person is asked again and approves. The provider answers with T, as some do that keep
+   one refresh token for each client and person.
+3. A goes on, and asks for the lease of its run (line 678), which another caller has or which is over.
+   It sends nothing. `givenAgain` has not taken the mark away yet, and the mark may be younger than a
+   lease, so `isMine()` would say yes.
+4. The approval goes on: the mark is older than what it asked for, so `givenAgain` drops it. T is
+   stored as a good one, and it is good.
+
+Without line 678 A sends T in step 3, and the provider replaces it. Step 4 then drops what T was
+replaced with, and the next refresh sends T a second time. A provider that watches for that
+withdraws every token of this approval.
+
+`FindingGivenBetween` has the shortest way there, and holds. In `ClosedGivenBetween` `SentOnce`,
+`OneIsOut`, `SpentIsKnown` and `NewerStays` hold for two places where one caller is given up on. No
+config has a provider that gives a token twice with two things that go wrong and every rule.
+
+### Finding 4, closed: the runner stores an older access token over an approved one
+
+The path is that of `BrokenStoresOnce`, which has the code without lines 1212 to 1215 of
+`src/kernel/run.ts`. `refresh.test.ts` and `tests/kernel-bind/oauth-stored-once.test.ts` go there on the
+real routes. In `tests/kernel-bind/oauth-found-fresh.test.ts` the run finds a good token that another
+one has got, and says the same of it (line 751). Nobody dies in it and nobody is held up for longer than a lease.
+
+1. A run refreshes. `keepAll` stores the refresh token and the access token it got (lines 759
+   to 761), and the place is free for others from line 777 on.
+2. Before the runner writes how the step ended, the person comes back with an approval from
+   another session. The trade is made, and both of its tokens are stored.
+3. The runner of the refresh writes how the step ended. The step has said that both are stored, so
+   the runner stores neither.
+
+Without those lines the runner reads the version of the access token in step 3 (line 1105), which is
+that of the approved one, and stores its own over it. The place then has the refresh token of the
+approval and the access token from before it. A provider that withdraws what it gave before an approval
+leaves the person with an access token that is refused until it ends by the clock, and a scope that was
+approved just then is missing. With no approval, a token that ends between the two stores is put back in
+the same way after another run has dropped it, and keeps out what the next refresh got
+(`BrokenStoresOnceEnded`).
+
+`FindingAccessBack` and `FindingAccessBackEnded` have the shortest ways there, and hold.
+`ClosedAccessBack` has two places, a caller that dies or is given up on, and a provider that may give a
+token again.
+
+A token that `keepAll` could not store is not in `stored`, and the runner stores it. The step gives the
+versions from before the request with it (`over`, line 774), so an approval that came since stays.
+`FindingAccessUnkept` has the shortest way there, and `ClosedAccessUnkept` two places and a reply that is
+lost as well. Both hold. Without `over` (`BrokenStoresOver`) the older access token replaces the approved
+one. `oauth-stored-once.test.ts` has a store that fails before the change, and one that fails after it.
+
+The runner may store such a token only once it has ended, while another run refreshes. What that one gets
+goes over it (`isGone`, line 359), and `KeptGood` says so. Without that it would be lost, and the next run
+would refresh once more (`BrokenKeepsEnded`). In `Refresh.tla` a token ends only in its place. In
+`Shared.tla` it also ends in the hand of a caller that has yet to store it.
+
+`tokenBy` does the same for the token of a tenant, and for one that was traded: see "The token of a
+tenant", and `tests/kernel-bind/machine-stored-once.test.ts`.
+
+### Finding 7, closed: a slow caller sends a token whose mark has lapsed
+
+The path is that of `BrokenLookLapsed`, which has the code without the clock in line 270.
+`refresh.test.ts` and `tests/kernel-bind/oauth-slow.test.ts` go there on the real routes. Nobody has lost
+its run in it.
+
+1. A caller A marks the refresh token T as sent, and takes longer than a lease from there to the
+   request. Its process lives and renews the lease of its run.
+2. The person approves, under another name of the provider or from another session. The provider
+   answers with T, and that answer is on its way.
+3. A looks. It has its run, and the mark is still its own, as nobody has dropped it yet. But it is more
+   than a lease old, so A sends nothing.
+4. The approval goes on before A has said how that ended (line 716). The mark was made more than a
+   lease before the approval was asked for, so `givenAgain` takes A for gone and drops it (lines 328
+   to 330). T is stored as a good one, and it is good.
+
+Without the clock in line 270 A sends T in step 3, the provider replaces it, and the next refresh sends
+it a second time. The same comes of a request that leaves before the mark is a lease old and is read after
+that, so A sends nothing either where less is left than a call may take. The clock has to be read after the store has answered. Where it is read before that,
+or where only one of the looks is timed, A sends T after an approval that came during the last of them.
+
+Where A says how that ended before the approval goes on, the mark stays, as `end` does not say that
+nothing was sent. The next refresh then sends nothing and the person is asked once more.
+
+`FindingSlowSends` has the shortest way there, and holds. In `ClosedSlowSends` `SentOnce`, `OneIsOut`,
+`SpentIsKnown` and `NewerStays` hold for two places where one caller is slow.
+
+### Against the code
+
+`refresh.test.ts` has two requests of one person meet, with a provider in the same process that
+replaces every token it takes. Some ends need the second request to be stopped too, or to be over
+before the first one comes, and the test has those orders as well. The end is what the store has
+for each place, the mark of each token and how that ended, and which tokens the provider takes
+(`RefreshMeets.tla`). Where there is one place, `not the last` says that its access token is not
+the one that the provider gave last. Each of the last two configs has two files, one for the first
+request that dies and one for the rest, since `--test-timeout` counts for a whole file.
+
+| Config | The second request | Ends |
+| --- | --- | --- |
+| `MeetsRefresh` | begins another run, which refreshes too | 17 |
+| `MeetsApproval` | comes back with an approval, and the provider gives the token there is | 25 |
+| `MeetsPlaces` | refreshes in another place that has the same token | 23 |
+
+Tests of their own have a provider that did not take the token (`Unmarks`), one that has refused it,
+so that its mark stays for the other place that has it, a caller whose mark is gone, before its
+request (`LooksMine`) and after it (`Unmarks`, `Ends`), and a slow one. The `refresh` tests fail
+without any one of lines 663, 664, 678, 681, 746, 272 to 275, 308, 359 and 806 of `oauth-runs.ts`
+(without line 806 only the test of finding 1), or without the clock in line 270, and do not end where `latestOf` follows no
+replacement. `refresh-places.test.ts` fails where line 702 records no token that replaced the one it
+sent. They do not notice lines 707 to 709, for which `MeetsRefresh` would need a provider that gives
+an old token again: two `oauth-` tests in `tests/kernel-bind/` fail without them.
 
 ## What a person is told
 

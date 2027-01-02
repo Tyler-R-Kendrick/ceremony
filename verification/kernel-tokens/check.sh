@@ -11,7 +11,7 @@
 # Exit 0: every config did what is recorded, and the code does what the models
 # say.  Exit 1: something changed.  Exit 2: there is no such group.
 set -u
-groups='told shared'
+groups='refresh told shared'
 group=${1:-all}
 case " all $groups " in
   *" $group "*) ;;
@@ -27,6 +27,55 @@ trap 'rm -rf "$out"' EXIT
 # group | spec | config | expected | what it is
 #   expected is "holds", or the name of the rule that must break
 table='
+refresh|Refresh|Refresh|holds|two places with one token, an approval, and a caller that dies, a reply that is lost or a provider that is down
+refresh|Refresh|RefreshStalls|holds|the same, where a caller is given up on and lives, and a reply is lost; the provider never gives a token twice
+refresh|Refresh|RefreshCalm|holds|nothing goes wrong: nobody is asked again
+refresh|Refresh|RefreshDown|holds|... nor where the provider is down twice
+refresh|Refresh|RefreshGiven|holds|... nor where approvals and refreshes give a token there was before
+refresh|Refresh|RefreshMarked|holds|a token is sent only while the store says so, also by a caller that was given up on
+refresh|Refresh|RefreshSlow|holds|... and by one that is slow and has its run still
+refresh|Refresh|RefreshSettles|holds|every place gets an access token that is good, or its person is asked
+refresh|Refresh|ClosedGivenBetween|holds|... in two places, with every rule
+refresh|Refresh|ClosedAccessBack|holds|... and where a caller is given up on or dies: a token that a refresh got replaces none that is newer
+refresh|Refresh|ClosedAccessBackEnded|holds|finding 4, closed: no token is sent for a place that has a good access token
+refresh|Refresh|ClosedAccessUnkept|holds|... nor does one that the store has failed to keep, or that it has kept and failed to say so, replace any that is newer
+refresh|Refresh|ClosedSlowSends|holds|the same, where a caller is slow and has its run still
+refresh|Refresh|FindingGivenBetween|holds|finding 1, closed: a token is given again while a caller that was given up on has yet to send it
+refresh|Refresh|FindingAccessBack|holds|finding 4, closed: an access token is approved between what a refresh has stored and what its runner says
+refresh|Refresh|FindingAccessBackEnded|holds|finding 4, closed: ... and one that has ended by then does not come back
+refresh|Refresh|FindingAccessUnkept|holds|finding 4, closed: the store fails as a refresh stores its access token, and one is approved before the runner stores it
+refresh|Refresh|FindingSlowSends|holds|finding 7, closed: a slow caller that has its run comes to its request as its mark has lapsed, while an answer that gives the token again is on its way
+refresh|Refresh|LimitSendsLate|SentOnce|the limit: a caller is held up between its last look and its request
+refresh|Refresh|BrokenAlonePlace|SpentIsKnown|broken variant: two runs of a place refresh at once
+refresh|Refresh|BrokenTakeOver|Settles|broken variant: the place and the token of a caller that died are not taken over
+refresh|Refresh|BrokenTokenAlone|OneIsOut|broken variant: a token has neither a lock nor a look at its mark, either of which keeps it from two callers
+refresh|Refresh|BrokenLookFresh|SendsForNone|broken variant: who gets the place does not look whether there is an access token by now
+refresh|Refresh|BrokenFollow|NothingStuck|broken variant: what a token was replaced with is not used
+refresh|Refresh|BrokenAloneToken|NobodyAsked|broken variant: two places send one token at once
+refresh|Refresh|BrokenLookNext|NobodyAsked|broken variant: who gets the token does not look whether it was replaced by now
+refresh|Refresh|BrokenLookMark|SentOnce|broken variant: a token is sent that was sent before
+refresh|Refresh|BrokenLookLease|SentOnce|broken variant: a caller sends a token that has lost its run, which is finding 1
+refresh|Refresh|BrokenLookMine|SendsMarked|broken variant: a slow caller that has its run sends a token whose mark is gone
+refresh|Refresh|BrokenLookLapsed|SentOnce|broken variant: ... or whose mark has lapsed and is there yet, which is finding 7
+refresh|Refresh|BrokenLookRoomSent|SentOnce|broken variant: ... or whose mark lapses before the provider has read the request
+refresh|Refresh|BrokenLastLook|SendsMarked|broken variant: a caller that was given up on does so, as there is no last look at all
+refresh|Refresh|LookMineTaken|holds|without the look at the mark, where nobody is slow: a caller that was given up on is stopped by the look at its lease
+refresh|Refresh|BrokenLostIsUnknown|SpentIsKnown|broken variant: a lost reply counts as an answer that nothing was done
+refresh|Refresh|BrokenUnmarkMine|SpentIsKnown|broken variant: the mark of another caller is taken back
+refresh|Refresh|BrokenUnmark|NothingStuck|broken variant: the mark stays where the provider did not take the token
+refresh|Refresh|BrokenKeepKnown|NewerStays|broken variant: what a refresh got replaces what was approved since
+refresh|Refresh|BrokenGivenCompared|SpentIsKnown|broken variant: a token that is given again is taken for good, whoever has sent it since
+refresh|Refresh|BrokenGiven|NothingStuck|broken variant: a token that is given again stays marked as sent
+refresh|Refresh|BrokenQuiet|NothingStuck|broken variant: an approval does not wait for the refresh that is out
+refresh|Refresh|BrokenEndMine|SpentIsKnown|broken variant: a caller says how the token of another ended
+refresh|Refresh|BrokenStoresOnce|NewerAccessStays|broken variant: the runner stores what a refresh got once more, which is finding 4
+refresh|Refresh|BrokenStoresOnceEnded|SendsForNone|broken variant: ... also where that has ended and is gone by then
+refresh|Refresh|BrokenStoresOver|NewerAccessStays|broken variant: what the store has failed to keep the runner stores over whatever is there
+refresh|Refresh|BrokenKeepsEnded|KeptGood|broken variant: a refresh leaves an access token there that has ended, and loses the one it got
+refresh|Refresh|ReachFollowed|NeverFollowed|reached: a run goes on with what replaced its token
+refresh|Refresh|ReachWentBack|NeverWentBack|reached: a run that finds its token replaced goes back to an earlier one, which was given again
+refresh|Refresh|ReachGivenBack|NeverGivenBack|reached: a token that was sent is given again, and is good
+refresh|Refresh|ReachBesideLost|NeverSentBesideLost|reached: two callers are out with one token, one of them given up on
 told|Told|Told|holds|two requests, four runs of a session, a token that ends, another session that gets one, and a caller that dies
 told|Told|ToldThree|holds|the same with four requests, one after another, and five runs
 told|Told|ToldAges|holds|the same with three requests, two tokens from elsewhere, and two whole lives of a token
