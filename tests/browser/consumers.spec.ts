@@ -15,13 +15,15 @@ test.use({
 });
 test.beforeAll(async () => {
   test.setTimeout(180000);
+  // A version published seconds ago can be listed before it can be downloaded.
+  const before = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   const workspace = fileURLToPath(new URL("../../", import.meta.url));
   const temp = await mkdtemp(join(tmpdir(), "ceremony-consumers-"));
-  const packed = await run(
-    "npm",
-    ["pack", "--json", "--pack-destination", temp],
-    { cwd: workspace },
-  );
+  // Each command is a step: a failed step's line is what the CI report keeps.
+  const packed = await test.step("pack", () =>
+    run("npm", ["pack", "--json", "--pack-destination", temp], {
+      cwd: workspace,
+    }));
   const tarball = join(temp, JSON.parse(packed.stdout)[0].filename);
   for (const [index, framework] of ["react", "vue"].entries()) {
     const root = join(temp, framework);
@@ -30,20 +32,29 @@ test.beforeAll(async () => {
       root,
       { recursive: true },
     );
-    await run(
-      "npm",
-      ["install", "--cache", "/tmp/ceremony-npm-cache", tarball],
-      { cwd: root, maxBuffer: 4_000_000 },
-    );
+    await test.step("install", () =>
+      run(
+        "npm",
+        [
+          "install",
+          "--before",
+          before,
+          "--cache",
+          "/tmp/ceremony-npm-cache",
+          tarball,
+        ],
+        { cwd: root, maxBuffer: 4_000_000 },
+      ));
     if (framework === "vue")
       await expect(access(join(root, "node_modules/react"))).rejects.toThrow();
     if (framework === "react") {
-      await run(
-        process.execPath,
-        [
-          "--input-type=module",
-          "-e",
-          `
+      await test.step("render on the server", () =>
+        run(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `
         import { createElement } from 'react';
         import { renderToString } from 'react-dom/server';
         import { TeachingConnection } from '@ceremony/auth/react';
@@ -51,14 +62,15 @@ test.beforeAll(async () => {
         const html = renderToString(createElement(TeachingConnection, { webmcp: false, autoFocus: false }));
         if (!html) throw new Error('Teaching SSR produced no content');
       `,
-        ],
-        { cwd: root },
-      );
+          ],
+          { cwd: root },
+        ));
     }
-    await run("npm", ["run", "build"], {
-      cwd: root,
-      maxBuffer: 4_000_000,
-    });
+    await test.step("build", () =>
+      run("npm", ["run", "build"], {
+        cwd: root,
+        maxBuffer: 4_000_000,
+      }));
     servers.push(
       await preview({
         root,
