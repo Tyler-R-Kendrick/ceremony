@@ -176,6 +176,110 @@ test("AC-07 AC-10 AC-35: authoritative recording consent and durable continuatio
   );
 });
 
+/** Entries of the outbox, by id, and what a pass over them delivers. */
+async function outbox(t: TestContext) {
+  const store = new SQLiteCeremonyStore(":memory:", {
+    current: "test",
+    keys: { test: randomBytes(32) },
+  });
+  t.after(() => store.close());
+  let ahead = 0;
+  const transaction = store.transaction.bind(store);
+  t.mock.method(
+    store,
+    "transaction",
+    (work: Parameters<typeof transaction>[0]) =>
+      transaction((tx) => {
+        const now = tx.now.bind(tx);
+        t.mock.method(tx, "now", async () => (await now()) + ahead);
+        return work(tx);
+      }),
+  );
+  const key = (id: string) => ({
+    tenant: actor.tenantId,
+    kind: "outbox" as const,
+    id,
+  });
+  const entry = (id: string, dueAt?: number) => ({
+    task: "wake",
+    runId: "run",
+    subjectId: actor.subjectId,
+    status: "pending",
+    deliveryId: id,
+    ...(dueAt === undefined ? {} : { dueAt }),
+  });
+  return {
+    store,
+    now: () => store.transaction((tx) => tx.now()),
+    wait: (ms: number) => void (ahead += ms),
+    add: (id: string, dueAt?: number) =>
+      store.transaction((tx) => tx.put(key(id), entry(id, dueAt), null)),
+    /** The entry is put in the place of the one there is. */
+    change: (id: string, dueAt: number) =>
+      store.transaction(async (tx) => {
+        const there = await tx.get(key(id));
+        await tx.put(key(id), entry(id, dueAt), there?.revision ?? null);
+      }),
+    look: (id: string) =>
+      store.transaction((tx) => tx.get<{ status: string }>(key(id))),
+    pass: async (deliver: (id: string) => Promise<void> = async () => {}) => {
+      const delivered: string[] = [];
+      const handler = async ({ deliveryId }: { deliveryId: string }) => {
+        delivered.push(deliveryId);
+        await deliver(deliveryId);
+      };
+      let failure: unknown;
+      await deliverContinuations(
+        store,
+        actor,
+        new Map([["wake", handler]]),
+      ).catch((error: unknown) => {
+        failure = error;
+      });
+      return { delivered, failure };
+    },
+  };
+}
+
+test("an outbox entry that names a moment is left alone until the store's clock reads it", async (t) => {
+  const box = await outbox(t);
+  const dueAt = (await box.now()) + 600_000;
+  await box.add("later", dueAt);
+  await box.add("now");
+  const before = await box.look("later");
+  assert.deepEqual((await box.pass()).delivered, ["now"]);
+  assert.deepEqual(await box.look("later"), before);
+  box.wait(600_000);
+  assert.deepEqual((await box.pass()).delivered, ["later"]);
+  assert.equal((await box.look("later"))?.value.status, "delivered");
+  assert.deepEqual((await box.pass()).delivered, []);
+});
+
+test("an outbox entry whose delivery fails keeps no other waiting", async (t) => {
+  const box = await outbox(t);
+  for (const id of ["a", "b", "c", "d"]) await box.add(id);
+  const first = await box.pass(async (id) => {
+    if (id === "a" || id === "c") throw new Error(`${id} failed`);
+  });
+  assert.deepEqual(first.delivered, ["a", "b", "c", "d"]);
+  assert.match(String(first.failure), /a failed/);
+  // Those that failed are still to be delivered, at once.
+  const second = await box.pass();
+  assert.deepEqual(second.delivered, ["a", "c"]);
+  assert.equal(second.failure, undefined);
+});
+
+test("an outbox entry that was changed after a pass listed it is left to a later pass", async (t) => {
+  const box = await outbox(t);
+  await box.add("a");
+  await box.add("b");
+  const pass = await box.pass(async (id) => {
+    if (id === "a") await box.change("b", 0);
+  });
+  assert.deepEqual(pass, { delivered: ["a"], failure: undefined });
+  assert.deepEqual((await box.pass()).delivered, ["b"]);
+});
+
 test("AC-27: execution, revalidation and continuation lock their record before its lease", async (t) => {
   const f = await fixture(t);
   const transaction = f.store.transaction.bind(f.store);
