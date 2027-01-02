@@ -119,18 +119,23 @@ A vault without `stage` works, and has the limit that is named below.
 A version is a string and may be stored: the kernel keeps it with the changes a
 journal entry stands for. A finding of a probe names the versions there were
 before the probe was asked, for the fact and all that rests on it. A step that
-reports a value bad or uses it up names the version it was given, and the
-versions there were then of all that rests on it. A run that finds a value
-missing does the same for what rests on that. So a value goes with the one it
-was made from, and never with a report about an older one. The values a step or
-a page is given belong together: they are read again as long as another run
-stores one of them, or something that rests on them, meanwhile. A value whose
-version nobody knows is not dropped. A value a step makes replaces what there is
-when it is made, or the one it used. A change that is refused is not made:
-somebody has stored something since. If what is there is then no use to the run,
-the run finds the value missing and looks for it again. One case is made good at
-once. When another run drops the value that a new one was about to replace, the
-caller that made the new one stores it all the same.
+reports a value bad or uses it up names the version it was given, and the versions
+there were then of all that rests on it. A run that finds a value missing does the
+same for what rests on that. So a value goes with the one it was made from, and
+never with a report about an older one. The values a step or a page is given
+belong together: they are read again as long as another run stores one of them, or
+something that rests on them, meanwhile. A value whose version nobody knows is not
+dropped. A value a step makes replaces what there is when it is made, or the one
+it used. An adapter that puts a value in the vault itself, so that other runs have
+it at once, names its fact in `stored` beside the values. The run then stores
+nothing for it, and what others have put there since stays. An adapter may also
+name in `over` the version that it knew before it asked for a value. The run then
+stores the value over that version or where nothing is left, and over nothing
+newer. That is for an adapter that could not put it in the vault. A change that is
+refused is not made: somebody has stored something since. If what is there is then
+no use to the run, the run finds the value missing and looks for it again. One
+case is made good at once. When another run drops the value that a new one was
+about to replace, the caller that made the new one stores it all the same.
 
 That holds only for the caller that made it. If that caller dies after its result
 is journaled and another run drops what is there, the caller that takes over
