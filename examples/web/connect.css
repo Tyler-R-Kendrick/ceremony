@@ -601,6 +601,33 @@ kbd {
 .connect-drawer[data-wide] {
   width: min(1020px, 100vw);
 }
+/*
+ * A connection on the kernel is all there is in its drawer, and has its whole
+ * width: the layout of a step is proved for 320 pixels and up, which is all that
+ * a small phone has.
+ */
+.connect-drawer[data-run-only] {
+  padding-inline: 0;
+}
+.connect-drawer[data-run-only] > .drawer-head {
+  padding-inline: 16px;
+}
+@media (max-width: 660px) {
+  .connect-drawer[data-run-only] {
+    border-inline-start: 0;
+  }
+}
+.connect-drawer [data-kernel-run] {
+  color: var(--c-ink);
+}
+.connect-drawer [data-kernel-words] p {
+  margin-block-end: 16px;
+}
+.connect-drawer [data-kernel-run] button.primary {
+  color: #08090a;
+  background: var(--c-ink);
+  border-color: var(--c-ink);
+}
 .drawer-head {
   display: flex;
   align-items: center;

@@ -79,7 +79,32 @@ const totals = files.reduce(
 // against its own build (633000 over 616126). Left at 633000 this would pass
 // with 0.42% to spare, and the paragraph above already says what a ceiling
 // that close becomes.
-const budget = { raw: 648000, gzip: 201000 };
+//
+// Raised again for the GitHub connection on the kernel. Measured as the same
+// application without and with it:
+//
+//   without              639414 raw / 198985 gzip
+//   with                 701953 raw / 222235 gzip
+//   ------------------------------------------------
+//   cost                  62539 raw /  23250 gzip
+//
+// All but 1.3 kB of the raw cost is one lazy chunk, which is downloaded only by
+// a person who opens this connection where the host has it on the kernel. Built
+// by themselves, its two largest parts are:
+//
+//   the UI SDK primitive  37272 raw /  13601 gzip   src/react/ceremony-step.ts
+//   the layout            10836 raw /   4389 gzip   src/kernel/interface/sheet.ts
+//
+// The rest is the page: what it asks of the host and when, the measuring of the
+// font, and its words. The prover of the layout, the interpreter, the flow and
+// zod are not in it. The primitive is a new dependency of
+// the application and is most of the cost: `createParts` of @ui-sdk/web is one
+// module with no smaller entry. The host may still connect GitHub without the
+// kernel, so the application ships both ways; the older one can go once no host
+// needs it.
+//
+// The headroom is the same 2.8%.
+const budget = { raw: 721500, gzip: 228500 };
 const passed = totals.raw <= budget.raw && totals.gzip <= budget.gzip;
 mkdirSync("artifacts/bundle", { recursive: true });
 writeFileSync(
