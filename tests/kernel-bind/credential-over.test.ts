@@ -119,7 +119,7 @@ for (const flow of flows) {
     const { api, host, browser, allow } = await waiting(t);
     allow(false);
     host.later(2 * MINUTE + 1000);
-    await assert.rejects(host.pass());
+    await host.pass();
     assert.deepEqual(await host.secretsIn(), []);
     assert.equal(api.seen.length, 1);
     allow(true);

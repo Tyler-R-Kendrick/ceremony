@@ -97,7 +97,10 @@ test("a run the host's policy refuses is not gone on with, and is woken once it 
   host.allow(false);
   host.later(MINUTE + 1000);
   const { length } = host.github.calls;
-  await host.pass(TENANT).catch(() => undefined);
+  // That is no failure of the pass, however often it comes back to the run.
+  await host.pass(TENANT);
+  host.later(2 * MINUTE);
+  await host.pass(TENANT);
   assert.equal(host.github.calls.length, length);
 
   host.allow(true);
@@ -105,6 +108,59 @@ test("a run the host's policy refuses is not gone on with, and is woken once it 
   await host.pass();
   assert.equal(host.github.conversions, 1);
   assert.ok(outcomes(await host.journal(runId)).includes("converted"));
+});
+
+test("a run whose connection is switched off waits for it, and fails no pass", async (t) => {
+  const host = open(t);
+  const { runId } = await resting(host);
+  const other = { provider: async () => undefined };
+  // GitHub is off in the next deployment, and another connection is on.
+  const off = open(t, {
+    store: host.store,
+    kernelGitHub: false,
+    kernelOAuth: other,
+  } as object);
+  // Each has a clock of its own, and the store has that of the first.
+  const later = (ms: number) => [host, off].forEach((each) => each.later(ms));
+  later(MINUTE + 1000);
+  await off.pass();
+  later(2 * MINUTE);
+  await off.pass();
+  assert.equal(host.github.conversions, 0);
+
+  await host.pass();
+  assert.equal(host.github.conversions, 1);
+  assert.ok(outcomes(await host.journal(runId)).includes("converted"));
+});
+
+test("a run whose configuration was taken apart fails no pass", async (t) => {
+  let whole = true;
+  const host = open(t, {
+    configuration: async () => {
+      if (!whole) throw new Error("incomplete-github-configuration");
+      return { configurationVersion: "v1" };
+    },
+  } as object);
+  await host.as().begin();
+  whole = false;
+  host.later(61 * MINUTE);
+  await host.pass();
+  host.later(24 * 60 * MINUTE);
+  await host.pass();
+});
+
+test("a store that fails does fail the pass", async (t) => {
+  let broken = false;
+  const host = open(t, {
+    configuration: async () => {
+      if (broken) throw new Error("the store is away");
+      return { configurationVersion: "v1" };
+    },
+  } as object);
+  await host.as().begin();
+  broken = true;
+  host.later(61 * MINUTE);
+  await assert.rejects(host.pass(), /the store is away/);
 });
 
 test("each person's run goes on, though another's fails", async (t) => {
@@ -125,7 +181,7 @@ test("each person's run goes on, though another's fails", async (t) => {
     for (const other of runs) {
       if (other.subjectId !== subjectId) refused.add(other.subjectId);
     }
-    await host.pass().catch(() => undefined);
+    await host.pass();
     assert.deepEqual(outcomes(await host.journal(runId)), ["abandoned"]);
     host.later(2 * MINUTE);
   }

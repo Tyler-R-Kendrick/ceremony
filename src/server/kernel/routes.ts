@@ -64,6 +64,9 @@ import {
 } from "./runs.js";
 
 export const KERNEL_GITHUB_PATH = "/api/v1/kernel/github/";
+/** What `resolveGitHub` of the session's environment throws for a part of one. */
+const INCOMPLETE = "incomplete-github-configuration";
+
 const MANIFEST_RETURN = `${KERNEL_GITHUB_PATH}manifest-return`;
 /** An app has one such address at GitHub for good, so both paths share it. */
 const INSTALLATION_RETURN = "/api/v1/teaching/github/installation-return";
@@ -310,6 +313,13 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
           );
     return configurationVersion === run.configurationVersion;
   };
+
+  /** The same for a wake-up, where no configuration is no longer that one. */
+  const isStillCurrent = (actor: ActorContext, run: GitHubRun) =>
+    isCurrent(actor, run).catch((error: unknown) => {
+      if (error instanceof Error && error.message === INCOMPLETE) return false;
+      throw error;
+    });
 
   const admitRun = async (
     actor: ActorContext,
@@ -601,7 +611,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     flow: githubAppAccess,
     returnUrl: (runId) => options.returnUrl(runId),
     admit: admitRun,
-    isCurrent,
+    isCurrent: isStillCurrent,
     advance: advanceRun,
   });
 
