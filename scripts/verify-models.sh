@@ -3,13 +3,14 @@
 # compares every config's result with its expected row, more rows for the
 # kernel's two checkers. Exit 0 only when all of them do.
 #   npm run verify:models
-# The routes take more than an hour, so CI runs their groups in jobs of their own
-# (kernel-routes-models) and this with "--but-routes".
+# The routes take more than an hour, and the tokens more than half of one, so CI runs
+# their groups in jobs of their own (kernel-routes-models, kernel-tokens-models) and
+# this with "--but-groups".
 set -u
 case ${1:-} in
-  "" | --but-routes) ;;
+  "" | --but-groups) ;;
   *)
-    echo "verify-models.sh: only --but-routes can be left out, not \"$1\"" >&2
+    echo "verify-models.sh: only --but-groups can be left out, not \"$1\"" >&2
     exit 2
     ;;
 esac
@@ -31,9 +32,10 @@ run sh verification/kernel/check.sh
 run node --no-experimental-webstorage --import tsx \
   verification/kernel/bounds-and-moves.ts
 run sh verification/persistence/check.sh
-[ "${1:-}" = --but-routes ] || run sh verification/kernel-routes/check.sh
+[ "${1:-}" = --but-groups ] || run sh verification/kernel-routes/check.sh
+[ "${1:-}" = --but-groups ] || run sh verification/kernel-tokens/check.sh
 if [ -n "$failed" ]; then
   echo "failed:$failed"
   exit 1
 fi
-echo "every model verification passed${1:+, without those of the routes}"
+echo "every model verification passed${1:+, without those that have groups}"

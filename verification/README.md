@@ -20,12 +20,13 @@ charts with its `statechart` skill.
 | [kernel](kernel/README.md) | The vault follows the journal with several callers on one run; a step is never repeated because a value went missing | `verification/kernel/check.sh` | Rules hold, also for a vault change that lands after its lease; no run waits past its moment with no entry to wake it |
 | [connect-github](connect-github/README.md) | The kernel's GitHub flow as the person meets it: each step rests on the one before, no account, no app and no installation is asked for twice | `verification/connect-github/check.sh` | 6 rules hold |
 | [kernel-routes](kernel-routes/README.md) | A session has one open run, one code is out at GitHub at a time, and an app that was kept is not lost, whatever the host answers and whichever caller dies | `verification/kernel-routes/check.sh [group]` | Rules hold. No finding open, two limits of what a caller can prevent |
+| [kernel-tokens](kernel-tokens/README.md) | A refresh token is sent once and a newer token is not replaced; how a device code ended is told to its run; what a person entered is gone with the run | `verification/kernel-tokens/check.sh [group]` | Rules hold. No finding open, limits where a caller is held up after its last look |
 
 Every `check.sh` compares what TLC finds with what its README records and
 fails when anything changes: a rule that held and breaks, or a variant with a
 check taken out that no longer breaks its rule. `npm run verify:models` runs
-everything in the table. That of the routes takes more than an hour, so in CI each
-of its groups has a job of its own.
+everything in the table. That of the routes takes more than an hour and that of the
+tokens more than half of one, so in CI each of their groups has a job of its own.
 
 `verification/tlc.sh <area> <Spec> [Config]` runs one config with TLC 1.7.4,
 downloaded once and checked against its hash. It needs Java 11 or later.
@@ -33,7 +34,7 @@ downloaded once and checked against its hash. It needs Java 11 or later.
 ## Findings
 
 No finding is open. The READMEs of persistence, commands, ceremony-steps,
-github-handoff and kernel-routes keep those that were fixed, each with the path that led to it
+github-handoff, kernel-routes and kernel-tokens keep those that were fixed, each with the path that led to it
 and the config or test that fails when it comes back.
 
 ## Scope
