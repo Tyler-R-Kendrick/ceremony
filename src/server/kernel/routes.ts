@@ -43,6 +43,7 @@ import {
   WAKE_TASK,
   wakeRuns,
 } from "../../kernel/store/index.js";
+import { agentMayAnswer } from "../../kernel/ui/agent.js";
 import {
   assertRequestBoundary,
   boundedJson,
@@ -242,6 +243,10 @@ const json = (runId: string, status: RunStatus): Response =>
             request: {
               ...status.request,
               longest: longestOf(status.request.shows),
+              agentAnswers: agentMayAnswer(
+                githubAppAccess,
+                status.request.operator,
+              ),
             },
           }
         : {}),
