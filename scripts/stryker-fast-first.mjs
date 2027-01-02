@@ -12,11 +12,14 @@
  * three minutes for src/kernel/run.ts, where the file that hangs is done in
  * seconds without the mutant. So each file also has a limit of its own.
  *
+ * A process can also stand still on its way out, with every test done and said
+ * (nodejs/node#64274 is one way). It is ended and its result is kept.
+ *
  * Every mutant still runs, and a mutant survives only after every file that
  * covers it has passed.
  */
 import childProcess from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   createTapTestRunnerFactory,
@@ -78,6 +81,41 @@ export function fileLimit(ms, slackMs = SLACK_MS) {
 }
 
 /**
+ * How long a file may take in the dry run. A test is ended after five minutes
+ * (`--test-timeout`), so a file that is not done by now stands still outside
+ * its tests. Without this limit it held the dry run for all of its twelve
+ * minutes, and nothing said which file it was.
+ */
+const DRY_RUN_MS = 360_000;
+
+/** How long a process may take to exit once it has left its result. */
+const EXIT_MS = 20_000;
+
+/** What the tap runner's hook writes when a process exits, its last act. */
+export const resultOf = (pid) => `stryker-output-${pid}.json`;
+
+/**
+ * End a process that left its result and does not exit. What it said of its
+ * tests and the lines it covered are both there by then, so this counts as the
+ * exit it did not make. A test that failed, or a report cut short, still fails.
+ */
+function endAfterResult(child, directory, exitMs) {
+  const result = join(directory, resultOf(child.pid));
+  let since;
+  const timer = setInterval(() => {
+    if (!existsSync(result)) return;
+    since ??= performance.now();
+    if (performance.now() - since < exitMs) return;
+    clearInterval(timer);
+    const { emit } = child;
+    child.emit = (event, ...args) =>
+      emit.call(child, event, ...(event === "exit" ? [0, null] : args));
+    child.kill("SIGKILL");
+  }, exitMs / 20);
+  child.once("exit", () => clearInterval(timer));
+}
+
+/**
  * Make a tap runner choose its order from what it has seen so far, and stop a
  * file that hangs.
  *
@@ -88,7 +126,12 @@ export function fileLimit(ms, slackMs = SLACK_MS) {
 export function fastFirst(
   runner,
   order = new KillOrder(),
-  { directory = process.cwd(), slackMs = SLACK_MS } = {},
+  {
+    directory = process.cwd(),
+    slackMs = SLACK_MS,
+    dryRunMs = DRY_RUN_MS,
+    exitMs = EXIT_MS,
+  } = {},
 ) {
   const pinned = runner.options?.tap?.testFiles?.[0];
   const runFile = runner.runFile.bind(runner);
@@ -101,9 +144,11 @@ export function fastFirst(
 
   /** Start a file, and kill its process when its limit is over. */
   const runWithin = (file, options) => {
-    const limit =
-      file === pinned ? undefined : fileLimit(times?.[file], slackMs);
-    if (limit === undefined) return runFile(file, options);
+    const limit = measured
+      ? dryRunMs
+      : file === pinned
+        ? undefined
+        : fileLimit(times?.[file], slackMs);
     const { spawn } = childProcess;
     let child;
     childProcess.spawn = (...args) => (child = spawn(...args));
@@ -114,6 +159,8 @@ export function fastFirst(
     } finally {
       childProcess.spawn = spawn;
     }
+    if (child) endAfterResult(child, directory, exitMs);
+    if (limit === undefined) return running;
     const timer = setTimeout(() => {
       hung = `${file} was not done after ${limit} ms`;
       child?.kill("SIGKILL");
@@ -125,12 +172,12 @@ export function fastFirst(
     const started = performance.now();
     let ran;
     try {
-      ran = await (measured
-        ? runFile(file, options)
-        : runWithin(file, options));
+      ran = await runWithin(file, options);
     } catch (error) {
       // The next mutant may well loop in the same place.
-      if (hung !== undefined) order.tried(file, true);
+      if (hung === undefined) throw error;
+      if (measured) throw new Error(hung, { cause: error });
+      order.tried(file, true);
       throw error;
     }
     const killed = ran.testResult.failureMessage !== undefined;
@@ -143,6 +190,7 @@ export function fastFirst(
   if (dryRun)
     runner.dryRun = async (options) => {
       measured = {};
+      hung = undefined;
       try {
         const result = await dryRun(options);
         writeFileSync(join(directory, TIMES), JSON.stringify(measured));
