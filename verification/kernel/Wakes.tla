@@ -44,6 +44,7 @@ CONSTANTS
     WithWork,     \* the work of a run has an entry from the transaction that begins it on
     OwnName,      \* that entry has a name no other work of the run had
     WithAnswer,   \* an answer is put in the vault only once there is an entry for that
+    ClosesMade,   \* that entry is closed in the transaction that journals the answer
     OnlyNext,     \* a rest is a wait only where the step to do next is the one it is for
     LooksWork,    \* the entry of some work does nothing once that is done
     Closes,       \* it is closed in the transaction in which the work is done
@@ -149,7 +150,7 @@ WorkDone == IF Closes THEN Closed(ent, {work}) ELSE ent
 \* What a caller made for the answer it had is no use to it once that is journaled.
 Answered(p) ==
     LET mine == {x \in More : p \in Callers /\ ent[x].by = p}
-        left == Closed(ent, mine)
+        left == IF ClosesMade THEN Closed(ent, mine) ELSE ent
     IN [x \in Ids |-> IF x \in mine THEN Left(left[x]) ELSE left[x]]
 
 ----------------------------------------------------------------------------
@@ -440,7 +441,14 @@ AnswerWoken == given => \E x \in Ids : GoesOn(x)
 \* for one that a pass is delivering just then.
 WorkClosed == [][work # NoWork /\ work' = NoWork => ~ent'[work].is \/ claim[work] # NoOne]_vars
 
-\* Rule 8.  Nobody goes on with a run once its record says that it is over, so nothing
+\* Rule 8.  Once a caller has journaled the answer it had, the entry it made for that is
+\* closed, but for one that a pass is delivering just then.
+AnswerClosed ==
+    [][st = "waits" /\ st' = "mid" =>
+        \A x \in More : ent[x].by \in Callers /\ ent'[x].is =>
+            ent'[x].by = ent[x].by \/ claim[x] # NoOne]_vars
+
+\* Rule 9.  Nobody goes on with a run once its record says that it is over, so nothing
 \* that is to go with the run is left by then.
 NothingKept == noted => ~keeps
 
