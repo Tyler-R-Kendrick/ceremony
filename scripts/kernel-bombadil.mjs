@@ -10,8 +10,6 @@
 //   --shard <i>/<n>  explore part i of n
 //   --model <path>   hold the page against this file and not examples/kernel/flows.json
 //   --list           explore nothing: print each exploration as a line of JSON
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   copyFileSync,
   existsSync,
@@ -90,8 +88,9 @@ if (given.list) {
 }
 if (chosen.length === 0) refuse("there is nothing to explore");
 
-const binary = `${root}node_modules/.bin/bombadil`;
-if (!existsSync(binary)) refuse("bombadil is not installed; run npm ci");
+const { bombadil, explore, withBrowser } =
+  await import("./bombadil-browser.ts");
+if (!existsSync(bombadil)) refuse("bombadil is not installed; run npm ci");
 rmSync(out, { recursive: true, force: true });
 
 // The properties read the file of flows beside them.
@@ -110,7 +109,6 @@ if (given.model !== undefined) {
 process.env.HAND_OFF_MS ??= "5000";
 const port = Number(process.env.PORT ?? 4180);
 const { start } = await import("../examples/kernel/server.ts");
-const { withBrowser } = await import("./bombadil-browser.ts");
 const server = await start(port);
 const env = withBrowser();
 
@@ -125,34 +123,15 @@ for (const one of chosen) {
   console.log(`\nExploring ${one.flow} in the ${one.font} font stack`);
   const began = Date.now();
   const before = server.answers();
-  mkdirSync(`${out}/${name}`, { recursive: true });
-  const child = spawn(
-    binary,
-    [
-      "browser",
-      "test",
-      "--headless",
-      "--no-sandbox",
-      "--exit-on-violation",
-      "--time-limit",
-      limit,
-      "--width",
-      "390",
-      "--height",
-      "844",
-      "--output-path",
-      `${out}/${name}`,
-      "--output-path-overwrite",
-      `http://127.0.0.1:${port}/?font=${one.font}&flow=${one.flow}${one.roams ? "" : "&alone"}`,
-      properties,
-    ],
-    { stdio: "inherit", cwd: root, env },
-  );
-  const [code] = await once(child, "exit");
+  const url = `http://127.0.0.1:${port}/?font=${one.font}&flow=${one.flow}${one.roams ? "" : "&alone"}`;
+  const code = await explore(["--time-limit", limit, url, properties], {
+    out: `${out}/${name}`,
+    env,
+  });
   const answers = server.answers() - before;
   const idle = models[one.flow].interfaces.length > 0 && answers === 0;
   if (idle) console.error(`${name}: no step was ever answered`);
-  codes[name] = code || (code === null || idle ? 1 : 0);
+  codes[name] = code || (idle ? 1 : 0);
   const took = ((Date.now() - began) / 1_000).toFixed(1);
   console.log(
     `${name}: exit ${codes[name]} after ${took} s, ${answers} answers`,

@@ -119,7 +119,7 @@ Each switch of the models stands for one check in the code. The last column name
 | `LooksOver`: `over` in `wakeRuns` | `BrokenWakesNotOver`, `OverIsLeft` | `tests/kernel-store/wakes-over` |
 | `LooksThere`: the length of the journal there | `BrokenWakesDeleted`, `OldIsLeft`; `BrokenWakesDeletedAgain`, `OverIsLeft` | `tests/kernel-store/wakes-over` |
 | `Reopens`: `append` leaves `over` out | `BrokenWakesStaysOver`, `NotStranded` | `tests/kernel-store/wakes-over`, `wakes-died`, `wakes-entries` |
-| `UndoneOnly`: the length after a `go` that failed | `BrokenWakesUndoesAll`, `NotStranded` | None: see below |
+| `UndoneOnly`: the length after a `go` that failed | `BrokenWakesUndoesAll`, `NotStranded` | `tests/kernel-store/wakes-again` |
 | `WithWork`: `wakeForWork` in `append` | `BrokenWakesNoWork`, `Woken` | `tests/kernel-store/wakes`, `wakes-died`, `wakes-entries`, `wakes-rests`, `wakes-answered` |
 | `OwnName`: the position in the name of that entry | `BrokenWakesSameName`, `Woken` | `tests/kernel-store/wakes-died` (the other `wakes*` pass) |
 | `WithAnswer`: `held.answering()` in `commit` | `BrokenWakesNoAnswer`, `AnswerWoken` | `tests/kernel-store/wakes-answered` |
@@ -138,7 +138,9 @@ Each switch of the models stands for one check in the code. The last column name
 | `BetweenLooksIsNotOver`: `isInterrupted`, not all seen | `BrokenOverBetweenLooks`, `NeverLapsed` | `tests/kernel/run-lapsed`, `run-over`, `run-lapsed-between` |
 | `GivesWhatItFound`: a step gets the values `inCustody` read | `BrokenReadsAgain`, `NeverBlank` | `tests/kernel/model-readers`, `run`, `store-compare`, `store-rest`, `store-three` |
 
-**Two checks of the table have no test that fails without them.** With each taken out, all of `run*`, `store*`, `review` and `model-two-controllers` in `tests/kernel`, `credential-*` in `tests/kernel-bind` and `tests/kernel-store` but `lease-minutes` passed. `LookAgain`: the version that the vault compares guards the same rule, and the model breaks only with both out. `UndoneOnly`: the entry of the run's work makes up for it, and `BrokenWakesUndoesAll` has `WithWork` out too. If your change touches one of these, or the check behind it, no test will tell you. Say what holds the rule now, and show it with the config.
+**One check of the table has no test that fails without it.** With `LookAgain` taken out, all of `run*`, `store*`, `review` and `model-two-controllers` in `tests/kernel`, `credential-*` in `tests/kernel-bind` and `tests/kernel-store` but `lease-minutes` passed. The version that the vault compares guards the same rule, and the model breaks only with both out. If your change touches one of the two, no test will tell you. Say what holds the rule now, and show it with the config.
+
+`UndoneOnly` counts only for work that has no entry of its own, as a version from before there was one leaves it: `BrokenWakesUndoesAll` has `WithWork` out too, and the test in `wakes-again` has a caller without a subject begin the work.
 
 **The table has only the checks that have a switch.** The models have others in the guards of their actions, and nobody has gone through all of those. One in `run.ts` is known to have no switch, `stillLast()` in `enlist`, which is `StillLast` in `Stages.tla`. `Stages` and `StagesLost` hold without it, as a caller that was overtaken takes back what it stages unless it dies, and such deaths are the limit that `ReachStagesLeft` shows. The check keeps a caller that was overtaken before it staged from getting there, and `tests/kernel/store-lists` fails without it.
 

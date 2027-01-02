@@ -61,9 +61,16 @@ async function hostOf(t: test.TestContext) {
     wait: (ms: number) => void (ahead += ms),
     pass: (go: () => Promise<RunStatus>) =>
       deliverContinuations(store, actor, new Map([[WAKE_TASK, wake(go)]])),
-    /** The person's step is over, and the run goes on. */
-    leave: () =>
-      journal.append({
+    /**
+     * The person's step is over, and the run goes on. `by` is the journal of a caller
+     * that knows no subject: the work it begins has no entry in the outbox, as with a
+     * version of this package from before there was one.
+     */
+    leave: (by: "this version" | "one without entries" = "this version") =>
+      (by === "this version"
+        ? journal
+        : storeJournal(store, { tenant, runId })
+      ).append({
         seq: 1,
         kind: "end",
         result: { kind: "act", operator: "ask", outcome: "expired" },
@@ -141,6 +148,25 @@ test("a call that failed in the middle of the work is made up for", async (t) =>
   h.wait(LEASE_MS + 1);
   await h.pass(async () => success);
   assert.ok([2, 3].includes(h.calls()));
+  assert.equal(await h.pending(), 0);
+});
+
+test("a call that failed in the middle of work that has no entry is made up for by the pass's own", async (t) => {
+  const h = await hostOf(t);
+  await assert.rejects(
+    h.pass(async () => {
+      await h.leave("one without entries");
+      throw new Error("the vault is gone");
+    }),
+    /the vault is gone/,
+  );
+  // The first entry, about a request that is closed by now, and the pass's own.
+  assert.equal(await h.pending(), 2);
+  await h.pass(async () => assert.fail("it was tried at once"));
+  assert.equal(await h.pending(), 1);
+  h.wait(LEASE_MS + 1);
+  await h.pass(async () => success);
+  assert.equal(h.calls(), 2);
   assert.equal(await h.pending(), 0);
 });
 
