@@ -74,7 +74,7 @@ for (const [name, opens] of stores) {
       }
       return state;
     };
-    return { tv, host, begun, caller, until };
+    return { tv, host, browser, begun, caller, until };
   };
 
   test(`${name}: a code is polled less often after a caller died that was told so`, async (t) => {
@@ -88,14 +88,15 @@ for (const [name, opens] of stores) {
     assert.deepEqual(tv.early, []);
   });
 
-  for (const [how, travels] of [
-    ["", 0],
-    [" and was read late", 14 * SECOND],
+  // Only with a long interval does the time that the provider takes to read it count.
+  for (const [how, seconds, travels] of [
+    ["", 30, 0],
+    [" and was read late", 60, 14 * SECOND],
   ] as const) {
     test(`${name}: the next poll waits for the longer interval where the one of a dead caller left late${how}`, async (t) => {
       const leavesAfter = 29 * SECOND;
       const { tv, host, begun, caller, until } = await answered(t, {
-        seconds: 30,
+        seconds,
         leavesAfter,
         travels,
       });
@@ -106,6 +107,17 @@ for (const [name, opens] of stores) {
       assert.deepEqual(tv.early, []);
     });
   }
+
+  test(`${name}: nobody polls before the lease of a dead caller is over`, async (t) => {
+    const { tv, host, begun, caller, browser } = await answered(t, {});
+    await caller.dies();
+    host.later(LEASE_MS - SECOND);
+    await browser.state(begun.runId);
+    assert.equal(tv.polls, 1);
+    host.later(2 * SECOND);
+    await browser.state(begun.runId);
+    assert.equal(tv.polls, 2);
+  });
 
   for (const [slower, seconds] of [
     [true, 10],

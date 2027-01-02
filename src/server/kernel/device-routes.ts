@@ -27,6 +27,7 @@ import { oauthDevice } from "../../kernel/flows/catalog.js";
 import { LEASE_MS, type RunStatus, type Vault } from "../../kernel/index.js";
 import { boundedJson } from "../authorization.js";
 import { storeJournal } from "../../kernel/store/index.js";
+import { CALL_MS } from "./calls.js";
 import {
   deviceOperators,
   pollDevice,
@@ -284,10 +285,11 @@ export function createKernelDevice(options: KernelOAuthOptions): KernelOAuth {
       known.out === undefined
         ? known.interval
         : unanswered(known.interval).interval;
-    // If this caller dies, the provider still has its interval after the poll, which
-    // may be longer from then on.
+    // If this caller dies, the provider still has its interval after it has read the
+    // poll, which may be longer from then on.
     const { retryAfter: longer } = unanswered(interval);
-    const free = now + Math.max(LEASE_MS, POLL_OUT_MS + longer);
+    const read = POLL_OUT_MS + CALL_MS;
+    const free = now + Math.max(LEASE_MS, read + longer);
     const asking: Known = { ...known, interval, out, nextAt: free };
     if (!(await vault.put(name, asking, over))) return { at: soon };
     const isMine = async (): Promise<boolean> => {
