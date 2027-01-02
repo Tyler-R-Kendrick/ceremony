@@ -6,6 +6,7 @@ import type {
   ConnectorAdapter,
 } from "../../../src/server/connectors/adapter.js";
 import { runtimeBindingSchema } from "../../../src/server/connectors/binding.js";
+import { ConnectorError } from "../../../src/server/connectors/errors.js";
 import { providerRig } from "./provider-rig.js";
 
 /*
@@ -142,6 +143,28 @@ for (const way of ["callback", "poll"] as const) {
     assert.equal(record.handoff?.state, "denied");
     assert.equal(record.credentialRef, bound);
     assert.equal(await rig.held(connectionRef, bound), true);
+  });
+
+  test(`an answer that cannot be applied leaves no settled hand-off shown as open (${way})`, async (t) => {
+    const { rig, next, connectionRef, ways } = await host(t);
+    next.answer = async (ctx) => {
+      await settle(ctx, "completed");
+      return {
+        state: "complete",
+        claims: [],
+        externalIds: { "not a name": "1" },
+      };
+    };
+    await assert.rejects(
+      ways[way](),
+      (error: unknown) =>
+        error instanceof ConnectorError &&
+        error.detail === "external-id.invalid",
+    );
+    const record = await rig.record(connectionRef);
+    assert.equal(record.handoff?.state, "completed");
+    assert.equal(record.lifecycle, "authorization-required");
+    assert.equal(record.lastOutcome, "external-id.invalid");
   });
 }
 

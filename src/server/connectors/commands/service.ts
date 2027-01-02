@@ -1920,6 +1920,29 @@ export class ConnectorCommandService {
     }
   }
 
+  /** Applies an adapter's answer for a handoff; one that cannot be applied leaves no settled handoff shown as open. */
+  private async applyAnswer(
+    actor: ActorContext,
+    entry: ConnectionEntry,
+    result: CompletionResult,
+    handoff: WatchedHandoff,
+  ): Promise<Applied> {
+    try {
+      return await this.applyCompletion(
+        actor,
+        entry,
+        result,
+        handoff,
+        intentOf(entry.record),
+        "authorize",
+      );
+    } catch (error) {
+      if (handoff.settled())
+        await this.recordFailure(actor, entry, handoff, error);
+      throw error;
+    }
+  }
+
   private stampClaims(
     record: ConnectionRecord,
     claims: VerificationClaim[],
@@ -2114,7 +2137,6 @@ export class ConnectorCommandService {
     });
     if (journal.prior && input.kind !== "input" && input.kind !== "poll")
       throw new ConnectorError("conflict", { detail: "handoff.consumed" });
-    const intent = intentOf(record);
     const watched = watchHandoff(this.ports.handoffs, {
       handoffRef: handoff.handoffRef,
       generation: handoff.generation,
@@ -2140,27 +2162,42 @@ export class ConnectorCommandService {
           at: this.now(),
         })
         .catch(() => {});
-      await this.update(actor, entry, {
-        lastOutcome:
-          error instanceof ConnectorError
-            ? code(error.detail, error.code)
-            : "adapter.failure",
-      }).catch(() => {});
+      await this.recordFailure(actor, entry, watched, error);
       throw error;
     }
-    const applied = await this.applyCompletion(
-      actor,
-      entry,
-      result,
-      watched,
-      intent,
-      "authorize",
-    );
+    const applied = await this.applyAnswer(actor, entry, result, watched);
     await this.ports.effects
       .complete(journal.effectRef, this.effectOutcome(result))
       .catch(() => {});
     const updated = await this.commit(actor, entry, applied);
     return this.project(actor, updated, applied.presentation);
+  }
+
+  /**
+   * What a completion that failed leaves on the connection. A handoff the
+   * adapter settled before it failed is over, so the connection stops showing
+   * it as open and the person can start again.
+   */
+  private async recordFailure(
+    actor: ActorContext,
+    entry: ConnectionEntry,
+    handoff: WatchedHandoff,
+    error: unknown,
+  ): Promise<void> {
+    const shown = entry.record.handoff;
+    const state = handoff.settled();
+    await this.update(actor, entry, {
+      lastOutcome:
+        error instanceof ConnectorError
+          ? code(error.detail, error.code)
+          : "adapter.failure",
+      ...(state && shown?.handoffRef === handoff.handoffRef
+        ? {
+            lifecycle: "authorization-required",
+            handoff: { ...shown, state },
+          }
+        : {}),
+    }).catch(() => {});
   }
 
   private effectOutcome(
@@ -2271,21 +2308,22 @@ export class ConnectorCommandService {
       handoffRef: summary.handoffRef,
       generation: summary.generation,
     });
-    const answer = await adapterCall(() =>
-      adapter.complete!(
-        this.context(actor, binding, record, handoff, watched.port),
-        { kind: "poll" },
-      ),
-    );
-    const result = withinSettling(answer, watched);
-    const applied = await this.applyCompletion(
-      actor,
-      entry,
-      result,
-      watched,
-      intentOf(record),
-      "authorize",
-    );
+    let result: CompletionResult;
+    try {
+      const answer = await adapterCall(() =>
+        adapter.complete!(
+          this.context(actor, binding, record, handoff, watched.port),
+          { kind: "poll" },
+        ),
+      );
+      result = withinSettling(answer, watched);
+    } catch (error) {
+      // A poll that failed with the handoff still open is asked again.
+      if (watched.settled())
+        await this.recordFailure(actor, entry, watched, error);
+      throw error;
+    }
+    const applied = await this.applyAnswer(actor, entry, result, watched);
     const updated = await this.commit(actor, entry, applied);
     const presentation =
       applied.presentation ??
