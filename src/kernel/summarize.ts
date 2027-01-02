@@ -38,19 +38,27 @@
  *   step at once: where it believes them it skips the step, and where it does
  *   not know it asks a probe first. The same is asked for the moment after a
  *   lost reply inside the part, where the part can make those facts twice.
- * - `order`: only where one step of the part builds on another. The checker then
+ * - `order`: only where one step of the part builds on another, or is itself a
+ *   summary of a part in which one does. The checker then
  *   reports "terminates" where the controller runs the part though the plan that
  *   the ranking measure is taken from does without it. The first steps of the
  *   part would not lower the measure, and that they have run is not to be seen
  *   from outside. Where a step of the part spends what another one makes, it
  *   reports "belief-sound" as well: a write lost inside the part may bring that
- *   back unseen.
+ *   back unseen. And it takes up again a part that gave up, where the rest can
+ *   make what the part does: one step inside has given up, and once the rest has
+ *   made what that step could not, the others go on.
+ * - `steps`: how many steps the part has, where it is more than one. Lint then
+ *   refuses a ceremony in which another operator makes some of the facts under
+ *   `establishes` and not all (`summary-shared`). Such an operator could take turns
+ *   with the steps of the part, and what breaks on the way would not be seen.
  *
  * What is preserved. Take a ceremony made of the part and a rest, where the
  * rest shares with the part no fact but the ones the summary names, and reads
- * only the goal among those the part makes. The summary can end in every way
- * the part can, and success leaves the same shared facts. The model lets any
- * operator lose its reply, so the summary can also end in ways the part cannot.
+ * only the goal among those the part makes. Lint refuses a rest that makes only
+ * some of them; that it reads no other is not checked. The summary can end in
+ * every way the part can, and success leaves the same shared facts. The model
+ * lets any operator lose its reply, so the summary can also end in ways the part cannot.
  * A property the rest breaks around the part is meant to be broken around the
  * summary too, and a part that breaks a property in any of its checks has no
  * summary. The `model-summar*` tests in `tests/kernel/` test this on random pairs
@@ -72,6 +80,9 @@
  *   the summary leaves the facts as they were.
  * - Which cause a `blocked` ending had. The summary may give up for want of a
  *   fact it requires where the whole would have made that fact again.
+ * - A fault in the rest that only something inside the part sets off, such as a
+ *   report there that a fact is gone. The mind the rest starts from is then
+ *   another one, and the summary does not make it.
  * - Inputs the summary does not name. A fact the part can use but also do
  *   without is not in `requires`, so a rest that makes one is out of scope.
  * - Endings that need an input to come back, or the goal to go. The outcomes are those of the part
@@ -89,13 +100,18 @@
  *   another one can make first: whether both are run is not looked at. And a
  *   part run against the plan to go is always reported, as said under `order`,
  *   although the larger ceremony may have had only its last step to run, or
- *   have asked a probe before each step inside.
+ *   have asked a probe before each step inside. A part that is taken up again
+ *   has all its steps, so also the one that gave up.
  * - Which property breaks, under a controller that decides from other beliefs
  *   than the ones it recorded. The rule under `order` finds a part run against
  *   the plan, not each step inside it that goes wrong. On random pairs under a
  *   controller that does this after every lost reply, a few wholes broke
  *   "recoverable" or "no-duplicate-effect" where the check with the summary
  *   reported only other properties. That it always reports one is not proved.
+ *   Nesting adds a case: beside a step that is itself a summary, another step
+ *   may be taken for the first to make a fact that a lost write inside that
+ *   summary made already. "terminates" is reported there, and not
+ *   "no-duplicate-effect".
  * - Refusals. The step that stands for the rest may lose or spend a goal that a
  *   given rest never does, so under a faulty controller a part may have no
  *   summary although the larger ceremony breaks nothing.
@@ -283,11 +299,21 @@ function insideOf(compiled: Compiled, named: number): InnerEffect[] {
     }));
 }
 
-/** Whether a step of the part builds on another one, and whether it spends what that made. */
+/**
+ * Whether a step of the part builds on another one, and whether it spends what
+ * that made. A step may itself be a summary, with an order inside it.
+ */
 function orderOf({ operators }: Compiled): InnerOrder | null {
   const made = operators.reduce((out, op) => out | op.establishes, 0);
-  if (operators.every((op) => (op.requires & made) === 0)) return null;
-  return { spends: operators.some((op) => (op.consumes & made) !== 0) };
+  const builds = operators.some(
+    (op) => op.order !== null || (op.requires & made) !== 0,
+  );
+  if (!builds) return null;
+  return {
+    spends: operators.some(
+      (op) => op.order?.spends === true || (op.consumes & made) !== 0,
+    ),
+  };
 }
 
 function unused(name: string, taken: readonly string[]): string {
@@ -371,6 +397,7 @@ function followed(ceremony: Ceremony, { reports, spends }: Use): Ceremony {
           outcomeIndex: new Map(outcomes.map(({ tag }, i) => [tag, i])),
           inside: [],
           order: null,
+          steps: 1,
         },
       ],
       operatorIndex: new Map([...compiled.operatorIndex, [id, index]]),
@@ -462,6 +489,7 @@ export function summarize<F extends Facts, O extends Operators>(
     );
   }
   const inside = insideOf(compiled, establishes);
+  const steps = compiled.operators.reduce((sum, op) => sum + op.steps, 0);
   const summary: OperatorDecl = {
     description: ceremony.title,
     establishes: names(compiled, establishes),
@@ -473,6 +501,7 @@ export function summarize<F extends Facts, O extends Operators>(
     attempts: DEFAULT_ATTEMPTS,
     outcomes,
     ...(inside.length === 0 ? {} : { inside }),
+    ...(steps === 1 ? {} : { steps }),
   };
 
   // The part's own run ends at its goal, so a fault in how the part is run
