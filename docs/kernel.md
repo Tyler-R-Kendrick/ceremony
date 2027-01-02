@@ -232,7 +232,9 @@ behind is made up for by a later one. That other entry is about the run wherever
 it is by then. `verification/kernel/Wakes.tla` checks that a run always has an entry
 left that will wake it, whichever pass dies. Only passes are made up for: another
 caller that dies in the middle of the work leaves the run there until somebody
-calls.
+calls. A caller that finds a run busy and will not come back can leave an entry for
+it: `wakeAfterLease(store, { tenant, runId, subjectId })` has the run woken a minute
+later, wherever it is by then.
 
 A run that is over is not woken. `advance` on it would make again, or ask the person
 again for, whatever the host has taken out of the vault since. So the run's record
@@ -716,8 +718,10 @@ the same for device authorization ([below](#the-device-routes)), with
 `tests/contracts/kernel-device.test.ts`. `client-credentials.ts` and
 `token-exchange.ts` have the steps of the two OAuth flows in which no person takes
 part, with `tests/contracts/kernel-machine.test.ts`, and the `-routes.ts` beside each
-binds it ([below](#the-routes-without-a-person)). What all of these share is in
-`oauth-runs.ts`. GitHub user access is bound to no host, and no other flow to a live
+binds it ([below](#the-routes-without-a-person)). What these OAuth flows share is in
+`oauth-runs.ts`. `credential.ts` has the steps of API key and HTTP Basic, with
+`tests/contracts/kernel-credential.test.ts`, and `credential-routes.ts` binds both
+([below](#the-api-key-and-http-basic-routes)). GitHub user access is bound to no host, and no other flow to a live
 provider.
 
 Every family in [the auth catalog](auth-catalog.md) has a declaration.
@@ -1037,6 +1041,56 @@ it as well. What is said of runs, sessions, `authorize` and wake-ups
   step fails.
 
 No page here shows these runs yet.
+
+## The API key and HTTP Basic routes
+
+In two flows a person hands over a secret they have. A deployment with
+`CEREMONY_KERNEL_API_KEY=1` serves API keys under `/api/v1/kernel/api-key/`, and one
+with `CEREMONY_KERNEL_HTTP_BASIC=1` serves a username and a password (RFC 7617) under
+`/api/v1/kernel/http-basic/`. Both are off otherwise. An embedded host passes
+`kernelApiKey` or `kernelHttpBasic` to `createGitHubRuntime`.
+
+The providers are the approved connectors whose operations need the one profile of
+that kind, in a header or in the query, and whose reviewer has named a verifier: a GET
+that needs the same profile, and that the fixed input gives no header and no body.
+The verifier is what a secret is checked with.
+
+| Route                      | What it does                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `POST runs`                | Takes `{ provider }`. Begins a run for it, or goes on with the one this session has open for it |
+| `GET runs/{runId}`         | Goes on with the run if it can, and answers the same                                            |
+| `GET runs/{runId}/human`   | The page that asks for the secret. Leads back where the run asks for nothing                    |
+| `POST runs/{runId}/answer` | Takes `{ requestId, action, fields }` from that page, and answers as the first does             |
+
+What is said of runs, sessions, `authorize` and wake-ups
+[of GitHub](#the-github-routes) holds here too. Beyond that:
+
+- The page sends what was entered in the body of one request, and clears the secret
+  fields as it does. Without its script it sends nothing. No address, answer, error or
+  journal has the secret.
+- A field has 1 to 4,096 characters and no control character. Space around a key is
+  dropped, and a username or password is kept as it is. A username has no colon. What
+  cannot be used is refused before the run is told, so the request stays open.
+- A check is one GET, and only the status of its answer counts. A success accepts the
+  secret, 401 asks the person again, and 403 ends the run. After 429, 5xx or no answer
+  it is checked again later, and a `Retry-After` is kept to, for a day at most. Any
+  other status fails the step. A redirect is not followed. The verifier must refuse
+  who has no good secret: a description that also allows the call without one is not
+  noticed.
+- The address of the check has `https`. Only a connector approved for loopback may have
+  `http`, on this machine.
+- What was entered is in the vault for that run alone, and is deleted when the run is
+  over, however it ended. Where the configuration has changed, or the host refuses the
+  run, the next wake-up of the run or the next run of the session deletes it. If another
+  caller has the run at that moment, or died with it less than a minute before, the run
+  is woken again a minute later, until it is deleted. What the provider took is kept for
+  the person, for each provider and each configuration of it.
+- A process that dies as it takes an answer may leave what was entered in the vault,
+  sealed. A run that nobody asks for again, and that has no wake-up, keeps it there.
+- A new run checks the secret that is kept and asks the person only where there is none
+  or the provider refuses it. Where the provider keeps giving a status that is none of
+  those above, the run fails and the secret is deleted, so the next one asks. A run that
+  is open when another session gets one gives way to a new run, which checks it.
 
 ## The existing code
 
