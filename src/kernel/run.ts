@@ -10,6 +10,9 @@
  * A machine step is leased while it is out. Until its lease runs out it is
  * another caller's work in flight and not a crash, so a second caller is told
  * to wait. The journal then refuses the reply of a caller that was given up on.
+ * A caller makes its call only while its own lease runs. One whose begin entry
+ * took longer than that to write may have been given up on, so it makes no call
+ * and records a lost reply.
  * What a result changes in the vault is leased in the same way, from the
  * journal entry until the last change is made. A caller that finishes those
  * changes for one that is gone first claims them in the journal, so of several
@@ -143,6 +146,19 @@ export interface Lease {
 
 /** How long a machine step may be out before it is taken for a crash. */
 export const LEASE_MS = 60_000;
+
+/** Work begun under this lease and not ended is taken for a crash. */
+export function takesOver(lease: Lease, now: number): boolean {
+  return now >= lease.until;
+}
+
+/**
+ * The caller that began a step under this lease may make its call. Never true
+ * together with `takesOver`, so a step taken over has its call out or gets none.
+ */
+export function starts(lease: Lease, now: number): boolean {
+  return now < lease.until;
+}
 
 /** Names and tags only. No fact value is ever written here. */
 export type JournalEntry =
@@ -454,7 +470,7 @@ export async function advance<F extends Facts, O extends Operators>(
   const out =
     tail?.kind === "begin" || due !== undefined ? tail?.lease : undefined;
   let released = false;
-  if (out !== undefined && now() < out.until) {
+  if (out !== undefined && !takesOver(out, now())) {
     released =
       ((await deps.vault.get(releasedKey)) as string[] | undefined)?.includes(
         out.owner,
@@ -867,15 +883,22 @@ export async function advance<F extends Facts, O extends Operators>(
       const found = await inCustody(reads);
       if (found === undefined) continue;
       const at = entries.length;
+      const mine = lease();
       await write({
         kind: "begin",
         work: { kind: "act", operator: op.id, attempt: command.attempt },
-        ...(op.human ? {} : { lease: lease() }),
+        ...(op.human ? {} : { lease: mine }),
         ...(op.human && declared.expires
           ? { closesAt: now() + declared.expires.after }
           : {}),
       });
       if (op.human) return awaiting(op, command.attempt, at, found);
+      // The journal took longer than the lease. Another caller may have taken
+      // the step over, and then this is refused; no call is made either way.
+      if (!starts(mine, now())) {
+        await settle(op, at, DEFECT_TAG, undefined);
+        continue;
+      }
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
       try {
