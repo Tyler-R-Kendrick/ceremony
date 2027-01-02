@@ -700,7 +700,8 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
           if (answer?.outcome === "refreshed") {
             const { values } = answer;
             if (values.refreshToken !== token) next = values.refreshToken;
-            // If the store fails, the run is still to keep them itself.
+            // If the store fails, the run is still to keep them itself, over what was
+            // there before the refresh.
             await keepAll(values).catch(() => undefined);
             if (next !== undefined) {
               await tokenOf(admitted, next)
@@ -747,14 +748,17 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
             return {
               outcome: "refreshed" as const,
               values: { accessToken, refreshToken },
+              stored: ["accessToken", "refreshToken"] as const,
             };
           }
+          const stored: (keyof Refreshed)[] = [];
           const keepAll = async (values: Refreshed): Promise<void> => {
             // With less than was asked for the person is asked again.
             if (!isEnough(values.accessToken, scopes)) return;
             // Before another run may refresh.
             for (const fact of ["refreshToken", "accessToken"] as const) {
               await keep(view, fact, values[fact], known[fact]);
+              stored.push(fact);
             }
           };
           for (;;) {
@@ -763,7 +767,12 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
               return { outcome: "refreshRejected" as const };
             }
             const answer = await refreshWith(token, context, keepAll);
-            if (answer !== "replaced") return answer;
+            if (answer === "replaced") continue;
+            // What is stored is for others to change from here on, and what is not
+            // is stored over nothing newer.
+            return answer?.outcome === "refreshed"
+              ? { ...answer, stored, over: known }
+              : answer;
           }
         });
         if (done?.outcome === "clientRejected") {
@@ -807,7 +816,10 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     const done = await aloneAs(admitted, vault, async () => {
       const known = await view.version("accessToken");
       const there = await freshIn(view);
-      if (there !== undefined) return found(there);
+      if (there !== undefined) {
+        return { ...found(there), stored: ["accessToken"] as const };
+      }
+      const stored: "accessToken"[] = [];
       const answer = await ask();
       const { accessToken } =
         (answer as { readonly values?: { readonly accessToken: AccessToken } })
@@ -818,11 +830,14 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
       ) {
         // Before another run may ask. If the store fails, the run is still to keep
         // it itself.
-        await keep(view, "accessToken", accessToken, known).catch(
+        await keep(view, "accessToken", accessToken, known).then(
+          () => stored.push("accessToken"),
           () => undefined,
         );
       }
-      return answer;
+      // What is stored is for others to change from here on, and what is not is
+      // stored over nothing newer.
+      return { ...answer, stored, over: { accessToken: known } };
     });
     return done ?? TAKEN;
   };
