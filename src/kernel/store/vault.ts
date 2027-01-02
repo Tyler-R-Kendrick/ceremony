@@ -7,6 +7,7 @@ import {
   type RecordKey,
 } from "../../server/persistence/index.js";
 import type { Vault } from "../run.js";
+import { StoreLease } from "./journal.js";
 
 /**
  * Whose vault it is, and which of theirs. Runs that name the same one share its
@@ -95,11 +96,14 @@ function stored(value: unknown): Stored {
  * A name that keeps nothing has no record. Its version is the revision the next
  * record would get, which the store never gives twice. Only creating a record
  * tells it, so one is created and undone in the same transaction.
+ *
+ * `stage` asks for the lease of the run in the transaction of its change where the
+ * journal was given the same `store`. Beside any other journal it is `put`.
  */
 export function storeVault(
   store: AsyncCeremonyStore,
   { tenant, vault }: VaultOwner,
-): Vault {
+): Required<Vault> {
   const keyOf = (name: string): RecordKey => ({
     tenant,
     kind: "kernel-vault",
@@ -157,6 +161,17 @@ export function storeVault(
           throw new Undone(false);
         }
         return true;
+      });
+    },
+    stage: async (name, value, { lease }) => {
+      const key = keyOf(name);
+      const next = stored(value);
+      await inTransaction(async (tx) => {
+        const record = await look(tx, key);
+        if (lease instanceof StoreLease && lease.store === store) {
+          await lease.assertIn(tx);
+        }
+        await tx.put(key, next, record?.revision ?? null);
       });
     },
     delete: (name, over) =>

@@ -13,6 +13,7 @@ import {
   type Ceremony,
   type JournalEntry,
   type RunStatus,
+  type Vault,
 } from "../../src/kernel/index.js";
 import { storeJournal, storeVault } from "../../src/kernel/store/index.js";
 import {
@@ -73,16 +74,26 @@ export const vaultOf = (store: AsyncCeremonyStore, runId: string) =>
   storeVault(store, { tenant, vault: runId });
 
 /** One call of `advance`, given nothing but a store, a shop and its own clock. */
-export function call(
+export const call = (
   store: AsyncCeremonyStore,
   runId: string,
+  shop: Shop,
+  now?: () => number,
+): Promise<RunStatus> =>
+  callWith(store, runId, vaultOf(store, runId), shop, now);
+
+/** `call`, with the values somewhere else. */
+export function callWith(
+  store: AsyncCeremonyStore,
+  runId: string,
+  vault: Vault,
   shop: Shop,
   now?: () => number,
 ): Promise<RunStatus> {
   return advance(orders, {
     runId,
     journal: journalOf(store, runId),
-    vault: vaultOf(store, runId),
+    vault,
     ...(now ? { now } : {}),
     adapters: {
       probes: {

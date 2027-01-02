@@ -307,6 +307,11 @@ export interface Held {
   ended?(): Promise<void>;
   /** Give the run up, if it is still this caller's. Never rejects. */
   release(): Promise<void>;
+  /**
+   * What a vault in the database of this journal asks for the lease by, in a
+   * transaction of its own (`Vault.stage`). Only the two of them know what it is.
+   */
+  readonly lease?: unknown;
 }
 
 /**
@@ -326,6 +331,13 @@ export interface Vault {
   put(name: string, value: unknown, over?: string): Promise<boolean>;
   /** Like `put`. */
   delete(name: string, over?: string): Promise<boolean>;
+  /**
+   * `put` over whatever is there, for as long as `held` is the caller's. Rejects with
+   * LeaseLost, and changes nothing, once it is not: the look at the lease and the
+   * change are one indivisible step. Without this, `put` is called in its place, and
+   * what a caller stages that has lost its run may stay.
+   */
+  stage?(name: string, value: unknown, held: Held): Promise<void>;
 }
 
 /** By name: the version of a value when a decision was made on it. */
@@ -1077,11 +1089,15 @@ async function proceed<F extends Facts, O extends Operators>(
           };
           if (!named && result.kind === "act") await held?.answering?.();
           if (!named) await enlist(place);
-          await deps.vault.put(mine.key, mine.stage);
         }
       }
       const changes = found ?? mine;
       try {
+        if (mine !== undefined) {
+          if (held !== undefined && deps.vault.stage !== undefined) {
+            await deps.vault.stage(mine.key, mine.stage, held);
+          } else await deps.vault.put(mine.key, mine.stage);
+        }
         await write({
           kind: "end",
           result,

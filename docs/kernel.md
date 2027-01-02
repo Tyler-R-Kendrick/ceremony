@@ -101,6 +101,21 @@ the value only over the version it is told:
 - Without `over` the change is always made.
 - What `get` returns after a change was answered is that change or a later one.
 
+A vault may have a `stage(name, value, held)` too: `put` for as long as the caller has
+its run, and nothing but a `LeaseLost` after that. A caller that was held up for longer
+than its lease then leaves nothing that a step made, or that a person has entered, in
+the vault of a run that nobody goes on with. `storeVault` has it. It asks for the lease
+in the transaction of its change, where `storeJournal` was given the same `store`
+object, and beside any other journal `stage` is `put`. A host with a vault of its own
+has two ways to the same promise:
+
+- A vault that hands its calls on to one of `storeVault` hands `stage` on as well.
+- One of another kind needs a journal of its own in the same database. What `hold` of
+  that journal answers has a `lease`, which is whatever the two agree on, and `stage`
+  looks at it in the same indivisible step as it makes the change.
+
+A vault without `stage` works, and has the limit that is named below.
+
 A version is a string and may be stored: the kernel keeps it with the changes a
 journal entry stands for. A finding of a probe names the versions there were
 before the probe was asked, for the fact and all that rests on it. A step that
@@ -157,9 +172,10 @@ A person's answer and a value found missing are staged under no lease, so any
 number of callers may stage one at the same place. The vault lists them there
 before they do. Whoever goes on drops what the others left, with a claim first
 where the journal has not moved on. So a run that has ended leaves nothing
-staged, whichever of its processes died one after the other. Only a caller that
-another one overtakes while it stages, and that dies before its own entry is
-refused, may leave a stage behind. `verification/kernel/Stages.tla` checks this.
+staged, whichever of its processes died one after the other. Where the vault has no
+`stage`, or the journal no lease of its own, a caller that another one overtakes while
+it stages, and that dies before its own entry is refused, may leave a stage behind.
+`verification/kernel/Stages.tla` checks this.
 A caller that fails without dying, because its journal or vault rejected a call,
 gives its lease up and nobody waits for it. `now` in
 `RunDeps` is the clock; it defaults to the time of day.
@@ -519,10 +535,11 @@ What it found that stays a limit:
   `JournalConflict` before its step runs or a fact's value changes.
 - **What wakes a run waits a minute for a slow caller, no longer.** A caller makes an
   entry in the outbox before it puts a person's answer in the vault. If it is held up
-  for longer than a minute between the two and then dies, that entry may be used up,
-  and the answer stays in the vault until somebody calls or the request's deadline
-  comes. A run in the middle of its work has an entry until the work is done, however
-  slow its caller is.
+  for longer than a minute between the two, that entry may be used up. A vault that has
+  `stage` takes the answer only from a caller that has the run still. In one without it
+  the answer of a caller that then dies stays until somebody calls or the request's
+  deadline comes, and for good where the run is over. A run in the middle of its work
+  has an entry until the work is done, however slow its caller is.
 - **A late write is only as safe as the provider's key or the probe.** In the
   model a lost reply's effect may land after any later step, the end of the run
   included. The next attempt carries the same idempotency key until the operator
