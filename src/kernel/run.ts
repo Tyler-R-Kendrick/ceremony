@@ -98,7 +98,22 @@ export type ActResult<F extends Facts, Op> =
         [Tag in keyof Out & string]: Out[Tag] extends OutcomeDecl<{
           readonly kind: "established";
         }>
-          ? { readonly outcome: Tag; readonly values: ValuesOf<F, Est> }
+          ? {
+              readonly outcome: Tag;
+              readonly values: ValuesOf<F, Est>;
+              /**
+               * The facts whose values the adapter has put in the vault itself, or
+               * for which it has found newer ones there. The runner stores none of
+               * these, as others may have changed them since.
+               */
+              readonly stored?: readonly Est[];
+              /**
+               * The versions that the adapter knew when it asked for the values. The
+               * runner stores such a value only over that version, or where nothing is
+               * left. Without one it stores the value over whatever is there.
+               */
+              readonly over?: { readonly [Fact in Est]?: string };
+            }
           : Out[Tag] extends OutcomeDecl<{ readonly kind: "retry" }>
             ? {
                 readonly outcome: Tag;
@@ -342,6 +357,12 @@ export interface Vault {
 
 /** By name: the version of a value when a decision was made on it. */
 type Versions = Readonly<Record<string, string>>;
+
+/** What an adapter says of the values it returns. See `ActResult`. */
+interface Kept {
+  readonly stored?: readonly string[];
+  readonly over?: Versions;
+}
 
 /**
  * A probe's answer that a fact does not hold as this run needs it, with what is
@@ -1152,7 +1173,8 @@ async function proceed<F extends Facts, O extends Operators>(
     /**
      * `opened` is the journal position of the work's begin entry. `rested` is when
      * a provider that asked to be left alone may be called again. It counts only
-     * where the outcome says that nothing happened.
+     * where the outcome says that nothing happened. `stored` names the values that
+     * are for nobody to store any more, and `over` has the versions that others replace.
      */
     const settle = async (
       op: CompiledOperator,
@@ -1161,6 +1183,7 @@ async function proceed<F extends Facts, O extends Operators>(
       values?: Readonly<Record<string, unknown>>,
       read?: Versions,
       rested?: number,
+      { stored = [], over = {} }: Kept = {},
     ): Promise<void> => {
       const index = op.outcomeIndex.get(outcome);
       let tag = index === undefined ? DEFECT_TAG : outcome;
@@ -1184,6 +1207,11 @@ async function proceed<F extends Facts, O extends Operators>(
           // whatever was stored while it ran.
           for (const fact of bits(op.establishes & ~op.requires)) {
             delete replaces[factName(fact)];
+          }
+          Object.assign(replaces, over);
+          for (const name of stored) {
+            delete kept[name];
+            delete replaces[name];
           }
         }
       }
@@ -1515,15 +1543,18 @@ async function proceed<F extends Facts, O extends Operators>(
       let outcome = DEFECT_TAG;
       let values: Readonly<Record<string, unknown>> | undefined;
       let rested: number | undefined;
+      let keeping: Kept | undefined;
       try {
         const adapter = (
           deps.adapters.operators as Record<
             string,
-            (context: unknown) => Promise<{
-              outcome: string;
-              values?: Readonly<Record<string, unknown>>;
-              retryAfter?: unknown;
-            }>
+            (context: unknown) => Promise<
+              {
+                outcome: string;
+                values?: Readonly<Record<string, unknown>>;
+                retryAfter?: unknown;
+              } & Kept
+            >
           >
         )[op.id];
         if (adapter === undefined) throw new Error(`no adapter for "${op.id}"`);
@@ -1550,6 +1581,7 @@ async function proceed<F extends Facts, O extends Operators>(
         });
         outcome = returned.outcome;
         values = returned.values;
+        keeping = returned;
         const { retryAfter } = returned;
         if (Number.isSafeInteger(retryAfter) && (retryAfter as number) > 0) {
           rested = now() + (retryAfter as number);
@@ -1557,7 +1589,7 @@ async function proceed<F extends Facts, O extends Operators>(
       } catch {
         outcome = DEFECT_TAG;
       }
-      await settle(op, at, outcome, values, read, rested);
+      await settle(op, at, outcome, values, read, rested, keeping);
     }
   };
 
