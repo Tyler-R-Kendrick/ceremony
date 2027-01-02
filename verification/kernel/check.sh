@@ -19,7 +19,8 @@ trap 'rm -rf "$out"' EXIT
 table='
 Leases|Leases|holds|the four rules, three callers
 Leases|LeasesLong|holds|the four rules, two callers on longer runs
-Leases|LimitLateVaultWrite|VaultFollowsJournal|stated limit: a vault change that lands after its lease
+Leases|LateVaultWrite|holds|the vault follows the journal, also when a change lands after its lease
+Leases|BrokenNoCompare|VaultFollowsJournal|broken variant: a vault change is made whatever version is there
 Leases|BrokenNoLeaseCheck|OneStepOut|broken variant: a step that is out is taken for a crash
 Leases|BrokenNoStartCheck|OneOwner|broken variant: a caller makes its call after its lease ended
 Leases|BrokenNoClaim|VaultFollowsJournal|broken variant: vault changes are finished without a claim
@@ -32,6 +33,7 @@ Leases|ReachLeaseCalledLate|NeverCalledLate|reached: a begin entry is confirmed 
 Leases|ReachLeaseAdopted|NeverAdopted|reached: a dead caller'"'"'s stage is journaled by the next
 Leases|ReachLeaseRefusedLate|NeverRefusedLate|reached: a value comes in after its caller was given up on
 Leases|ReachLeaseDoneAlready|NeverDoneAlready|reached: a claimer finds the changes made
+Leases|ReachLeaseRefusedChange|NeverRefusedChange|reached: a late vault change is refused, as its version is gone
 Leases|ReachLeaseReplaced|NeverReplaced|reached: a bad key is replaced and the run ends
 Custody|Custody|holds|the four rules, a fact a probe can find
 Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
