@@ -1,0 +1,645 @@
+/**
+ * The GitHub connection on the kernel, for a browser.
+ *
+ * A run belongs to the browser session that began it. Nobody else reads it,
+ * answers it or comes back to it from GitHub. Each hand-off to GitHub has a
+ * random `state`, kept for one request of one run. What comes back with it is
+ * told to the run as an outcome the host observed, for that request, so the
+ * kernel takes it once and only while the request is open. What a page sends is
+ * the name of an action and no more.
+ *
+ * What a person makes (the app, the installation, the token) is in a vault of
+ * their own, so their next run finds it.
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import type { ActorContext } from "../../core/operation-contracts.js";
+import {
+  githubAppAccess,
+  type GitHubAppCredentials,
+  type GitHubTarget,
+} from "../../kernel/flows/github-app.js";
+import {
+  advance,
+  JournalConflict,
+  type HumanAnswer,
+  type RunStatus,
+} from "../../kernel/index.js";
+import {
+  storeJournal,
+  storeVault,
+  WAKE_TASK,
+  wakeRuns,
+} from "../../kernel/store/index.js";
+import {
+  assertRequestBoundary,
+  boundedJson,
+  reserveRequest,
+} from "../authorization.js";
+import type { RunRecord } from "../commands.js";
+import type { GitHubAppConfiguration } from "../github.js";
+import {
+  authenticatedActor,
+  AuthorizationError,
+  requireCapability,
+  type HostIdentityAdapter,
+} from "../identity.js";
+import {
+  PersistenceConflict,
+  type AsyncCeremonyStore,
+  type RecordKey,
+} from "../persistence/index.js";
+import { githubOperators, type GitHubCalls } from "./github.js";
+import { attention, manifestPage, PRIVATE_HEADERS, redirect } from "./pages.js";
+import { githubFacts, LOGIN, sameLogin } from "./probes.js";
+
+export const KERNEL_GITHUB_PATH = "/api/v1/kernel/github/";
+const RUNS = `${KERNEL_GITHUB_PATH}runs`;
+const MANIFEST_RETURN = `${KERNEL_GITHUB_PATH}manifest-return`;
+/** An app has one such address at GitHub for good, so both paths share it. */
+const INSTALLATION_RETURN = "/api/v1/teaching/github/installation-return";
+
+/** How long an answer waits for another caller to let go of the run. */
+const PATIENCE_MS = 5_000;
+const AGAIN_MS = 50;
+
+export interface KernelGitHubOptions {
+  readonly store: AsyncCeremonyStore;
+  readonly identity: HostIdentityAdapter;
+  readonly origin: string;
+  readonly environment: string;
+  /** The one account the host connects. Without it the person names one. */
+  readonly account?: string | undefined;
+  readonly calls: GitHubCalls;
+  /** Where the person goes on after GitHub. */
+  returnUrl(runId: string): string;
+  configuration(actor: ActorContext): Promise<{
+    readonly configurationVersion: string;
+    readonly app?: GitHubAppConfiguration | undefined;
+  }>;
+  /**
+   * The host's policy, asked before anything is done for a run. `target` in the
+   * record is empty until the person has named the account.
+   */
+  authorize(
+    actor: ActorContext,
+    run: RunRecord,
+    operationId: string,
+  ): Promise<boolean>;
+  /** Whether the person may name this account. Without it they may name none. */
+  allowTarget?(actor: ActorContext, login: string): Promise<boolean>;
+}
+
+type Deliver = (input: { runId: string; deliveryId: string }) => Promise<void>;
+
+export interface KernelGitHub {
+  /** Answers a request for a path under `KERNEL_GITHUB_PATH`. */
+  http(request: Request): Promise<Response>;
+  /**
+   * Takes the return from an installation, or answers nothing where its state
+   * is none of a run of the kernel. The caller has checked that `actor` is a
+   * person who may run something.
+   */
+  installationReturn(
+    actor: ActorContext,
+    url: URL,
+  ): Promise<Response | undefined>;
+  /** What `deliverContinuations` wakes the runs of this subject with. */
+  wakes(actor: ActorContext): ReadonlyMap<string, Deliver>;
+}
+
+/** Whose a run is, and what it was begun under. Kept beside its journal. */
+interface Run {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly subjectId: string;
+  readonly sessionId: string;
+  readonly configurationVersion: string;
+  /** The hand-off for the request that was open when a page was last asked for. */
+  readonly handOff?: { readonly requestId: string; readonly state: string };
+}
+
+type Place = "registerApp" | "installApp";
+
+/** What the `state` of a hand-off stands for. */
+interface HandOff {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly requestId: string;
+  readonly operator: Place;
+}
+
+/** A run its caller may go on with, and what that takes. */
+interface Admitted {
+  readonly actor: ActorContext;
+  readonly run: Run;
+  readonly app?: GitHubAppConfiguration | undefined;
+}
+
+type Awaiting = Extract<RunStatus, { readonly status: "awaiting" }>;
+
+const digest = (...parts: readonly unknown[]): string =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+const runKey = (tenant: string, runId: string): RecordKey => ({
+  tenant,
+  kind: "session",
+  id: `kernel-github-run:${runId}`,
+});
+/** Names the last run this session began. */
+const latestKey = (actor: ActorContext): RecordKey => ({
+  tenant: actor.tenantId,
+  kind: "session",
+  id: `kernel-github-latest:${digest(actor.subjectId, actor.sessionId)}`,
+});
+const handOffKey = (tenant: string, state: string): RecordKey => ({
+  tenant,
+  kind: "handoff",
+  id: `kernel-github:${digest(state)}`,
+});
+
+/** The one value a query has under `name`, or nothing. */
+const only = (url: URL, name: string): string | undefined => {
+  const [value, ...more] = url.searchParams.getAll(name);
+  return more.length === 0 ? value : undefined;
+};
+
+const beginSchema = z.strictObject({});
+const answerSchema = z.strictObject({
+  requestId: z.string().min(1).max(300),
+  action: z.string().min(1).max(100),
+  fields: z.strictObject({ login: z.string().max(200).optional() }).optional(),
+});
+
+const credentialsOf = (app: GitHubAppConfiguration): GitHubAppCredentials => ({
+  appId: app.id,
+  slug: app.slug,
+  privateKey: app.pem,
+});
+
+const denied = (): AuthorizationError => new AuthorizationError("denied");
+
+const requirePerson = (actor: ActorContext): void => {
+  if (actor.actorKind !== "human") throw denied();
+  requireCapability(actor, "executor");
+};
+
+const json = (runId: string, status: RunStatus): Response =>
+  Response.json({ ...status, runId }, { headers: PRIVATE_HEADERS });
+
+const unavailable = (status: 404 | 405): Response =>
+  Response.json({ error: "unavailable" }, { status, headers: PRIVATE_HEADERS });
+
+const waitsFor = (status: RunStatus, requestId: string): status is Awaiting =>
+  status.status === "awaiting" && status.request.requestId === requestId;
+
+export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
+  const { store, origin, account } = options;
+
+  const vaultOf = ({ actor, run }: Admitted) =>
+    storeVault(store, {
+      tenant: actor.tenantId,
+      vault: JSON.stringify([
+        githubAppAccess.id,
+        run.subjectId,
+        run.configurationVersion,
+        account?.toLowerCase() ?? null,
+      ]),
+    });
+  const targetOf = async (admitted: Admitted) =>
+    (await vaultOf(admitted).get("target")) as GitHubTarget | undefined;
+  const factsOf = ({ actor, app }: Admitted) =>
+    githubFacts(
+      {
+        account,
+        app: app && credentialsOf(app),
+        allows: async (login) =>
+          (await options.allowTarget?.(actor, login)) ?? false,
+      },
+      options.calls,
+    );
+
+  const read = async (tenant: string, runId: string) =>
+    (await store.transaction((tx) => tx.get<Run>(runKey(tenant, runId))))
+      ?.value;
+
+  /** Whether the host lets the actor have this run on `login`. */
+  const permits = ({ actor, run }: Admitted, login: string): Promise<boolean> =>
+    options.authorize(
+      actor,
+      {
+        id: run.id,
+        subjectId: run.subjectId,
+        sessionId: run.sessionId,
+        status: "active",
+        provider: "github",
+        profile: "github-app",
+        target: login,
+        origin,
+        environment: options.environment,
+        configurationVersion: run.configurationVersion,
+        nodes: [],
+        inputs: {},
+      },
+      githubAppAccess.id,
+    );
+
+  /** Refuses a run that is not the actor's, or that the host does not allow. */
+  const admit = async (
+    actor: ActorContext,
+    run: Run | undefined,
+  ): Promise<Admitted> => {
+    if (
+      run === undefined ||
+      run.subjectId !== actor.subjectId ||
+      run.sessionId !== actor.sessionId
+    ) {
+      throw denied();
+    }
+    const { configurationVersion, app } = await options.configuration(actor);
+    // What a run was begun under may not change below it.
+    if (configurationVersion !== run.configurationVersion) throw denied();
+    const admitted = { actor, run, app };
+    const login = account ?? (await targetOf(admitted))?.login ?? "";
+    if (!(await permits(admitted, login))) throw denied();
+    return admitted;
+  };
+
+  const goOn = async (
+    admitted: Admitted,
+    answer?: HumanAnswer,
+  ): Promise<RunStatus> => {
+    const { actor, run } = admitted;
+    try {
+      return await advance(
+        githubAppAccess,
+        {
+          runId: run.id,
+          journal: storeJournal(store, {
+            tenant: actor.tenantId,
+            runId: run.id,
+            subjectId: run.subjectId,
+          }),
+          vault: vaultOf(admitted),
+          adapters: {
+            probes: factsOf(admitted).probes,
+            operators: githubOperators(options.calls),
+          },
+        },
+        answer,
+      );
+    } catch (error) {
+      // Another caller has the run by now, and it can be asked for at once.
+      if (error instanceof JournalConflict) {
+        return { status: "busy", until: Date.now() };
+      }
+      throw error;
+    }
+  };
+
+  /**
+   * `goOn` for somebody who will not ask again by themselves. Going on twice with
+   * one answer is safe: it is for one request, which closes when it is taken.
+   */
+  const goOnSoon = async (
+    admitted: Admitted,
+    answer?: HumanAnswer,
+  ): Promise<RunStatus> => {
+    const until = performance.now() + PATIENCE_MS;
+    for (;;) {
+      const status = await goOn(admitted, answer);
+      if (status.status !== "busy" || performance.now() >= until) return status;
+      await delay(AGAIN_MS);
+    }
+  };
+
+  const begin = async (actor: ActorContext): Promise<Response> => {
+    const key = latestKey(actor);
+    for (;;) {
+      const { configurationVersion } = await options.configuration(actor);
+      const latest = await store.transaction((tx) =>
+        tx.get<{ runId: string }>(key),
+      );
+      const last = latest && (await read(actor.tenantId, latest.value.runId));
+      if (last?.configurationVersion === configurationVersion) {
+        const status = await goOn(await admit(actor, last));
+        if (status.status !== "success" && status.status !== "failed") {
+          return json(last.id, status);
+        }
+      }
+      const run: Run = {
+        schemaVersion: 1,
+        id: randomUUID(),
+        subjectId: actor.subjectId,
+        sessionId: actor.sessionId,
+        configurationVersion,
+      };
+      const admitted = await admit(actor, run);
+      try {
+        await store.transaction(async (tx) => {
+          await tx.put(key, { runId: run.id }, latest?.revision ?? null);
+          await tx.put(runKey(actor.tenantId, run.id), run, null);
+        });
+      } catch (error) {
+        // This session has just begun a run elsewhere, and that is the one.
+        if (error instanceof PersistenceConflict) continue;
+        throw error;
+      }
+      return json(run.id, await goOn(admitted));
+    }
+  };
+
+  /** The account the person named, if the host allows it and GitHub has it. */
+  const chosenTarget = async (
+    admitted: Admitted,
+    login: string,
+  ): Promise<GitHubTarget> => {
+    const { actor } = admitted;
+    const allowed = async (name: string): Promise<boolean> =>
+      (account === undefined
+        ? ((await options.allowTarget?.(actor, name)) ?? false)
+        : sameLogin(name, account)) && (await permits(admitted, name));
+    // GitHub is asked only about an account the host allows.
+    if (!LOGIN.test(login) || !(await allowed(login))) throw denied();
+    const target = await factsOf(admitted).account(login);
+    if (target === undefined || !(await allowed(target.login))) throw denied();
+    return target;
+  };
+
+  const answered = async (
+    admitted: Admitted,
+    request: Request,
+  ): Promise<Response> => {
+    const body = answerSchema.parse(await boundedJson(request, 4096));
+    const { requestId } = body;
+    const open = await goOnSoon(admitted);
+    // The page is behind. It gets what there is now.
+    if (!waitsFor(open, requestId)) return json(admitted.run.id, open);
+    const { operator } = open.request;
+    const action = open.request.interface.actions.find(
+      ({ id }) => id === body.action,
+    );
+    if (action === undefined) throw new AuthorizationError("invalid_request");
+    let values: Readonly<Record<string, unknown>> | undefined;
+    if (operator === "chooseTarget" && action.outcome === "chosen") {
+      values = {
+        target: await chosenTarget(admitted, body.fields?.login?.trim() ?? ""),
+      };
+    } else if (action.leavesPage) {
+      // It is done at GitHub, and the return from there says that it was.
+      throw new AuthorizationError("invalid_request");
+    }
+    return json(
+      admitted.run.id,
+      await goOnSoon(admitted, {
+        requestId,
+        action: action.id,
+        ...(values ? { values } : {}),
+      }),
+    );
+  };
+
+  /** The state of the hand-off for this request. It has one, however often. */
+  const stateFor = async (
+    { actor, run }: Admitted,
+    requestId: string,
+    operator: Place,
+  ): Promise<string> => {
+    const key = runKey(actor.tenantId, run.id);
+    for (;;) {
+      try {
+        return await store.transaction(async (tx) => {
+          const record = await tx.get<Run>(key);
+          if (record === undefined) throw denied();
+          const { handOff } = record.value;
+          if (handOff?.requestId === requestId) return handOff.state;
+          const state = randomBytes(32).toString("base64url");
+          await tx.put(
+            key,
+            { ...record.value, handOff: { requestId, state } } satisfies Run,
+            record.revision,
+          );
+          await tx.put(
+            handOffKey(actor.tenantId, state),
+            {
+              schemaVersion: 1,
+              runId: run.id,
+              requestId,
+              operator,
+            } satisfies HandOff,
+            null,
+          );
+          return state;
+        });
+      } catch (error) {
+        if (!(error instanceof PersistenceConflict)) throw error;
+      }
+    }
+  };
+
+  const inUse = (runId: string): Response =>
+    attention(
+      "The connection is busy. Load this page again in a moment.",
+      options.returnUrl(runId),
+    );
+
+  const human = async (admitted: Admitted): Promise<Response> => {
+    const { run } = admitted;
+    const back = () => redirect(options.returnUrl(run.id));
+    const status = await goOnSoon(admitted);
+    if (status.status === "busy") return inUse(run.id);
+    if (status.status !== "awaiting") return back();
+    const { requestId, operator, shows } = status.request;
+    if (operator === "registerApp") {
+      return manifestPage({
+        target: shows.target as GitHubTarget,
+        state: await stateFor(admitted, requestId, operator),
+        origin,
+        redirectUrl: origin + MANIFEST_RETURN,
+        setupUrl: origin + INSTALLATION_RETURN,
+      });
+    }
+    if (operator !== "installApp") return back();
+    const vault = vaultOf(admitted);
+    const app = (await vault.get("app")) as GitHubAppCredentials | undefined;
+    // At the address of an app that is gone the person would find nothing. Where
+    // GitHub does not say, they go there.
+    const there =
+      app !== undefined &&
+      (await factsOf(admitted)
+        .probes.app({ read: (fact) => vault.get(fact) })
+        .then(
+          ({ held }) => held,
+          () => true,
+        ));
+    if (!there) {
+      await goOnSoon(admitted, { requestId, outcome: "appMissing" });
+      return back();
+    }
+    const install = new URL(
+      `/apps/${encodeURIComponent(app.slug)}/installations/new`,
+      "https://github.com",
+    );
+    const state = await stateFor(admitted, requestId, operator);
+    install.searchParams.set("state", state);
+    return redirect(install.href);
+  };
+
+  /** The hand-off the return is from, or nothing where there never was one. */
+  const handOffOf = async (
+    actor: ActorContext,
+    url: URL,
+  ): Promise<HandOff | undefined> => {
+    const state = only(url, "state");
+    if (state === undefined || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+      return undefined;
+    }
+    const key = handOffKey(actor.tenantId, state);
+    return (await store.transaction((tx) => tx.get<HandOff>(key)))?.value;
+  };
+
+  /**
+   * Goes on with the run by what `observe` makes of the return, if the request
+   * the return is for is open. `observe` answers nothing where the host cannot
+   * confirm what the return says, and then nothing is told to the run.
+   */
+  const returned = async (
+    actor: ActorContext,
+    handOff: HandOff,
+    observe: (
+      admitted: Admitted,
+    ) => Promise<
+      | { outcome: string; values?: Readonly<Record<string, unknown>> }
+      | undefined
+    >,
+  ): Promise<Response> => {
+    const { runId, requestId } = handOff;
+    const admitted = await admit(actor, await read(actor.tenantId, runId));
+    const back = options.returnUrl(runId);
+    const open = await goOnSoon(admitted);
+    if (open.status === "busy") return inUse(runId);
+    // Taken before, or closed by its deadline or the person.
+    if (!waitsFor(open, requestId)) return redirect(back);
+    let seen: Awaited<ReturnType<typeof observe>>;
+    try {
+      seen = await observe(admitted);
+    } catch {
+      return attention(
+        "GitHub did not confirm the installation. Load this page again in a moment.",
+        back,
+        503,
+      );
+    }
+    const status = seen && (await goOnSoon(admitted, { requestId, ...seen }));
+    if (status?.status === "busy") return inUse(runId);
+    return status === undefined || waitsFor(status, requestId)
+      ? attention(
+          "GitHub does not confirm what this return says, so nothing was taken from it.",
+          back,
+        )
+      : redirect(back);
+  };
+
+  const manifestReturn = async (
+    actor: ActorContext,
+    url: URL,
+  ): Promise<Response> => {
+    const code = only(url, "code");
+    const handOff = await handOffOf(actor, url);
+    if (
+      handOff?.operator !== "registerApp" ||
+      code === undefined ||
+      !/^[A-Za-z0-9_-]{1,200}$/.test(code)
+    ) {
+      throw denied();
+    }
+    return returned(actor, handOff, async () => ({
+      outcome: "created",
+      values: { manifestCode: code },
+    }));
+  };
+
+  const installationReturn: KernelGitHub["installationReturn"] = async (
+    actor,
+    url,
+  ) => {
+    const handOff = await handOffOf(actor, url);
+    if (handOff === undefined) return undefined;
+    if (handOff.operator !== "installApp") throw denied();
+    return returned(actor, handOff, async (admitted) => {
+      // An owner has to approve it first: there is no installation yet.
+      if (only(url, "setup_action") === "request") {
+        return { outcome: "approvalRequested" };
+      }
+      const claimed = only(url, "installation_id") ?? "";
+      if (!/^[1-9][0-9]{0,14}$/.test(claimed)) return undefined;
+      const vault = vaultOf(admitted);
+      const app = (await vault.get("app")) as GitHubAppCredentials | undefined;
+      const target = await targetOf(admitted);
+      if (app === undefined || target === undefined) return undefined;
+      // Anybody can write a number into an address, so GitHub is asked.
+      const installation = await factsOf(admitted).installation(
+        app,
+        target,
+        Number(claimed),
+      );
+      return installation && { outcome: "installed", values: { installation } };
+    });
+  };
+
+  const http: KernelGitHub["http"] = async (request) => {
+    assertRequestBoundary(request, { origin, maxBytes: 4096 });
+    const actor = await authenticatedActor(request, options.identity);
+    requirePerson(actor);
+    await reserveRequest(store, actor);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const { method } = request;
+    if (path === RUNS) {
+      if (method !== "POST") return unavailable(405);
+      beginSchema.parse(await boundedJson(request, 1024));
+      return begin(actor);
+    }
+    if (path === MANIFEST_RETURN) {
+      return method === "GET" ? manifestReturn(actor, url) : unavailable(405);
+    }
+    const [, runId, part] =
+      /^\/runs\/([0-9a-f-]{36})(?:\/(human|answer))?$/.exec(
+        path.slice(KERNEL_GITHUB_PATH.length - 1),
+      ) ?? [];
+    if (runId === undefined) return unavailable(404);
+    if (method !== (part === "answer" ? "POST" : "GET")) {
+      return unavailable(405);
+    }
+    const admitted = await admit(actor, await read(actor.tenantId, runId));
+    if (part === "answer") return answered(admitted, request);
+    if (part === "human") return human(admitted);
+    return json(runId, await goOn(admitted));
+  };
+
+  const wakes: KernelGitHub["wakes"] = ({ tenantId, subjectId }) => {
+    const deliver: Deliver = async (input) => {
+      const run = await read(tenantId, input.runId);
+      if (run?.subjectId !== subjectId) throw denied();
+      // The run goes on for the person, under the session that began it.
+      const actor: ActorContext = {
+        tenantId,
+        subjectId,
+        sessionId: run.sessionId,
+        actorKind: "system",
+        capabilities: ["executor"],
+      };
+      // A run whose configuration is gone goes on for nobody, so its moments
+      // pass. The person who asks for a connection then gets another run.
+      const { configurationVersion } = await options.configuration(actor);
+      if (configurationVersion !== run.configurationVersion) return;
+      await wakeRuns(store, tenantId, async () =>
+        goOn(await admit(actor, run)),
+      )(input);
+    };
+    return new Map([[WAKE_TASK, deliver]]);
+  };
+
+  return { http, installationReturn, wakes };
+}

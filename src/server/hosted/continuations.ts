@@ -74,14 +74,19 @@ export async function dispatchHostedContinuations(
     if (page.length < 100) break;
     after = page.at(-1)!.id;
   }
+  // One subject's failure keeps nobody else waiting. The first is thrown at the end.
+  const failures: unknown[] = [];
   for (const subjectId of subjects)
-    await runtime.flushContinuations({
-      tenantId: tenant,
-      subjectId,
-      sessionId: "continuation-workload",
-      actorKind: "system",
-      capabilities: ["executor"],
-    });
+    await runtime
+      .flushContinuations({
+        tenantId: tenant,
+        subjectId,
+        sessionId: "continuation-workload",
+        actorKind: "system",
+        capabilities: ["executor"],
+      })
+      .catch((error: unknown) => failures.push(error));
+  if (failures.length > 0) throw failures[0];
 }
 /**
  * The longest the custody sweep runs in one scheduled call, across all
