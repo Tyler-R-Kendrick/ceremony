@@ -100,7 +100,16 @@ test("AC-43: real static worker update and account switch preserve pending autho
     // Then the separate claim that the resume link still works: returning to
     // it lands on the same pending authorization, because the update swapped
     // the static files and not the run.
+    // A CI report holds only the line that failed, so each stage has its own:
+    // the app and not the offline page, the run read, then the link.
+    const resumed = page.waitForResponse(
+      (response) =>
+        decodeURIComponent(new URL(response.url()).pathname) ===
+          `/api/v1/teaching/runs/${runId}` && response.ok(),
+    );
     await page.goto(url);
+    await expect(page).not.toHaveTitle(/offline/);
+    await resumed;
     await expect(
       page.getByRole("link", { name: "Continue with GitHub", exact: true }),
     ).toBeVisible();
