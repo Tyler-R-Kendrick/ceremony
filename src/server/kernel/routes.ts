@@ -27,6 +27,8 @@ import {
 import {
   advance,
   LEASE_MS,
+  type Held,
+  type Journal,
   type RunStatus,
   type Vault,
 } from "../../kernel/index.js";
@@ -63,6 +65,12 @@ const MANIFEST_RETURN = `${KERNEL_GITHUB_PATH}manifest-return`;
 /** An app has one such address at GitHub for good, so both paths share it. */
 const INSTALLATION_RETURN = "/api/v1/teaching/github/installation-return";
 
+/** What the host has for an actor at one moment. */
+export interface KernelGitHubConfiguration {
+  readonly configurationVersion: string;
+  readonly app?: GitHubAppConfiguration | undefined;
+}
+
 export interface KernelGitHubOptions {
   readonly store: AsyncCeremonyStore;
   readonly identity: HostIdentityAdapter;
@@ -73,10 +81,7 @@ export interface KernelGitHubOptions {
   readonly calls: GitHubCalls;
   /** Where the person goes on after GitHub. */
   returnUrl(runId: string): string;
-  configuration(actor: ActorContext): Promise<{
-    readonly configurationVersion: string;
-    readonly app?: GitHubAppConfiguration | undefined;
-  }>;
+  configuration(actor: ActorContext): Promise<KernelGitHubConfiguration>;
   /**
    * The host's policy, asked before anything is done for a run. `target` in the
    * record is empty until the person has named the account.
@@ -86,6 +91,16 @@ export interface KernelGitHubOptions {
     run: RunRecord,
     operationId: string,
   ): Promise<boolean>;
+  /**
+   * What `configuration` and `authorize` say, of one moment. A host that has this is
+   * asked neither of them about a run. Without it the two are asked one after the
+   * other, and the configuration once more after the policy.
+   */
+  admission?(
+    actor: ActorContext,
+    run: RunRecord,
+    operationId: string,
+  ): Promise<KernelGitHubConfiguration & { readonly allowed: boolean }>;
   /** Whether the person may name this account. Without it they may name none. */
   allowTarget?(actor: ActorContext, login: string): Promise<boolean>;
 }
@@ -148,7 +163,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
    * Where the person names the account, two of their sessions may name two. So the
    * name and the code are kept for each choice, and the rest for each account.
    */
-  const vaultOf = ({ actor, run }: AdmittedGitHub): Vault => {
+  const vaultOf = ({ actor, run }: Admitted<GitHubRun>): Vault => {
     const shared = storeVault(store, {
       tenant: actor.tenantId,
       vault: JSON.stringify([
@@ -179,7 +194,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       delete: async (name, over) => shared.delete(await own(name), over),
     };
   };
-  const targetOf = async (admitted: AdmittedGitHub) =>
+  const targetOf = async (admitted: Admitted<GitHubRun>) =>
     (await vaultOf(admitted).get("target")) as GitHubTarget | undefined;
   const factsOf = ({ actor, app }: AdmittedGitHub) =>
     githubFacts(
@@ -192,59 +207,104 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       options.calls,
     );
 
-  /** Whether the host lets the actor have this run on `login`. */
-  const permits = (
-    { actor, run }: AdmittedGitHub,
-    login: string,
-  ): Promise<boolean> =>
-    options.authorize(
-      actor,
-      {
-        id: run.id,
-        subjectId: run.subjectId,
-        sessionId: run.sessionId,
-        status: "active",
-        provider: "github",
-        profile: "github-app",
-        target: login,
-        origin,
-        environment: options.environment,
-        configurationVersion: run.configurationVersion,
-        nodes: [],
-        inputs: {},
-      },
-      githubAppAccess.id,
-    );
+  const recordOf = (run: GitHubRun, login: string): RunRecord => ({
+    id: run.id,
+    subjectId: run.subjectId,
+    sessionId: run.sessionId,
+    status: "active",
+    provider: "github",
+    profile: "github-app",
+    target: login,
+    origin,
+    environment: options.environment,
+    configurationVersion: run.configurationVersion,
+    nodes: [],
+    inputs: {},
+  });
+  const loginOf = async (admitted: Admitted<GitHubRun>): Promise<string> =>
+    account ?? (await targetOf(admitted))?.login ?? "";
 
+  /**
+   * What the host has for this run on `login`, or nothing where it refuses the run or
+   * has another configuration by now.
+   */
+  const allowedOn = async (
+    { actor, run }: Admitted<GitHubRun>,
+    login: string,
+  ): Promise<KernelGitHubConfiguration | undefined> => {
+    const asked = [actor, recordOf(run, login), githubAppAccess.id] as const;
+    let now: KernelGitHubConfiguration;
+    if (options.admission !== undefined) {
+      const { allowed, ...configuration } = await options.admission(...asked);
+      if (!allowed) return undefined;
+      now = configuration;
+    } else {
+      // The policy may have said yes for another configuration, which the host has
+      // moved on to since it was asked for this one.
+      if (!(await options.authorize(...asked))) return undefined;
+      now = await options.configuration(actor);
+    }
+    return now.configurationVersion === run.configurationVersion
+      ? now
+      : undefined;
+  };
+  const permits = async (
+    admitted: AdmittedGitHub,
+    login: string,
+  ): Promise<boolean> => (await allowedOn(admitted, login)) !== undefined;
+
+  /** What a run was begun under may not change below it. */
   const isCurrent = async (
     actor: ActorContext,
     run: GitHubRun,
-  ): Promise<boolean> =>
-    (await options.configuration(actor)).configurationVersion ===
-    run.configurationVersion;
+  ): Promise<boolean> => {
+    const { configurationVersion } =
+      options.admission === undefined
+        ? await options.configuration(actor)
+        : await options.admission(
+            actor,
+            recordOf(run, await loginOf({ actor, run })),
+            githubAppAccess.id,
+          );
+    return configurationVersion === run.configurationVersion;
+  };
 
   const admitRun = async (
     actor: ActorContext,
     run: GitHubRun,
   ): Promise<AdmittedGitHub> => {
-    const { configurationVersion, app } = await options.configuration(actor);
-    // What a run was begun under may not change below it.
-    if (configurationVersion !== run.configurationVersion) throw denied();
-    const admitted = { actor, run, app };
-    const login = account ?? (await targetOf(admitted))?.login ?? "";
-    if (!(await permits(admitted, login))) throw denied();
-    return admitted;
+    // A host that says both at once is asked once.
+    if (options.admission === undefined && !(await isCurrent(actor, run))) {
+      throw denied();
+    }
+    const login = await loginOf({ actor, run });
+    const configuration = await allowedOn({ actor, run }, login);
+    if (configuration === undefined) throw denied();
+    return { actor, run, app: configuration.app };
   };
 
+  const appOf = async (admitted: AdmittedGitHub) =>
+    (await vaultOf(admitted).get("app")) as GitHubAppCredentials | undefined;
+
   /**
-   * Whether the person has an app that GitHub knows and the connection can use,
-   * whichever run made it. Rejects where GitHub does not say.
+   * Whether GitHub knows this app of the person, and the connection can use it.
+   * Rejects where GitHub does not say.
    */
-  const holdsApp = async (admitted: AdmittedGitHub): Promise<boolean> => {
+  const isUsable = async (
+    admitted: AdmittedGitHub,
+    app: GitHubAppCredentials,
+  ): Promise<boolean> => {
     const vault = vaultOf(admitted);
-    if ((await vault.get("app")) === undefined) return false;
-    const { app } = factsOf(admitted).probes;
-    return (await app({ read: (fact) => vault.get(fact) })).held;
+    const { held } = await factsOf(admitted).probes.app({
+      read: async (fact) => (fact === "app" ? app : vault.get(fact)),
+    });
+    return held;
+  };
+
+  /** Whether the person has such an app, whichever run made it. */
+  const holdsApp = async (admitted: AdmittedGitHub): Promise<boolean> => {
+    const app = await appOf(admitted);
+    return app !== undefined && isUsable(admitted, app);
   };
 
   /** Those whose code was not traded, as the person had an app by then. */
@@ -253,20 +313,22 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   /**
    * Trades the code where the person has no app, and otherwise takes the app
    * there is. The app is kept before another run may trade, so the look,
-   * the trade and the keeping are one step to all runs of the person.
+   * the trade and the keeping are one step to all runs of the person. `renew` is
+   * that of the lease of the run.
    */
   const convertManifest =
     (
       admitted: AdmittedGitHub,
       trade: GitHubOperators["convertManifest"],
+      renew: () => Promise<void>,
     ): GitHubOperators["convertManifest"] =>
     async (context) => {
       const vault = vaultOf(admitted);
       const existing = async () => ({
         outcome: "converted" as const,
-        values: { app: (await vault.get("app")) as GitHubAppCredentials },
+        values: { app: (await appOf(admitted)) as GitHubAppCredentials },
       });
-      const done = await alone(store, admitted, vault, async () => {
+      const tradeOnce = async () => {
         const over = await vault.version("app");
         let exists: boolean;
         try {
@@ -285,10 +347,11 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         const kept = await vault
           .put("app", traded.values.app, over)
           .catch(() => true);
-        return kept || (await vault.get("app")) === undefined
+        return kept || (await appOf(admitted)) === undefined
           ? traded
           : existing();
-      });
+      };
+      const done = await alone(store, admitted, vault, tradeOnce, renew);
       // Nothing was asked of GitHub. By then the other trade is over.
       return done ?? { outcome: "unavailable", retryAfter: LEASE_MS };
     };
@@ -310,15 +373,21 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
   ) => {
     const { actor, run } = admitted;
     const operators = githubOperators(options.calls);
+    const kept = storeJournal(store, {
+      tenant: actor.tenantId,
+      runId: run.id,
+      subjectId: run.subjectId,
+    });
+    let held: Held | undefined;
+    const journal: Journal = {
+      ...kept,
+      hold: async (owner) => (held = await kept.hold?.(owner)),
+    };
     const status = await advance(
       githubAppAccess,
       {
         runId: run.id,
-        journal: storeJournal(store, {
-          tenant: actor.tenantId,
-          runId: run.id,
-          subjectId: run.subjectId,
-        }),
+        journal,
         vault: vaultOf(admitted),
         adapters: {
           probes: factsOf(admitted).probes,
@@ -327,6 +396,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
             convertManifest: convertManifest(
               admitted,
               operators.convertManifest,
+              async () => held?.renew(),
             ),
           },
         },
@@ -464,14 +534,21 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       status.request.operator === "registerApp" &&
       (await holdsApp(admitted).catch(() => false))
     ) {
-      const next = await admit(admitted.actor, await replace(admitted));
+      const next = await admit(
+        admitted.actor,
+        await replace(admitted, status.request.requestId),
+      );
       return json(next.run.id, await goOnSoon(next));
     }
     return json(admitted.run.id, status);
   };
 
-  const replace = (admitted: AdmittedGitHub): Promise<GitHubRun> =>
-    handOver(admitted, latestKey(admitted.actor));
+  /** The run that goes on in place of this one, if it waits for this request still. */
+  const replace = (
+    admitted: AdmittedGitHub,
+    requestId: string,
+  ): Promise<GitHubRun> =>
+    handOver(admitted, latestKey(admitted.actor), requestId);
 
   const silent = (runId: string): Response =>
     says(
@@ -496,7 +573,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         return silent(run.id);
       }
       if (exists) {
-        const { id } = await replace(admitted);
+        const { id } = await replace(admitted, requestId);
         return redirect(options.returnUrl(id));
       }
       return manifestPage({
@@ -508,11 +585,14 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       });
     }
     if (operator !== "installApp") return back();
-    const app = (await vaultOf(admitted).get("app")) as
-      GitHubAppCredentials | undefined;
-    // At the address of an app that is gone the person would find nothing. Where
-    // GitHub does not say, they go there.
-    if (app === undefined || !(await holdsApp(admitted).catch(() => true))) {
+    // At the address of an app that is gone the person would find nothing. So GitHub
+    // is asked about the one whose address it is: another run may keep another one
+    // meanwhile. Where GitHub does not say, they go there.
+    const app = await appOf(admitted);
+    if (
+      app === undefined ||
+      !(await isUsable(admitted, app).catch(() => true))
+    ) {
       await goOnSoon(admitted, { requestId, outcome: "appMissing" });
       return back();
     }
@@ -612,7 +692,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         return redirect(options.returnUrl(run.id));
       }
       // The app another run has made is in use, and this one would replace it.
-      return notUsed((await replace(admitted)).id);
+      return notUsed((await replace(admitted, handOff.requestId)).id);
     });
     // Another run may have made its app since the look above.
     return taken !== undefined && spared.has(taken)
@@ -635,8 +715,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       }
       const claimed = only(url, "installation_id") ?? "";
       if (!/^[1-9][0-9]{0,14}$/.test(claimed)) return undefined;
-      const vault = vaultOf(admitted);
-      const app = (await vault.get("app")) as GitHubAppCredentials | undefined;
+      const app = await appOf(admitted);
       const target = await targetOf(admitted);
       if (app === undefined || target === undefined) return undefined;
       // Anybody can write a number into an address, so GitHub is asked.

@@ -21,6 +21,7 @@ import {
   type Vault,
 } from "../../kernel/index.js";
 import { storeJournal, WAKE_TASK, wakeRuns } from "../../kernel/store/index.js";
+import { keptOf } from "../../kernel/store/journal.js";
 import { agentMayAnswer, type Asking } from "../../kernel/ui/agent.js";
 import {
   assertRequestBoundary,
@@ -36,6 +37,7 @@ import {
 import {
   PersistenceConflict,
   type AsyncCeremonyStore,
+  type AsyncTransaction,
   type RecordKey,
 } from "../persistence/index.js";
 import { attention, PRIVATE_HEADERS } from "./pages.js";
@@ -91,6 +93,22 @@ export const waitsFor = (
   requestId: string,
 ): status is Awaiting =>
   status.status === "awaiting" && status.request.requestId === requestId;
+
+/** `waitsFor`, by what the journal of the run says in this transaction. */
+const waitsIn = async (
+  tx: AsyncTransaction,
+  tenant: string,
+  runId: string,
+  requestId: string,
+): Promise<boolean> => {
+  const { entries } = await keptOf(tx, tenant, runId);
+  const last = entries.at(-1);
+  return (
+    last?.kind === "begin" &&
+    last.work.kind === "act" &&
+    requestId === `${runId}:${last.work.operator}:${last.seq}`
+  );
+};
 
 export const unavailable = (status: 404 | 405): Response =>
   Response.json({ error: "unavailable" }, { status, headers: PRIVATE_HEADERS });
@@ -193,20 +211,22 @@ interface Trade {
 const TRADE = "#trade";
 
 /**
- * The version `TRADE` has in `vault` while no other run trades there, or nothing
- * where one still does after a while. A caller trades under the lease of its run,
- * so a trade whose run is free to take has lost its caller.
+ * The trade in `vault` that is over or of this run, if there is one, and the version
+ * `TRADE` had before it was read. Nothing where another run still trades after a
+ * while. A caller trades under the lease of its run, so a trade whose run is free to
+ * take has lost its caller.
  */
-export async function noTrade(
+async function tradeLeft(
   store: AsyncCeremonyStore,
   { actor, run }: Admitted,
   vault: Vault,
-): Promise<string | undefined> {
+): Promise<{ readonly over: string; readonly trade?: Trade } | undefined> {
   const until = performance.now() + PATIENCE_MS;
   for (;;) {
     const over = await vault.version(TRADE);
     const trade = (await vault.get(TRADE)) as Trade | undefined;
-    if (trade === undefined || trade.runId === run.id) return over;
+    if (trade === undefined) return { over };
+    if (trade.runId === run.id) return { over, trade };
     const other = storeJournal(store, {
       tenant: actor.tenantId,
       runId: trade.runId,
@@ -214,7 +234,7 @@ export async function noTrade(
     const free = await other.hold?.(randomUUID());
     if (free !== undefined) {
       await free.release();
-      return over;
+      return { over, trade };
     }
     if (performance.now() >= until) return undefined;
     await delay(AGAIN_MS);
@@ -222,20 +242,46 @@ export async function noTrade(
 }
 
 /**
+ * The version `TRADE` has in `vault` while no other run trades there, or nothing
+ * where one still does after a while.
+ */
+export async function noTrade(
+  store: AsyncCeremonyStore,
+  admitted: Admitted,
+  vault: Vault,
+): Promise<string | undefined> {
+  return (await tradeLeft(store, admitted, vault))?.over;
+}
+
+/**
  * Does `work` as the only trade of all runs that use `vault`, or answers nothing
  * where another one is out for long.
+ *
+ * `renew` is that of the lease the caller has its run under. With it, a caller that
+ * was given up on leaves the trade of the next caller of its run alone, and answers
+ * nothing. Without it, it takes that trade for one it has left itself, and ends it.
  */
 export async function alone<T>(
   store: AsyncCeremonyStore,
   admitted: Admitted,
   vault: Vault,
   work: () => Promise<T>,
+  renew?: () => Promise<void>,
 ): Promise<T | undefined> {
   const mine: Trade = { runId: admitted.run.id, id: randomUUID() };
   for (;;) {
-    const over = await noTrade(store, admitted, vault);
-    if (over === undefined) return undefined;
-    if (await vault.put(TRADE, mine, over)) break;
+    const left = await tradeLeft(store, admitted, vault);
+    if (left === undefined) return undefined;
+    // The trade was read before the lease is asked for. Where the caller has it now,
+    // it had it then, and whoever trades for its run after this changes the version.
+    if (left.trade?.runId === mine.runId) {
+      try {
+        await renew?.();
+      } catch {
+        return undefined;
+      }
+    }
+    if (await vault.put(TRADE, mine, left.over)) break;
   }
   try {
     return await work();
@@ -382,7 +428,10 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
     }
   };
 
-  /** Goes on with the last run of the session, or begins one where it is over. */
+  /**
+   * Goes on with the last run of the session, or begins one where it is over. One
+   * that the host refuses, or has another configuration for, gives way to the new one.
+   */
   const begin = async (
     actor: ActorContext,
     beginning: Beginning<R, A>,
@@ -424,8 +473,22 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
       await beginning.ready?.(admitted, last, ended);
       try {
         await store.transaction(async (tx) => {
+          // Nobody could ask the last run whether it is over. The host may allow
+          // it again, and it would then be open beside this one. `handOver` reads
+          // the two records in this order too, so neither waits for the other.
+          const left =
+            last && ended === undefined
+              ? await tx.get<R>(runKey(actor.tenantId, last.id))
+              : undefined;
           await tx.put(key, { runId: run.id }, latest?.revision ?? null);
           await tx.put(runKey(actor.tenantId, run.id), run, null);
+          if (left !== undefined) {
+            await tx.put(
+              runKey(actor.tenantId, left.value.id),
+              { ...left.value, next: run.id },
+              left.revision,
+            );
+          }
         });
       } catch (error) {
         // This session has just begun a run elsewhere, and that is the one.
@@ -438,9 +501,15 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
 
   /**
    * Has a new run go on in place of this one, and answers the new one. `place` is
-   * the one the run was begun with.
+   * the one the run was begun with. With a `requestId`, the run gives way only while
+   * it waits for that request, and otherwise is answered itself: it may have ended
+   * since the caller looked, and its session have begun another.
    */
-  const handOver = async ({ actor, run }: A, place: RecordKey): Promise<R> => {
+  const handOver = async (
+    { actor, run }: A,
+    place: RecordKey,
+    requestId?: string,
+  ): Promise<R> => {
     const key = runKey(actor.tenantId, run.id);
     for (;;) {
       try {
@@ -452,6 +521,12 @@ export function createRuns<R extends Run, A extends Admitted<R>>(
             const there = await tx.get<R>(runKey(actor.tenantId, next));
             if (there === undefined) throw denied();
             return there.value;
+          }
+          if (
+            requestId !== undefined &&
+            !(await waitsIn(tx, actor.tenantId, run.id, requestId))
+          ) {
+            return record.value;
           }
           const following = { ...begun, id: randomUUID() } as unknown as R;
           const latest = await tx.get<{ runId: string }>(place);
