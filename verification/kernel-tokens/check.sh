@@ -11,7 +11,7 @@
 # Exit 0: every config did what is recorded, and the code does what the models
 # say.  Exit 1: something changed.  Exit 2: there is no such group.
 set -u
-groups='refresh told shared'
+groups='refresh told poll shared'
 group=${1:-all}
 case " all $groups " in
   *" $group "*) ;;
@@ -85,6 +85,35 @@ told|Told|BrokenSettlesAgain|ToldWhileValid|broken variant: the run that comes n
 told|Told|ReachFollowedTwice|NeverFollowedTwice|reached: the run that comes next is behind as well
 told|Told|ReachOpenedAgain|NeverOpened|reached: a run that was over finds that what it had got is gone
 told|Told|ReachLeftStaged|NeverLeftStaged|reached: a caller died with a token in hand that has ended since
+poll|Poll|Poll|holds|two callers, a deadline, a cancellation, an answer of the person, and a caller that dies or a reply that is lost
+poll|Poll|ClosedLatePoll|holds|a caller that is held up before its request, or dies
+poll|Poll|ClosedSlowUnheard|holds|no poll comes too soon, also after a caller that died with a longer interval in hand
+poll|Poll|ClosedSlowLate|holds|... nor after one that was held up anywhere but between its last look and its request
+poll|Poll|FindingLatePoll|holds|finding 2, closed: no approval is lost to a caller that was held up before its poll
+poll|Poll|FindingLatePollEarly|holds|finding 2, closed: ... and it does not poll while another one does
+poll|Poll|FindingSlowUnheard|holds|finding 5, closed: a caller dies that was told to poll less often, and the next one does so
+poll|Poll|LimitPollsLate|ApprovalNotLost|the limit: a caller is held up between its last look and its request
+poll|Poll|LimitHeardLate|ApprovalNotLost|the limit: a caller is held up with an approval in hand
+poll|Poll|LimitSlowLate|NeverEarly|the limit: a poll that leaves late, after the last look, comes closer to the next one than a longer interval allows
+poll|Poll|BrokenLookAgain|ApprovalNotLost|broken variant: nobody looks again before a poll leaves, which is finding 2
+poll|Poll|BrokenLookTime|OneAtATime|broken variant: ... or not whether the time of the caller is over
+poll|Poll|BrokenLookRoom|ApprovalNotLost|broken variant: ... or whether there is time left for the answer: a poll leaves in the last moment of its lease
+poll|Poll|BrokenLookOut|AsksWhileOpen|broken variant: ... or not whether the poll is still its own
+poll|Poll|BrokenSlowUnheard|NeverEarly|broken variant: who polls after a caller that was never heard of keeps the interval, which is finding 5
+poll|Poll|BrokenFreeLonger|NeverEarly|broken variant: the next one may poll before the longer interval of a caller that died is over
+poll|Poll|BrokenFreeRead|NeverEarly|broken variant: ... counted from when its poll has left at the latest, and not from when the provider has read it
+poll|Poll|BrokenNextAt|NotEarly|broken variant: nobody looks whether it is time to poll
+poll|Poll|BrokenFreeLate|OneAtATime|broken variant: the next one may poll before the lease of this one is over
+poll|Poll|BrokenMarkCompared|EndingStays|broken variant: who says that it polls does not look whether anything has changed since it read
+poll|Poll|BrokenMarkShorter|NeverShorter|broken variant: ... so that a shorter interval comes over a longer one
+poll|Poll|BrokenSlower|IntervalKept|broken variant: the longer interval is not kept
+poll|Poll|BrokenOutCompared|EndingStays|broken variant: what a poll came to is kept, whoever polls by now
+poll|Poll|BrokenEndingCompared|EndingStays|broken variant: who takes an ending for its request does not look whether it is another one by now
+poll|Poll|BrokenCancelOut|EndingStays|broken variant: a poll that is out as the person cancels is kept
+poll|Poll|BrokenKeptFirst|ApprovalNotLost|broken variant: a run is told how the code ended before that is kept
+poll|Poll|BrokenTakenLooked|ToldOnce|broken variant: an ending is given on without a look whether it was taken
+poll|Poll|ReachTakenOver|NeverTakenOver|reached: somebody polls after a caller has died
+poll|Poll|ReachToldNext|NeverToldNext|reached: a request is told whose predecessor has passed its deadline
 shared|Shared|Shared|holds|three runs at a time, six in all, a token that ends, and three things that go wrong: a caller dies, the provider is down, the store does not keep the token
 shared|Shared|SharedStalls|holds|the same where callers are given up on and live, with two things that go wrong
 shared|Shared|LimitAsksLate|OneAsks|the limit: a caller that was held up asks beside the next one
