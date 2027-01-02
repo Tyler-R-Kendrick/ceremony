@@ -206,6 +206,49 @@ alone. The journal keeps the moment that ends, and until then `advance` returns
 `{ status: "waiting", wakeAt }`, asks nobody and reads no fact. A `retryAfter`
 that is no positive whole number is no rest.
 
+**Woken by the outbox.** `storeJournal(store, { tenant, runId, subjectId })` puts
+each such moment, a deadline or the end of a rest, in the outbox of the store, in
+the transaction of the journal entry that names it. The host's pass then goes on
+with the run, and nobody else has to call:
+
+```ts
+await deliverContinuations(
+  store,
+  actor, // the tenant and the subject the run was given
+  new Map([[WAKE_TASK, wakeRuns(store, tenant, (runId) => goOn(runId))]]),
+);
+```
+
+`goOn` calls `advance` with no answer: only the host knows the ceremony and the
+adapters of a run. Nothing here makes the passes. The host does, from a timer, a
+cron or a worker, and a run goes on at the first one after its moment, by the
+clock of the store.
+
+A pass that is early leaves the entry alone. An entry that is delivered twice, or
+after the run has gone on, does nothing. Before a run is gone on with, the outbox
+gets another entry for it, due a minute later, which is closed once the run waits
+or has ended. So a pass that dies, fails, finds the run busy or has a clock that is
+behind is made up for by a later one. That other entry is about the run wherever
+it is by then. `verification/kernel/Wakes.tla` checks that a run always has an entry
+left that will wake it, whichever pass dies. Only passes are made up for: another
+caller that dies in the middle of the work leaves the run there until somebody
+calls.
+
+A run that is over is not woken. `advance` on it would make again, or ask the person
+again for, whatever the host has taken out of the vault since. So the run's record
+says that it is over, whoever ended it, before `advance` answers `success` or
+`failed`, and a delivery that finds this does nothing. Take what a run made out of
+the vault only after one of these answers, not when it shows up there. A caller may
+still call `advance` on a run that is over. If that adds an entry to the journal the
+run is open again, and is woken again.
+
+After such an answer the host may delete the journal too, with the entries of the
+run still in the outbox. A delivery that finds no journal, or one that does not
+reach the entry it is about, does nothing, so it does not begin the run anew.
+
+A delivery that has looked at the record just before the run ended, or just before
+its journal was deleted, goes on to call `advance` all the same.
+
 A request that ran out says nothing about what the person did elsewhere: a
 write behind it may still land. So a step that is not idempotent may only expire
 as `unsure`, the same ending as a lost reply. It is asked for again only after a
@@ -434,9 +477,11 @@ What it found that stays a limit:
   other way fails as `unreachable` with the step in `leftBehind`. Creating a
   GitHub App is such a step. The host decides whether to start another run.
 - **A deadline is read from the caller's clock.** Callers on different machines
-  close a request at different moments if their clocks differ. A host that never
-  calls again leaves the request as it is, and a request opened before its
-  operator declared `expires` has no deadline.
+  close a request at different moments if their clocks differ. A run whose journal
+  names no `subjectId` is woken by nobody: it stays as it is until the host calls.
+  So does one whose caller, and not a pass over the outbox, died in the middle of
+  its work. And a request opened before its operator declared `expires` has no
+  deadline.
 - **A value is only as strict as its schema.** Each fact declares a validator
   (`value: of<T>(schema)`, any Standard Schema). An adapter result, a probe
   result or a person's answer whose value fails it is a defect, and nothing
@@ -693,8 +738,8 @@ models that point at the code, each with a project skill that reruns it. See
 - The existing server does not run on the kernel. The GitHub path is the first
   to move: its adapters are the calls `src/server/recipes/github.ts` already
   makes, split by the outcomes the declaration names.
-- Only the harness schedules a wake-up at `wakeAt`, and it sets its own deadline
-  on the two steps at GitHub. Under any other host a request that nobody answers
-  closes at the next call after its deadline.
+- No host makes passes over the outbox for runs of the kernel yet. The harness
+  keeps its journal in memory and sets a timer for `wakeAt`. It sets its own
+  deadline on the two steps at GitHub.
 - The UI SDK primitive lives in the example. It moves into the package with
   the first host that renders kernel interfaces.

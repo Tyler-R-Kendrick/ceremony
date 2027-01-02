@@ -15,17 +15,54 @@ import {
   type Journal,
   type JournalEntry,
 } from "../run.js";
+import { addWake } from "./wakes.js";
 
 /** Whose run it is, and which. The store takes letters, digits and `_.:@/-`. */
 export interface JournalOwner {
   readonly tenant: string;
   readonly runId: string;
+  /**
+   * For whom `deliverContinuations` wakes the run. Every moment the run has to go
+   * on at then gets an entry in the outbox of the store, in the transaction of
+   * the journal entry that names the moment. Without a subject there is none.
+   */
+  readonly subjectId?: string;
 }
 
 /** The one record a run's journal is kept in. */
 interface Stored {
   readonly schemaVersion: 1;
   readonly entries: readonly JournalEntry[];
+  /** A holder found that the run had ended with the last of these entries. */
+  readonly over?: true;
+}
+
+/** What is kept of a run, and at which revision, or null where nothing is. */
+export interface Kept {
+  readonly revision: number | null;
+  readonly entries: readonly JournalEntry[];
+  /** See `Stored.over`. */
+  readonly over: boolean;
+}
+
+const keyOf = (tenant: string, runId: string): RecordKey => ({
+  tenant,
+  kind: "kernel-journal",
+  id: runId,
+});
+
+export async function keptOf(
+  tx: AsyncTransaction,
+  tenant: string,
+  runId: string,
+): Promise<Kept> {
+  const record = await tx.get<Stored>(keyOf(tenant, runId));
+  if (record === undefined) return { revision: null, entries: [], over: false };
+  const { schemaVersion, entries, over } = record.value;
+  if (schemaVersion !== 1) {
+    throw new Error("The journal was written in a form this version lacks");
+  }
+  return { revision: record.revision, entries, over: over === true };
 }
 
 /**
@@ -43,20 +80,16 @@ interface Stored {
  * in the same transaction that finds the lease still running, so one that has
  * lost it writes nothing. A holder that is killed keeps the run for what is left
  * of `LEASE_MS`. The lease is no part of the record.
+ *
+ * The record also says when a holder has found the run over. The next entry
+ * takes that back. `wakeRuns` leaves a run alone while its record says so.
  */
 export function storeJournal(
   store: AsyncCeremonyStore,
-  { tenant, runId }: JournalOwner,
+  { tenant, runId, subjectId }: JournalOwner,
 ): Journal {
-  const key: RecordKey = { tenant, kind: "kernel-journal", id: runId };
-  const look = async (tx: AsyncTransaction) => {
-    const record = await tx.get<Stored>(key);
-    if (record === undefined) return { revision: null, entries: [] };
-    if (record.value.schemaVersion !== 1) {
-      throw new Error("The journal was written in a form this version lacks");
-    }
-    return { revision: record.revision, entries: record.value.entries };
-  };
+  const key = keyOf(tenant, runId);
+  const look = (tx: AsyncTransaction) => keptOf(tx, tenant, runId);
   /** Asks the store something only a holder may, and says so if it is not one. */
   const asHolder = async (ask: Promise<void>): Promise<void> => {
     try {
@@ -64,6 +97,22 @@ export function storeJournal(
     } catch (error) {
       if (error instanceof PersistenceConflict) throw new LeaseLost();
       throw error;
+    }
+  };
+  /** Puts the record in the place of the one that had `length` entries. */
+  const replace = async (
+    tx: AsyncTransaction,
+    revision: number | null,
+    kept: Omit<Stored, "schemaVersion">,
+    length: number,
+  ): Promise<void> => {
+    try {
+      const value: Stored = { schemaVersion: 1, ...kept };
+      await tx.put(key, value, revision);
+    } catch (error) {
+      if (!(error instanceof PersistenceConflict)) throw error;
+      // Somebody else's entry has the next place by now, if not more after it.
+      throw new JournalConflict(length, length + 1);
     }
   };
   const read = (fence?: Fence) =>
@@ -79,16 +128,9 @@ export function storeJournal(
         throw new JournalConflict(entry.seq, entries.length);
       }
       if (fence) await asHolder(tx.assertFence(fence));
-      const value: Stored = {
-        schemaVersion: 1,
-        entries: [...entries, entry],
-      };
-      try {
-        await tx.put(key, value, revision);
-      } catch (error) {
-        if (!(error instanceof PersistenceConflict)) throw error;
-        // Somebody else's entry has this place by now, if not more after it.
-        throw new JournalConflict(entry.seq, entry.seq + 1);
+      await replace(tx, revision, { entries: [...entries, entry] }, entry.seq);
+      if (subjectId !== undefined) {
+        await addWake(tx, { tenant, runId, subjectId }, entry);
       }
     });
   const hold = async (owner: string): Promise<Held | undefined> => {
@@ -122,6 +164,13 @@ export function storeJournal(
         await asHolder(beat());
         if (performance.now() - asked >= LEASE_MS) throw new LeaseLost();
       },
+      ended: () =>
+        store.transaction(async (tx) => {
+          const { revision, entries, over } = await look(tx);
+          await asHolder(tx.assertFence(fence));
+          if (over) return;
+          await replace(tx, revision, { entries, over: true }, entries.length);
+        }),
       release: async () => {
         clearInterval(timer);
         try {
