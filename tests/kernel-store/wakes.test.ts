@@ -30,6 +30,7 @@ import {
 import {
   storeJournal,
   storeVault,
+  wakeAfterLease,
   wakeRuns,
   WAKE_TASK,
 } from "../../src/kernel/store/index.js";
@@ -610,6 +611,56 @@ for (const open of [onSqlite, onPostgres]) {
         await h.settled(run);
       }
     });
+
+    /*
+     * A caller that is no pass dies in the middle of the work. A run has an entry
+     * for that only where somebody has made one.
+     */
+    await t.test(
+      "is woken when who found it busy has asked for it",
+      async () => {
+        const h = hostOn(backend);
+        const reached = new Map([
+          ["asked-for", signal()],
+          ["left", signal()],
+        ]);
+        for (const [run, { fire, fired }] of reached) {
+          h.shopOf(run).order = "order";
+          h.shopOf(run).held = async () => {
+            fire();
+            await new Promise<never>(() => {});
+          };
+          await until(
+            fired,
+            h.call(run, undefined, h.stores[1]),
+            "the call did not get there",
+          );
+          h.shopOf(run).held = undefined;
+        }
+        const run = {
+          tenant,
+          runId: "asked-for",
+          subjectId: h.actor.subjectId,
+        };
+        // Two callers find it busy, and neither takes the place of the other.
+        for (let more = 0; more < 2; more += 1) {
+          assert.equal((await h.call("asked-for")).status, "busy");
+          await wakeAfterLease(h.stores[0], run);
+        }
+        assert.equal((await h.outbox("asked-for")).length, 2);
+        h.wait(LEASE_MS - 10_000);
+        await h.pass();
+        assert.equal(h.went.length, 0, "it was woken early");
+        await leasesEnd(backend);
+        h.wait(10_001);
+        await h.pass();
+        assert.equal(await h.vaultOf("asked-for").get("receipt"), "receipt");
+        await h.passUntilDone("asked-for");
+        await h.settled("asked-for");
+        assert.equal(await h.vaultOf("left").get("receipt"), undefined);
+        assert.ok(!h.went.includes("left"));
+      },
+    );
 
     await t.test("is woken again when going on with it failed", async () => {
       const h = hostOn(backend);

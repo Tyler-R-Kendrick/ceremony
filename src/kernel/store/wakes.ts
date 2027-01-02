@@ -7,7 +7,7 @@ import {
   type RecordKey,
 } from "../../server/persistence/index.js";
 import { LEASE_MS, type JournalEntry, type RunStatus } from "../run.js";
-import { keptOf } from "./journal.js";
+import { keptOf, type JournalOwner } from "./journal.js";
 
 /** The task of the outbox entries that wake a run (`JournalOwner.subjectId`). */
 export const WAKE_TASK = "kernel-wake";
@@ -36,6 +36,10 @@ const keyOf = (tenant: string, id: string): RecordKey => ({
   id,
 });
 
+/** The name of a run may take up all the characters an id has. */
+const digestOf = (runId: string): string =>
+  createHash("sha256").update(runId).digest("hex");
+
 /** When the run has to go on if nothing comes after this entry. */
 const momentOf = (entry: JournalEntry): number | undefined =>
   entry.kind === "begin"
@@ -53,9 +57,7 @@ export async function addWake(
   const { tenant, runId, subjectId } = owner;
   const wakeAt = momentOf(entry);
   if (wakeAt === undefined) return;
-  // The name of a run may take up all the characters an id has.
-  const run = createHash("sha256").update(runId).digest("hex");
-  const deliveryId = `${WAKE_TASK}:${run}:${entry.seq}`;
+  const deliveryId = `${WAKE_TASK}:${digestOf(runId)}:${entry.seq}`;
   const wake: Wake = {
     task: WAKE_TASK,
     runId,
@@ -80,6 +82,64 @@ const nextOf = (deliveryId: string): string => {
     ? `${deliveryId}:again-0`
     : deliveryId.replace(AGAIN, `:again-${Number(count) + 1}`);
 };
+
+/** The work, or nothing where somebody else changed the entry just then. */
+const unlessChanged = async <T>(
+  store: AsyncCeremonyStore,
+  work: (tx: AsyncTransaction) => Promise<T>,
+): Promise<T | undefined> => {
+  try {
+    return await store.transaction(work);
+  } catch (error) {
+    if (error instanceof PersistenceConflict) return undefined;
+    throw error;
+  }
+};
+
+/** Has the run woken a lease from now, by an entry that is not in use. */
+const wakeAgain = async (
+  store: AsyncCeremonyStore,
+  tenant: string,
+  wake: Omit<Wake, "dueAt">,
+) => {
+  for (;;) {
+    const made = await unlessChanged(store, async (tx) => {
+      const dueAt = (await tx.now()) + LEASE_MS;
+      for (let id = nextOf(wake.deliveryId); ; id = nextOf(id)) {
+        const key = keyOf(tenant, id);
+        const there = await tx.get<Wake>(key);
+        // It is another delivery's, or whoever made it is dead.
+        if (there?.value.status === "pending") continue;
+        const next: Wake = { ...wake, deliveryId: id, dueAt };
+        const revision = await tx.put(key, next, there?.revision ?? null);
+        return { key, next, revision };
+      }
+    });
+    if (made !== undefined) return made;
+  }
+};
+type Made = Awaited<ReturnType<typeof wakeAgain>>;
+
+/**
+ * Has a run woken a lease (`LEASE_MS`) from now, wherever it is by then. For a caller
+ * that found the run busy and will not come back: whoever has it may be dead, and has
+ * ended or lost it when the entry is due. The run has to have begun.
+ */
+export async function wakeAfterLease(
+  store: AsyncCeremonyStore,
+  { tenant, runId, subjectId }: Required<JournalOwner>,
+): Promise<void> {
+  await wakeAgain(store, tenant, {
+    task: WAKE_TASK,
+    runId,
+    subjectId,
+    deliveryId: `${WAKE_TASK}:${digestOf(runId)}:busy`,
+    status: "pending",
+    at: 0,
+    // No moment of the run: whatever it waits for by then has an entry of its own.
+    wakeAt: 0,
+  });
+}
 
 /**
  * What `deliverContinuations` is given for `WAKE_TASK`. An entry is delivered
@@ -113,44 +173,12 @@ export function wakeRuns(
       return (await tx.now()) < wake.dueAt ? undefined : wake;
     });
 
-  /** The work, or nothing where somebody else changed the entry just then. */
-  const unlessChanged = async <T>(
-    work: (tx: AsyncTransaction) => Promise<T>,
-  ): Promise<T | undefined> => {
-    try {
-      return await store.transaction(work);
-    } catch (error) {
-      if (error instanceof PersistenceConflict) return undefined;
-      throw error;
-    }
-  };
-
-  /** Has the run woken a lease from now, by an entry that is not in use. */
-  const wakeAgain = async (wake: Wake) => {
-    for (;;) {
-      const made = await unlessChanged(async (tx) => {
-        const dueAt = (await tx.now()) + LEASE_MS;
-        for (let id = nextOf(wake.deliveryId); ; id = nextOf(id)) {
-          const key = keyOf(tenant, id);
-          const there = await tx.get<Wake>(key);
-          // It is another delivery's, or whoever made it is dead.
-          if (there?.value.status === "pending") continue;
-          const next: Wake = { ...wake, deliveryId: id, dueAt };
-          const revision = await tx.put(key, next, there?.revision ?? null);
-          return { key, next, revision };
-        }
-      });
-      if (made !== undefined) return made;
-    }
-  };
-  type Made = Awaited<ReturnType<typeof wakeAgain>>;
-
   /**
    * That entry is not needed. One that somebody is delivering stays as it is, as
    * its pass closes it, and so does one that has been delivered and made anew.
    */
   const resolve = ({ key, next, revision }: Made): Promise<unknown> =>
-    unlessChanged(async (tx) => {
+    unlessChanged(store, async (tx) => {
       await tx.get(key);
       await tx.claim(key, WAKE_TASK, LEASE_MS);
       await tx.put(
@@ -174,7 +202,7 @@ export function wakeRuns(
       .slice(wake.at + 1)
       .some((entry) => entry.kind !== "claim");
     if (gone && !AGAIN.test(deliveryId)) return;
-    const again = await wakeAgain(wake);
+    const again = await wakeAgain(store, tenant, wake);
     let status: RunStatus;
     try {
       status = await go(wake.runId);

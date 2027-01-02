@@ -237,7 +237,9 @@ makes up for it (`ReachWakesSlowPass`). The same holds for a pass that has taken
 run just after it was over: if it adds an entry, as a value is gone, it is taken to
 do so within that minute. Only passes are made up for. Another caller that dies in
 the middle of its work leaves the run there, until somebody calls
-(`ReachWakesCallerDied`).
+(`ReachWakesCallerDied`), or one that found the run busy has made an entry for it with
+`wakeAfterLease`, which the model does not have. Such an entry is made by `wakeAgain`,
+under a name of its own, and is delivered as the others of that kind.
 
 A run is left alone once its record says that it is over. A pass that has looked at
 the record before that goes on with the run all the same (`ReachWakesOverMeanwhile`).
