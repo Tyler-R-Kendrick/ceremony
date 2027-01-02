@@ -76,6 +76,7 @@ refresh|Refresh|ReachFollowed|NeverFollowed|reached: a run goes on with what rep
 refresh|Refresh|ReachWentBack|NeverWentBack|reached: a run that finds its token replaced goes back to an earlier one, which was given again
 refresh|Refresh|ReachGivenBack|NeverGivenBack|reached: a token that was sent is given again, and is good
 refresh|Refresh|ReachBesideLost|NeverSentBesideLost|reached: two callers are out with one token, one of them given up on
+refresh|Refresh|Chart|holds|the small model behind chart.mmd
 told|Told|Told|holds|two requests, four runs of a session, a token that ends, another session that gets one, and a caller that dies
 told|Told|ToldThree|holds|the same with four requests, one after another, and five runs
 told|Told|ToldAges|holds|the same with three requests, two tokens from elsewhere, and two whole lives of a token

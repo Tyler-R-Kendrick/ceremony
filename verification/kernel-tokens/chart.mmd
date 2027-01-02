@@ -1,0 +1,42 @@
+---
+title: "A refresh token that is good for once"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: you
+    lg1: ceremony
+    lg2: connected
+    lg3: unknown
+  }
+  class lg0 blue
+  class lg1 yellow
+  class lg2 teal
+  class lg3 pink
+  s0: The access token has ended, the refresh token is good
+  s1: The store says that the refresh token is sent
+  s2: The new refresh token is stored
+  s3: The refresh token is sent, and nobody knows what came of it
+  s4: The provider has replaced it, and the store does not know with what
+  s5: The access token is good
+  s6: The person is asked again
+  [*] --> s0
+  s0 --> s1: the run writes down that it sends it
+  s0 --> s2: the person has approved
+  s1 --> s3: the caller dies or the reply is lost
+  s1 --> s4: the provider answers with a new one
+  s2 --> s5: the run stores the new access token or the caller dies
+  s2 --> s0: the caller dies
+  s4 --> s3: the caller dies
+  s4 --> s2: the run stores the new refresh token
+  s5 --> s0: the access token ends
+  s3 --> s2: the person has approved
+  s3 --> s6: a run finds that it was sent, and drops it
+  s5 --> s2: the person has approved
+  s6 --> s2: the person has approved
+  class s0 yellow
+  class s1 yellow
+  class s2 yellow
+  class s3 pink
+  class s4 pink
+  class s5 teal
+  class s6 blue
