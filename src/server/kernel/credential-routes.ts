@@ -9,9 +9,10 @@
  *
  * What was entered is the run's, and is gone when the run is over, however it ended,
  * and when a wake-up or a new run finds that nobody may go on with it. One that finds
- * another caller at the run has it woken again when that caller is done or dead. A
- * process that dies as it takes an answer may leave what was entered in the vault, for
- * as long as nobody asks for the run and nothing wakes it.
+ * another caller at the run has it woken again when that caller is done or dead. Where a
+ * process dies as it takes an answer, the run is woken once its lease is over, and what
+ * was entered goes when that run ends. A run that is over is not woken, so it is said to
+ * be over only once what was entered is gone.
  * What the provider took is kept for the person, for each provider and each
  * configuration of it. A run that is begun asks the provider whether it still takes it.
  * Where the provider only gives answers that say neither yes nor no nor later, the run
@@ -24,6 +25,7 @@ import {
   advance,
   checkValue,
   JournalConflict,
+  type Journal,
   type RunStatus,
   type Vault,
 } from "../../kernel/index.js";
@@ -144,6 +146,29 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
   const vaultOfRun = (tenant: string, runId: string): Vault =>
     storeVault(store, { tenant, vault: JSON.stringify([flow.id, runId]) });
 
+  /**
+   * The journal of a run. What was entered goes just before the journal says that the
+   * run is over: whoever dies earlier is made up for, and after that nobody is.
+   */
+  const journalOf = (tenant: string, { id, subjectId }: Run): Journal => {
+    const journal = storeJournal(store, { tenant, runId: id, subjectId });
+    return {
+      ...journal,
+      hold: async (owner) => {
+        const held = await journal.hold?.(owner);
+        return (
+          held && {
+            ...held,
+            ended: async () => {
+              await vaultOfRun(tenant, id).delete(ENTERED);
+              await held.ended?.();
+            },
+          }
+        );
+      },
+    };
+  };
+
   /** What the person has got from this provider. */
   const sharedVault = ({ actor, run, provider }: AdmittedRun): Vault =>
     storeVault(store, {
@@ -176,16 +201,14 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
    * itself: it asks no provider, and reaches nothing but its own vault. Where another
    * caller has it, dead or not, this is done again by a wake-up a lease later.
    */
-  const abandon = async (
-    tenant: string,
-    { id, subjectId }: Run,
-  ): Promise<void> => {
+  const abandon = async (tenant: string, run: Run): Promise<void> => {
+    const { id, subjectId } = run;
     const again = () => wakeAfterLease(store, { tenant, runId: id, subjectId });
     const vault = vaultOfRun(tenant, id);
     try {
       const { status } = await advance(flow, {
         runId: id,
-        journal: storeJournal(store, { tenant, runId: id }),
+        journal: journalOf(tenant, run),
         vault,
         adapters: {
           probes: {
@@ -256,11 +279,7 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
         flow,
         {
           runId: run.id,
-          journal: storeJournal(store, {
-            tenant: actor.tenantId,
-            runId: run.id,
-            subjectId: run.subjectId,
-          }),
+          journal: journalOf(actor.tenantId, run),
           vault: vaultOf(admitted),
           adapters: {
             operators,
@@ -280,9 +299,6 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
         },
         answer,
       );
-      if (status.status === "success" || status.status === "failed") {
-        await vaultOfRun(actor.tenantId, run.id).delete(ENTERED);
-      }
       // Kept, it would fail every run after this one, and nobody would be asked.
       // One that another run has stored since stays.
       if (unusable !== undefined) {

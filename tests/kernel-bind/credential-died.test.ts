@@ -164,6 +164,43 @@ for (const flow of flows) {
     assert.ok(stayed > 0 && kept > 0, `${stayed} ${kept}`);
   });
 
+  /* The configuration stays, and all there is besides are passes over the outbox. */
+  for (const [what, secret, answer] of [
+    ["that the provider takes", good, undefined],
+    ["that the provider refuses", secretOf(flow, "Bad"), undefined],
+    ["that the provider does not answer about", good, says(500)],
+  ] as const) {
+    test(`${flow}: wherever the process is killed with a secret ${what}, it is gone once the lease is over though nobody asks again`, async (t) => {
+      let entered = 0;
+      for (let changes = 0; ; changes += 1) {
+        assert.ok(changes < 60, "an answer makes fewer changes");
+        const { api, disk, host, browser } = opened(t);
+        const begun = await browser.begin();
+        if (answer) api.instead.push(answer);
+        disk.dieAfter(changes);
+        await browser
+          .send(begun, { action: "submit", fields: secret })
+          .catch(() => undefined);
+        if (!disk.dead()) break;
+        disk.live();
+        entered += (await host.secretsIn()).length;
+        for (let more = 0; more < 2; more += 1) {
+          host.later(over);
+          await host.pass();
+        }
+        // What the provider took is kept for the person, and nothing else is.
+        const left = (await host.secretsIn()).length;
+        assert.ok(left <= (secret === good ? 1 : 0), `${changes}: ${left}`);
+        assert.equal(
+          await connect(host, host.as({ sessionId: "another" }), good),
+          1 - left,
+          `${changes}: what is left is the secret that is kept`,
+        );
+      }
+      assert.ok(entered > 0);
+    });
+  }
+
   test(`${flow}: a run that is busy when it is woken under another configuration is woken again`, async (t) => {
     let busy = 0;
     for (let changes = 0; ; changes += 1) {
