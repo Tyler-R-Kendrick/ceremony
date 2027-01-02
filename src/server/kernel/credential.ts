@@ -11,7 +11,7 @@
 import type { apiKey, httpBasic } from "../../kernel/flows/catalog.js";
 import type { Adapters } from "../../kernel/index.js";
 import { allowedScheme } from "../connectors/auth/policy.js";
-import { CALL_MS, LONGEST_REST_MS, restIn, within } from "./calls.js";
+import { CALL_MS, restIn, within } from "./calls.js";
 
 /** Where a provider wants the key. */
 export type KeyPlacement =
@@ -122,9 +122,7 @@ function adapters(
       const rest = restIn(response.headers, now());
       return {
         outcome: status === 429 ? "rateLimited" : "unavailable",
-        ...(rest === undefined
-          ? {}
-          : { retryAfter: Math.min(rest, LONGEST_REST_MS) }),
+        ...(rest === undefined ? {} : { retryAfter: rest }),
       };
     }
     throw new UndeclaredAnswer(

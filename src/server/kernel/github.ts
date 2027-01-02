@@ -20,7 +20,7 @@ import {
   boundedResponseJson,
   tooLargeAfterSend,
 } from "../connectors/auth/response-bound.js";
-import { CALL_MS, neverSent, within } from "./calls.js";
+import { CALL_MS, LONGEST_REST_MS, neverSent, within } from "./calls.js";
 
 /** How long one step may take. */
 export const GITHUB_CALL_MS = CALL_MS;
@@ -219,7 +219,9 @@ export function githubAsk(calls: GitHubCalls): Ask {
       const retryAfter = restIn(headers, now());
       return {
         outcome: "rateLimited",
-        ...(retryAfter !== undefined && retryAfter > 0 ? { retryAfter } : {}),
+        ...(retryAfter !== undefined && retryAfter > 0
+          ? { retryAfter: Math.min(retryAfter, LONGEST_REST_MS) }
+          : {}),
       };
     };
     try {

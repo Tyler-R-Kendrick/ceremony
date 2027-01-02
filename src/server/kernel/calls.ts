@@ -33,14 +33,14 @@ export function neverSent(error: unknown): boolean {
 
 /**
  * How long the provider asked to be left alone, in milliseconds from `now`
- * (RFC 9110, section 10.2.3).
+ * (RFC 9110, section 10.2.3), and no longer than `LONGEST_REST_MS`.
  */
 export function restIn(headers: Headers, now: number): number | undefined {
   const text = headers.get("retry-after") ?? "";
   const rest = /^\d+$/.test(text)
     ? Number(text) * 1000
     : Date.parse(text) - now;
-  return rest > 0 ? rest : undefined;
+  return rest > 0 ? Math.min(rest, LONGEST_REST_MS) : undefined;
 }
 
 /**
