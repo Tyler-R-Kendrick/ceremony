@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import fc from "fast-check";
 import {
   advance,
   check,
@@ -11,14 +12,21 @@ import {
   memoryVault,
   type Adapters,
   type Ceremony,
+  type Facts,
+  type HumanAnswer,
+  type JournalEntry,
+  type Operators,
   type OutcomeDecl,
+  type RunStatus,
   type StandardSchema,
 } from "../../src/kernel/index.js";
+import { asking, type Access } from "../../src/kernel/flows/access.js";
 import { catalog } from "../../src/kernel/flows/catalog.js";
 import {
   githubAppAccess,
   githubUserAccess,
 } from "../../src/kernel/flows/github-app.js";
+import { options } from "./support.js";
 
 /** What a document says about a family, and the declaration has to say too. */
 interface Documented {
@@ -2709,4 +2717,628 @@ for (const { name, bound, ceremony, invalidations } of underBounds) {
       assert.deepEqual(result.violations, []);
       assert.equal(result.states, bound.states);
     });
+}
+
+/*
+ * A flow is asked for some access: scopes, an audience, a tenant. A token is
+ * the goal fact only when it covers what was asked: every scope, at the same
+ * audience, in the same tenant. A token for another audience or tenant is
+ * another fact.
+ *
+ * The provider below keeps the truth about every token it issued, so a run is
+ * judged by what its token can do and never by what a value says about itself.
+ * Token values keep the shapes the catalog declares. One field is added: an
+ * access token's value may carry `scope`, the space-separated scopes the
+ * provider stated. RFC 6749, section 5.1, has a provider state them when they
+ * differ from what was requested and lets it leave them out otherwise.
+ */
+
+const covers = (held: Access, asked: Access): boolean =>
+  held.audience === asked.audience &&
+  held.tenant === asked.tenant &&
+  asked.scopes.every((scope) => held.scopes.includes(scope));
+
+const sameSlot = (a: Access, b: Access): boolean =>
+  a.audience === b.audience && a.tenant === b.tenant;
+
+const RESOURCE = "https://mcp.example/";
+const EXPIRES = "2030-01-01T00:00:00Z";
+
+/** One approval by a person, or one grant to the application itself. */
+interface Grant {
+  readonly access: Access;
+  code: boolean;
+  refresh: string | undefined;
+}
+
+interface Issued {
+  readonly access: Access;
+  readonly grant: Grant;
+  live: boolean;
+}
+
+class AccessProvider {
+  readonly grants: Grant[] = [];
+  readonly codes = new Map<string, Grant>();
+  readonly accessTokens = new Map<string, Issued>();
+  readonly refreshTokens = new Map<string, Grant>();
+  /** Token requests answered, by the operator that made them. */
+  readonly calls: string[] = [];
+  /** The provider states every token's scopes, not only when it has to. */
+  states = true;
+  refreshDown = false;
+  exchangeDown = false;
+  /** Scopes the person or the provider takes out of whatever is approved. */
+  withheld: readonly string[] = [];
+  #next = 0;
+
+  id(kind: string): string {
+    this.#next += 1;
+    return `${kind}-${this.#next}`;
+  }
+
+  expireAccess(): void {
+    for (const token of this.accessTokens.values()) token.live = false;
+  }
+
+  revokeRefresh(): void {
+    this.refreshTokens.clear();
+    for (const grant of this.grants) grant.refresh = undefined;
+  }
+
+  approve(asked: Access, code: boolean): Grant {
+    const grant: Grant = {
+      access: {
+        ...asked,
+        scopes: asked.scopes.filter((s) => !this.withheld.includes(s)),
+      },
+      code,
+      refresh: undefined,
+    };
+    this.grants.push(grant);
+    return grant;
+  }
+
+  /** A token pair under `grant`, as an answer to a run that asked for `asked`. */
+  issue(grant: Grant, access: Access, asked: Access) {
+    const token = this.id("access");
+    this.accessTokens.set(token, { access, grant, live: true });
+    if (grant.refresh !== undefined) this.refreshTokens.delete(grant.refresh);
+    grant.refresh = this.id("refresh");
+    this.refreshTokens.set(grant.refresh, grant);
+    const wider = access.scopes.some((scope) => !asked.scopes.includes(scope));
+    return {
+      accessToken: this.value(
+        token,
+        this.states || wider || this.withheld.length > 0,
+      ),
+      refreshToken: grant.refresh,
+    };
+  }
+
+  value(token: string, states = this.states) {
+    const issued = this.accessTokens.get(token) as Issued;
+    return {
+      token,
+      expiresAt: EXPIRES,
+      ...(states ? { scope: issued.access.scopes.join(" ") } : {}),
+    };
+  }
+
+  /**
+   * Whether the latest approval for this audience and tenant still leads to a
+   * token for `asked` with nobody being asked again.
+   */
+  reachable(asked: Access): boolean {
+    const latest = this.grants.findLast((g) => sameSlot(g.access, asked));
+    return (
+      latest !== undefined &&
+      this.#leads(latest, asked, !this.exchangeDown, !this.refreshDown)
+    );
+  }
+
+  /** Whether any approval ever given does, if every endpoint answers. */
+  possible(asked: Access): boolean {
+    return this.grants.some((grant) => this.#leads(grant, asked, true, true));
+  }
+
+  #leads(
+    grant: Grant,
+    asked: Access,
+    exchanges: boolean,
+    refreshes: boolean,
+  ): boolean {
+    if (
+      [...this.accessTokens.values()].some(
+        (token) =>
+          token.grant === grant && token.live && covers(token.access, asked),
+      )
+    )
+      return true;
+    if (!covers(grant.access, asked)) return false;
+    return (
+      (grant.code && exchanges) || (grant.refresh !== undefined && refreshes)
+    );
+  }
+}
+
+/** The machine side of every flow here, for a run that asks for `asked`. */
+function accessAdapters(
+  provider: AccessProvider,
+  asked: Access,
+): Adapters<Facts, Operators> {
+  type Values = Readonly<Record<string, any>>;
+  const act =
+    (id: string, run: (values: Values) => unknown) =>
+    async (context: { readonly values: Values }) => {
+      provider.calls.push(id);
+      return run(context.values);
+    };
+  type Read = { read(fact: string): Promise<unknown> };
+  const live = async ({ read }: Read): Promise<string | undefined> => {
+    const held = (await read("accessToken")) as { token: string } | undefined;
+    return held && provider.accessTokens.get(held.token)?.live
+      ? held.token
+      : undefined;
+  };
+  /** One client-authenticated request that needs no person. */
+  const direct = () => {
+    const grant = provider.approve(asked, false);
+    const { accessToken } = provider.issue(grant, grant.access, asked);
+    return { accessToken };
+  };
+  return {
+    probes: {
+      client: async ({ read }: Read) => {
+        const value = await read("client");
+        return value === undefined ? { held: false } : { held: true, value };
+      },
+      clientSecret: async () => ({
+        held: true,
+        value: { clientId: "client", clientSecret: "secret" },
+      }),
+      subjectToken: async () => ({ held: true, value: "subject" }),
+      accessToken: async (context: Read) => {
+        const token = await live(context);
+        return token === undefined
+          ? { held: false }
+          : { held: true, value: provider.value(token) };
+      },
+      // One harmless call: it says the token works, not what more it may do.
+      resourceAccess: async (context: Read) =>
+        (await live(context)) === undefined
+          ? { held: false }
+          : { held: true, value: true },
+    },
+    operators: {
+      discoverResource: act("discoverResource", () => ({
+        outcome: "discovered",
+        values: {
+          resourceMetadata: {
+            resource: RESOURCE,
+            authorizationServer: "https://as.example/",
+          },
+        },
+      })),
+      discoverServer: act("discoverServer", () => ({
+        outcome: "discovered",
+        values: {
+          serverMetadata: {
+            issuer: "https://as.example/",
+            authorizationEndpoint: "https://as.example/authorize",
+            tokenEndpoint: "https://as.example/token",
+            clientIdMetadataDocumentSupported: true,
+            issuerInResponse: true,
+          },
+        },
+      })),
+      identifyClient: act("identifyClient", () => ({
+        outcome: "identified",
+        values: { client: { clientId: "client" } },
+      })),
+      registerClient: act("registerClient", () => ({
+        outcome: "registered",
+        values: { client: { clientId: "client" } },
+      })),
+      startDevice: act("startDevice", () => ({
+        outcome: "started",
+        values: {
+          deviceGrant: {
+            userCode: "CODE",
+            verificationUri: "https://as.example/device",
+          },
+        },
+      })),
+      exchangeCode: act("exchangeCode", ({ authorizationCode }) => {
+        if (provider.exchangeDown) return { outcome: "unavailable" };
+        const grant = provider.codes.get(authorizationCode.code);
+        if (grant === undefined || !grant.code)
+          return { outcome: "codeRejected" };
+        grant.code = false;
+        return {
+          outcome: "exchanged",
+          values: provider.issue(grant, grant.access, asked),
+        };
+      }),
+      refresh: act("refresh", ({ refreshToken }) => {
+        if (provider.refreshDown) return { outcome: "unavailable" };
+        const grant = provider.refreshTokens.get(refreshToken);
+        if (grant === undefined) return { outcome: "refreshRejected" };
+        // RFC 6749, section 6: a refresh asks for no scope the person did not
+        // approve. The new refresh token keeps the scopes of the old one.
+        if (!covers(grant.access, asked)) return { outcome: "requestRejected" };
+        return {
+          outcome: "refreshed",
+          values: provider.issue(grant, asked, asked),
+        };
+      }),
+      callServer: act("callServer", ({ accessToken }) =>
+        provider.accessTokens.get(accessToken.token)?.live
+          ? { outcome: "answered", values: { resourceAccess: true } }
+          : { outcome: "tokenRejected" },
+      ),
+      requestToken: act("requestToken", () => ({
+        outcome: "issued",
+        values: direct(),
+      })),
+      exchange: act("exchange", () => ({
+        outcome: "exchanged",
+        values: direct(),
+      })),
+    },
+  } as unknown as Adapters<Facts, Operators>;
+}
+
+/** What the host hands over when the person approved, by operator. */
+function approval(
+  provider: AccessProvider,
+  operator: string,
+  asked: Access,
+  mcp: boolean,
+): Readonly<Record<string, unknown>> {
+  if (operator === "approveOnDevice") {
+    const grant = provider.approve(asked, false);
+    return provider.issue(grant, grant.access, asked);
+  }
+  assert.equal(operator, "authorize");
+  const grant = provider.approve(asked, true);
+  const code = provider.id("code");
+  provider.codes.set(code, grant);
+  const scope = grant.access.scopes.join(" ");
+  return {
+    authorizationCode: { code, verifier: "verifier" },
+    ...(mcp
+      ? { grant: { resource: RESOURCE, ...(scope ? { scope } : {}) } }
+      : {}),
+  };
+}
+
+/** One host: one provider and one vault that every run shares. */
+function host(name: string) {
+  const provider = new AccessProvider();
+  const vault = memoryVault();
+  let runs = 0;
+  const run = async (
+    asked: Access,
+    adapters = accessAdapters(provider, asked),
+  ): Promise<{ status: RunStatus; consents: number }> => {
+    runs += 1;
+    const flowAsked = asking(flow(name), asked);
+    const entries: JournalEntry[] = [];
+    const deps = {
+      runId: `run-${runs}`,
+      adapters,
+      journal: memoryJournal(entries),
+      vault,
+    };
+    let consents = 0;
+    let answer: HumanAnswer | undefined;
+    for (;;) {
+      const status = await flowAsked.advance(deps, answer);
+      if (status.status !== "awaiting") return { status, consents };
+      consents += 1;
+      assert.ok(consents <= 10, "the person is asked without end");
+      const { requestId, operator } = status.request;
+      answer = {
+        requestId,
+        outcome: "approved",
+        values: approval(
+          provider,
+          operator,
+          asked,
+          name === "mcpAuthorization",
+        ),
+      };
+    }
+  };
+  /** What the token this request ends with can really do. */
+  const holds = async (asked: Access): Promise<Issued | undefined> => {
+    const value = (await asking(flow(name), asked)
+      .view(vault)
+      .get("accessToken")) as { token: string } | undefined;
+    return value && provider.accessTokens.get(value.token);
+  };
+  const covered = async (asked: Access): Promise<boolean> => {
+    const token = await holds(asked);
+    return token !== undefined && token.live && covers(token.access, asked);
+  };
+  const succeeds = async (asked: Access): Promise<number> => {
+    const { status, consents } = await run(asked);
+    assert.equal(status.status, "success", JSON.stringify(status));
+    const token = await holds(asked);
+    assert.ok(token !== undefined, "a run that succeeded holds a token");
+    assert.ok(token.live);
+    assert.ok(
+      covers(token.access, asked),
+      `asked for ${JSON.stringify(asked)}, holds ${JSON.stringify(token.access)}`,
+    );
+    return consents;
+  };
+  return { provider, vault, run, holds, covered, succeeds };
+}
+
+const read: Access = { scopes: ["read"] };
+const readWrite: Access = { scopes: ["read", "write"] };
+
+/** Flows in which a person approves what a token may do. */
+const consenting = [
+  "oauthAuthorizationCode",
+  "oauthDevice",
+  "mcpAuthorization",
+] as const;
+
+for (const name of consenting) {
+  test(`${name}: asking for more scope than is held asks the person again`, async () => {
+    const { succeeds } = host(name);
+    assert.equal(await succeeds(read), 1);
+    assert.equal(await succeeds(readWrite), 1);
+  });
+
+  test(`${name}: asking for the same scope or less asks nobody`, async () => {
+    const { provider, succeeds } = host(name);
+    assert.equal(await succeeds(readWrite), 1);
+    assert.equal(await succeeds({ scopes: ["write", "read", "read"] }), 0);
+    assert.equal(await succeeds(read), 0);
+    assert.equal(await succeeds({ scopes: [] }), 0);
+    provider.expireAccess();
+    assert.equal(await succeeds(read), 0, "a refresh is enough");
+  });
+
+  test(`${name}: a refresh for less scope does not lose what the person approved`, async () => {
+    const { provider, succeeds } = host(name);
+    assert.equal(await succeeds(readWrite), 1);
+    provider.expireAccess();
+    assert.equal(await succeeds(read), 0);
+    // The access token is now for less. The refresh token is not.
+    assert.equal(await succeeds(readWrite), 0);
+  });
+
+  for (const parameter of ["audience", "tenant"] as const) {
+    test(`${name}: a token for one ${parameter} is not a token for another, and each is kept`, async () => {
+      const { succeeds } = host(name);
+      const one = { ...readWrite, [parameter]: "one" };
+      const two = { ...read, [parameter]: "two" };
+      assert.equal(await succeeds(one), 1);
+      assert.equal(await succeeds(two), 1);
+      assert.equal(await succeeds(read), 1, `no ${parameter} is not any`);
+      assert.equal(await succeeds(one), 0);
+      assert.equal(await succeeds(two), 0);
+    });
+  }
+
+  test(`${name}: a token granted less than was asked never ends the run in success`, async () => {
+    const { provider, run, succeeds } = host(name);
+    provider.withheld = ["write"];
+    const { status } = await run(readWrite);
+    assert.equal(status.status, "failed");
+    provider.withheld = [];
+    assert.equal(await succeeds(readWrite), 1);
+  });
+
+  test(`${name}: a token stored with no record of its access covers no scope`, async () => {
+    const { provider, vault, succeeds } = host(name);
+    const none: Access = { scopes: [] };
+    // The flow run without saying what for, as a host did before it asked.
+    const deps = {
+      runId: "earlier",
+      adapters: accessAdapters(provider, none),
+      journal: memoryJournal([]),
+      vault,
+    };
+    const open = await advance(flow(name), deps);
+    assert.ok(open.status === "awaiting");
+    const done = await advance(flow(name), deps, {
+      requestId: open.request.requestId,
+      outcome: "approved",
+      values: approval(
+        provider,
+        open.request.operator,
+        none,
+        name === "mcpAuthorization",
+      ),
+    });
+    assert.equal(done.status, "success");
+    assert.equal(await succeeds(read), 1);
+  });
+}
+
+for (const name of ["oauthAuthorizationCode", "mcpAuthorization"] as const) {
+  test(`${name}: a code approved for less scope is not spent on a request for more`, async () => {
+    const { provider, run, succeeds } = host(name);
+    provider.states = false;
+    provider.exchangeDown = true;
+    assert.equal((await run(read)).status.status, "failed");
+    provider.exchangeDown = false;
+    assert.equal(await succeeds(readWrite), 1);
+  });
+
+  test(`${name}: a code approved for the scope asked is spent with nobody asked`, async () => {
+    const { provider, run, succeeds } = host(name);
+    provider.exchangeDown = true;
+    assert.equal((await run(readWrite)).status.status, "failed");
+    provider.exchangeDown = false;
+    assert.equal(await succeeds(read), 0);
+  });
+}
+
+test("a probe that finds a token with less scope than was asked finds the fact absent", async () => {
+  const { provider, run, holds } = host("oauthAuthorizationCode");
+  // A token the host keeps elsewhere: only the probe knows of it.
+  const elsewhere = provider.approve(read, false);
+  const { accessToken } = provider.issue(elsewhere, elsewhere.access, read);
+  const wired = (asked: Access) => {
+    const adapters = accessAdapters(provider, asked);
+    const probes = adapters.probes as Record<string, unknown>;
+    return {
+      ...adapters,
+      probes: {
+        ...probes,
+        accessToken: async () => ({ held: true, value: accessToken }),
+      },
+    } as unknown as Adapters<Facts, Operators>;
+  };
+  const enough = await run(read, wired(read));
+  assert.equal(enough.status.status, "success");
+  assert.equal(enough.consents, 0);
+
+  const more = await run(readWrite, wired(readWrite));
+  assert.equal(more.status.status, "success", JSON.stringify(more.status));
+  assert.equal(more.consents, 1);
+  assert.ok(covers((await holds(readWrite))?.access ?? read, readWrite));
+});
+
+for (const [name, operator] of [
+  ["oauthClientCredentials", "requestToken"],
+  ["oauthTokenExchange", "exchange"],
+] as const) {
+  test(`${name}: more scope or another audience is requested, less is not`, async () => {
+    const { provider, succeeds } = host(name);
+    const requests = async (asked: Access): Promise<number> => {
+      provider.calls.length = 0;
+      assert.equal(await succeeds(asked), 0, "no person is involved");
+      return provider.calls.filter((id) => id === operator).length;
+    };
+    assert.equal(await requests(read), 1);
+    assert.equal(await requests(readWrite), 1);
+    assert.equal(await requests(read), 0);
+    assert.equal(await requests({ ...read, audience: "other" }), 1);
+    assert.equal(await requests({ ...read, tenant: "other" }), 1);
+    assert.equal(await requests(readWrite), 0);
+  });
+}
+
+test("a flow whose credential has no scope, audience or tenant cannot be asked for one", () => {
+  assert.throws(() => asking(flow("apiKey"), read), /api-key/);
+});
+
+test("what a flow is asked for changes none of its steps, and every property still holds", () => {
+  for (const name of ["oauthAuthorizationCode", "oauthDevice"] as const) {
+    const plain = flow(name);
+    const { ceremony } = asking(plain, { ...readWrite, audience: "one" });
+    assert.deepEqual(
+      cooperate(ceremony, []).acts,
+      (expected[name] as Row).fromNothing,
+    );
+    const result = check(ceremony, { invalidations: 1 });
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.violations, []);
+    assert.equal(result.states, check(plain, { invalidations: 1 }).states);
+  }
+});
+
+/** What happens at the provider before a request, and while it runs. */
+interface Moment {
+  readonly asked: Access;
+  readonly expire: boolean;
+  readonly revoke: boolean;
+  readonly refreshDown: boolean;
+  readonly exchangeDown: boolean;
+  readonly states: boolean;
+}
+
+/** One in four, so most requests meet a token that still works. */
+const seldom = fc.integer({ min: 0, max: 3 }).map((n) => n === 3);
+
+/** Names that would run together if a fact's identity were joined carelessly. */
+const place = fc.option(
+  fc.constantFrom("a", "b", "a b", "a&tenant=b", 'a","b', ""),
+  { nil: undefined, freq: 2 },
+);
+
+const moment: fc.Arbitrary<Moment> = fc.record({
+  asked: fc.record({
+    scopes: fc.subarray(["read", "write", "read:org"]),
+    // Mostly one audience and tenant, so that scopes decide.
+    audience: fc.oneof(
+      { weight: 3, arbitrary: fc.constant(undefined) },
+      { weight: 1, arbitrary: place },
+    ),
+    tenant: fc.oneof(
+      { weight: 3, arbitrary: fc.constant(undefined) },
+      { weight: 1, arbitrary: place },
+    ),
+  }),
+  expire: fc.boolean(),
+  revoke: seldom,
+  refreshDown: seldom,
+  exchangeDown: seldom,
+  states: fc.boolean(),
+});
+
+for (const name of consenting) {
+  test(`${name}: over any history, the person is asked exactly when nothing held covers the request`, async () => {
+    const reached = {
+      first: 0,
+      more: 0,
+      enough: 0,
+      less: 0,
+      refreshedForLess: 0,
+      elsewhere: 0,
+    };
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(moment, { minLength: 2, maxLength: 7 }),
+        async (moments) => {
+          const { provider, run, covered } = host(name);
+          for (const now of moments) {
+            const { asked } = now;
+            if (now.expire) provider.expireAccess();
+            if (now.revoke) provider.revokeRefresh();
+            provider.refreshDown = now.refreshDown;
+            provider.exchangeDown = now.exchangeDown;
+            provider.states = now.states;
+
+            const reachable = provider.reachable(asked);
+            const possible = provider.possible(asked);
+            const before = provider.grants.findLast((grant) =>
+              sameSlot(grant.access, asked),
+            );
+            if (provider.grants.length === 0) reached.first += 1;
+            else if (before === undefined) reached.elsewhere += 1;
+            else if (!covers(before.access, asked)) reached.more += 1;
+            else if (reachable) {
+              reached.enough += 1;
+              if (before.access.scopes.length > asked.scopes.length) {
+                reached.less += 1;
+                if (now.expire) reached.refreshedForLess += 1;
+              }
+            }
+
+            // While codes cannot be exchanged, a run that needs one may fail.
+            const mayFail = now.exchangeDown && !reachable;
+            const { status, consents } = await run(asked);
+            if (!mayFail) assert.equal(status.status, "success");
+            if (status.status === "success")
+              assert.ok(await covered(asked), "success with a lesser token");
+            if (reachable) assert.equal(consents, 0, "asked for nothing new");
+            else if (!possible) assert.equal(consents, 1, "nothing covers it");
+            else assert.ok(consents <= 1);
+          }
+        },
+      ),
+      options,
+    );
+    for (const [reachedCase, count] of Object.entries(reached))
+      assert.ok(count > 0, `no history reached "${reachedCase}"`);
+  });
 }
