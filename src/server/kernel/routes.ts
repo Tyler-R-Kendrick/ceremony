@@ -232,6 +232,8 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       put: async (name, value, over) =>
         shared.put(await own(name), value, over),
       delete: async (name, over) => shared.delete(await own(name), over),
+      stage: async (name, value, held) =>
+        shared.stage(await own(name), value, held),
     };
   };
   const targetOf = async (admitted: Admitted<GitHubRun>) =>

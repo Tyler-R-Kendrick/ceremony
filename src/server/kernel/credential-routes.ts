@@ -143,7 +143,7 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
   const { store, origin } = options;
 
   /** What only this run has: what was entered, and what the runner keeps of it. */
-  const vaultOfRun = (tenant: string, runId: string): Vault =>
+  const vaultOfRun = (tenant: string, runId: string): Required<Vault> =>
     storeVault(store, { tenant, vault: JSON.stringify([flow.id, runId]) });
 
   /**
@@ -192,6 +192,7 @@ function createCredentialRuns<P extends Configured & Pick<BasicCalls, "check">>(
       version: (name) => having(name).version(name),
       put: (name, value, over) => having(name).put(name, value, over),
       delete: (name, over) => having(name).delete(name, over),
+      stage: own.stage,
     };
   };
 

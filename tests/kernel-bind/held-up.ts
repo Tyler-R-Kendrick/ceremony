@@ -103,15 +103,17 @@ export function heldUpIn(
     store: watched,
     /**
      * Makes a request, which stops once, outside of any transaction. `stopsAt` is
-     * asked before each one from the mark on, with how many that makes.
+     * asked before each one from the mark on, with how many that makes. With `from`
+     * "start" it is asked before each one there is.
      */
     async begin<T>(
       request: () => Promise<T>,
       stopsAt: (since: number) => boolean,
+      from: "mark" | "start" = "mark",
     ): Promise<Late<T>> {
       const arrived = Promise.withResolvers<boolean>();
       const released = Promise.withResolvers<void>();
-      let since: number | undefined;
+      let since = from === "start" ? 0 : undefined;
       let stopped = false;
       let dead = false;
       const answer = current.run(
