@@ -7,6 +7,10 @@ import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { flows } from "../../examples/kernel/flows.js";
+import { valueOf, words } from "../../examples/kernel/values.js";
+import { World } from "../../examples/kernel/world.js";
+import { checkValue } from "../../src/kernel/ceremony.js";
 import { check, derive, type Ceremony } from "../../src/kernel/index.js";
 import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
 import {
@@ -287,4 +291,44 @@ test("each threshold is the least room at which the text fits that many lines", 
     }),
     options,
   );
+});
+
+test("the harness has a value for every fact it can come to hold, in every flow, and each is one its fact takes as it is", async () => {
+  for (const [name, flow] of Object.entries(flows)) {
+    for (const [fact, { value, longest = 0 }] of Object.entries(flow.facts)) {
+      // The harness has configured no GitHub App.
+      if (fact === "appConfig") continue;
+      for (const run of [1, 2, 3, 4]) {
+        const making = { serial: 9_999, run, typed: "", longest };
+        const made = valueOf(flow.id, fact, making);
+        assert.deepEqual(
+          await checkValue(value, made),
+          { ok: true, value: made },
+          `${fact} of ${name}`,
+        );
+        if (longest === 0) continue;
+        const { length } = words[fact]?.(made) ?? "";
+        assert.ok(length > 0 && length <= longest, `${fact}: ${length}`);
+        // The second run in four has the longest there is.
+        if (run === 2) assert.equal(length, longest);
+      }
+    }
+  }
+});
+
+test("an address in characters the page has not measured is asked for again, and one it has measured is taken", async () => {
+  const world = new World(flows.magicLink as Ceremony, new Map());
+  const typing = (address: string) =>
+    world.answer("askAddress", {
+      requestId: "1",
+      action: "send",
+      fields: { address },
+    });
+  for (const address of ["octo\u{1f98a}@mail.example", "\uff0a@mail.example"]) {
+    assert.deepEqual(await typing(address), { requestId: "1", action: "send" });
+  }
+  assert.deepEqual((await typing("octo@mail.example"))?.values, {
+    address: "octo@mail.example",
+  });
+  assert.equal((await typing("a".repeat(255)))?.values, undefined);
 });
