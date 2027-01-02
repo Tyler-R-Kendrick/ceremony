@@ -417,6 +417,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
       version: (name) => shared.version(own(name)),
       put: (name, value, over) => shared.put(own(name), value, over),
       delete: (name, over) => shared.delete(own(name), over),
+      stage: (name, value, held) => shared.stage(own(name), value, held),
     };
   };
 
