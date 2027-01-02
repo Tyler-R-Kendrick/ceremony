@@ -911,6 +911,10 @@ What is said of runs, sessions, actions, `authorize` and wake-ups
   another session of theirs finds it. A change of the configuration asks again.
 - An access token counts as there while it is good for another minute by the host's
   clock. Nobody asks the provider whether it was withdrawn.
+- No run is answered as connected with an access token that has expired, however long
+  ago it got the token, and also where a caller died before the run was told. A new run
+  goes on in its place, and is answered at the address of the old one too. It
+  refreshes, or asks the person again where it cannot.
 - One run of a person refreshes at a time, and the others take what it got. That a
   refresh token or a code is sent is written down first, and one that was sent is not
   sent again unless the provider said that it did not take it. So where a reply is

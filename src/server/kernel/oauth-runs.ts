@@ -414,6 +414,12 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
   };
   const isConnected = async (admitted: AdmittedOAuth): Promise<boolean> =>
     (await freshIn(askedOf(admitted).view(vaultOf(admitted)))) !== undefined;
+  /** Whether the person's access token is good for nothing by now. */
+  const isExpired = async (admitted: AdmittedOAuth): Promise<boolean> => {
+    const view = askedOf(admitted).view(vaultOf(admitted));
+    const token = (await view.get("accessToken")) as AccessToken | undefined;
+    return token === undefined || Date.parse(token.expiresAt) <= Date.now();
+  };
 
   /**
    * The provider's endpoints, or nothing where the host cannot use what it says
@@ -820,21 +826,30 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
 
   const { admit, begin, goOnSoon, handOver, latestKey } = runs;
 
+  /** Has a new run go on in place of this one, with what is in the vault by now. */
+  const inNewRun = async (admitted: AdmittedOAuth): Promise<Status> => {
+    const { actor, run } = admitted;
+    const place = latestKey(actor, run.provider);
+    const next = await admit(actor, await handOver(admitted, place));
+    return { admitted: next, status: await goOnSoon(next) };
+  };
+
   /**
-   * A run that asks the person to approve has looked for a token before. Where
-   * another run of theirs has one by now, a new run goes on in its place.
+   * What a caller may be told of a run, which looks for a token only once. One that
+   * asks the person to approve has looked before another run of theirs got one. One
+   * that is connected may have got its token long ago: before it was over, or before
+   * a caller died that left the end of a step to whoever comes next. In both cases a
+   * new run goes on in its place.
    */
   const settled = async (
     admitted: AdmittedOAuth,
     status: RunStatus,
   ): Promise<Status> => {
-    if (status.status !== "awaiting" || !(await isConnected(admitted))) {
-      return { admitted, status };
-    }
-    const { actor, run } = admitted;
-    const place = latestKey(actor, run.provider);
-    const next = await admit(actor, await handOver(admitted, place));
-    return { admitted: next, status: await goOnSoon(next) };
+    const isBehind =
+      status.status === "awaiting"
+        ? await isConnected(admitted)
+        : status.status === "success" && (await isExpired(admitted));
+    return isBehind ? inNewRun(admitted) : { admitted, status };
   };
 
   /**

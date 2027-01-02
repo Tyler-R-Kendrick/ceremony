@@ -139,13 +139,18 @@ export function createKernelOAuth(options: KernelOAuthOptions): KernelOAuth {
     unreached,
   });
 
+  const state = async (first: AdmittedOAuth): Promise<Response> => {
+    const { admitted, status } = await settled(first, await goOn(first));
+    return json(admitted.run.id, status);
+  };
+
   const answered = async (
     admitted: AdmittedOAuth,
     request: Request,
   ): Promise<Response> => {
     const body = answerSchema.parse(await boundedJson(request, 4096));
     const choice = await chosen(admitted, body);
-    if (choice instanceof Response) return choice;
+    if (choice instanceof Response) return state(admitted);
     // It is done at the provider, and the return from there says that it was.
     if (choice.action.leavesPage) {
       throw new AuthorizationError("invalid_request");
@@ -331,10 +336,7 @@ export function createKernelOAuth(options: KernelOAuthOptions): KernelOAuth {
             ? begun
             : json(begun.admitted.run.id, begun.status);
         },
-        state: async (first) => {
-          const { admitted, status } = await settled(first, await goOn(first));
-          return json(admitted.run.id, status);
-        },
+        state,
         human,
         answered,
         returns: { [KERNEL_OAUTH_RETURN]: returned },

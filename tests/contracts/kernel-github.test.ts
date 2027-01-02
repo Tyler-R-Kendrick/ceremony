@@ -587,6 +587,9 @@ function reply(response: ServerResponse, answer: Answer): void {
  */
 async function provider(...answers: Answer[]) {
   const asked: Asked[] = [];
+  // Node links a caller's signal to a Request weakly, so a Request nobody keeps
+  // can lose its abort.
+  const kept: Request[] = [];
   let arrived = 0;
   let hungUp = () => {};
   const left = new Promise<void>((resolve) => (hungUp = resolve));
@@ -607,6 +610,7 @@ async function provider(...answers: Answer[]) {
   }
   const send: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
+    kept.push(request);
     const url = new URL(request.url);
     const body = await request.clone().text();
     asked.push({
