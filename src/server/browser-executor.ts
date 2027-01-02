@@ -189,6 +189,8 @@ type BrowserOptions = {
   interpreter?: CeremonyInterpreter;
   /** Server-vetted remote proxy; never supplied by model or request input. */
   remoteProxy?: { server: string; username?: string; password?: string };
+  /** In place of `DRIVE_GRACE_MS`. */
+  driveGraceMs?: number;
 };
 
 export type RemoteBrowserOptions = Pick<
@@ -768,8 +770,12 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
 
 const SETUP_MS = 20_000;
 const CLOSE_MS = 5_000;
-/** A drive ends itself at its deadline; past this much more it is stuck. */
-const DRIVE_GRACE_MS = 10_000;
+/**
+ * A drive looks at its deadline between two steps. The longest step it may be in
+ * is an answer of the model (20 s), a click (30 s) and the load after it (30 s).
+ * Past this much more it is stuck.
+ */
+const DRIVE_GRACE_MS = 90_000;
 
 async function loadProviderPage(
   page: Page,
@@ -2061,7 +2067,9 @@ export function createAuthorizationBrowser(
       };
       const driveOn = async (on: Page, attempt: DriveInput) => {
         // Each driver keeps its own deadline, and this ends one that cannot.
-        const limit = (attempt.timeoutMs ?? 45_000) + DRIVE_GRACE_MS;
+        const limit =
+          (attempt.timeoutMs ?? 45_000) +
+          (options.driveGraceMs ?? DRIVE_GRACE_MS);
         return (
           (await within(
             limit,
