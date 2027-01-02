@@ -214,7 +214,7 @@ fi
 
 if [ "$group" = all ] || [ "$group" = tests ]; then
   cd "$here/../.." || exit 1
-  for test in broken findings; do
+  for test in conformance broken findings; do
     node --no-experimental-webstorage --import tsx \
       --test "verification/kernel-routes/$test.test.ts" || status=1
   done
