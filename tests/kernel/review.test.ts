@@ -368,7 +368,8 @@ test("a vault that drops a value ends the run instead of placing the order for e
   assert.equal(status.status, "failed");
   assert.ok(status.status === "failed");
   assert.equal(status.failure.kind, "unstable");
-  assert.ok(placed <= orders.compiled.staleReports, `placed ${placed} times`);
+  // The order is there all along; only its value is not kept.
+  assert.equal(placed, 1);
 });
 
 test("the idempotency key is kept across a lost reply and changes once a probe settles it", async () => {

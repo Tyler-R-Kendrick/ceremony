@@ -693,9 +693,9 @@ export async function advance<F extends Facts, O extends Operators>(
     /**
      * Believing a fact is not holding its value. Before anything reads values,
      * each one must be in the vault; a missing one is fetched by its probe or,
-     * failing that, recorded as lost. False means beliefs changed. Every path
-     * that returns false spends a budget, so a vault that keeps dropping a
-     * value ends the run instead of looping it.
+     * failing that, recorded as lost. False means the controller must decide
+     * again. Every path that returns false spends a budget, so a vault that
+     * keeps dropping a value ends the run instead of looping it.
      */
     const inCustody = async (needed: readonly string[]): Promise<boolean> => {
       for (const name of needed) {
@@ -704,9 +704,14 @@ export async function advance<F extends Facts, O extends Operators>(
         if ((compiled.observable & (1 << fact)) !== 0) {
           await probe(fact);
           if ((await deps.vault.get(name)) !== undefined) continue;
-          if ((mind.held & (1 << fact)) === 0 || mind.terminal !== null) {
-            return false;
-          }
+          const last = entries.at(-1);
+          const found =
+            last?.kind === "end" &&
+            last.result.kind === "probe" &&
+            last.result.result === "held";
+          // Found absent, or not answered. A probe that failed says nothing
+          // about the fact, so it is asked again and nothing is made again.
+          if (!found) return false;
         }
         await commit(entries.length - 1, { kind: "lost", fact: name });
         return false;
