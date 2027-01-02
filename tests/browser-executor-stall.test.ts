@@ -77,6 +77,7 @@ test("a page that stops answering ends the attempt as a timeout", async (t) => {
   const site = await provider(t, `<h1>Loading</h1>${stuck}`);
   const browser = await launch(t);
   const executor = createAuthorizationBrowser({
+    driveGraceMs: 10_000,
     open: async () => ({ browser, close: async () => {} }),
   });
   const result = await inTime(
@@ -93,6 +94,7 @@ test("a kept session whose page stopped answering ends when it is taken up again
   const browser = await launch(t);
   let steps = 0;
   const executor = createAuthorizationBrowser({
+    driveGraceMs: 10_000,
     open: async () => ({ browser, close: async () => {} }),
     // The model only waits at first, so the drive ends at its own deadline
     // and the session is kept for a person.
@@ -129,6 +131,7 @@ test("a registration whose page stops answering is submitted once and stays jour
   const staged: IsolatedAccount[] = [];
   let published = 0;
   const executor = createAuthorizationBrowser({
+    driveGraceMs: 10_000,
     open: async () => ({ browser, close: async () => {} }),
   });
   const result = await inTime(
@@ -166,6 +169,7 @@ for (const held of ["context", "browser"] as const)
       });
     }
     const executor = createAuthorizationBrowser({
+      driveGraceMs: 10_000,
       open: async () => ({
         browser,
         close: held === "browser" ? never : async () => {},
@@ -189,6 +193,7 @@ test("setup ends when the browser never answers", async (t) => {
     }
     let released = 0;
     const executor = createAuthorizationBrowser({
+      driveGraceMs: 10_000,
       open: async () => ({
         browser,
         close: async () => {
@@ -209,4 +214,33 @@ test("setup ends when the browser never answers", async (t) => {
     setUp("newPage"),
     setUp("newCDPSession"),
   ]);
+});
+
+test("a step that takes longer than the deadline leaves the page to the person", async (t) => {
+  // Something lies over the button, so a click waits for as long as it may: 30 s.
+  const site = await provider(
+    t,
+    `<h1>Authorize Example</h1><form method="post" action="/allow">
+      <button>Authorize</button></form>
+      <div style="position:fixed;inset:0;background:#fff8"></div>`,
+  );
+  const browser = await launch(t);
+  const executor = createAuthorizationBrowser({
+    open: async () => ({ browser, close: async () => {} }),
+  });
+  const began = performance.now();
+  const result = await executor.complete({
+    ...input(site.origin),
+    sessionKey: "slow",
+  });
+  assert.ok(performance.now() - began > 20_000, "no step was slow");
+  assert.deepEqual(result, {
+    status: "blocked",
+    reason: "timeout",
+    sessionPending: true,
+  });
+  assert.equal(site.submissions(), 0);
+  assert.ok(await executor.screenshot?.("slow"));
+  await executor.close?.("slow");
+  assert.equal(browser.contexts().length, 0);
 });
