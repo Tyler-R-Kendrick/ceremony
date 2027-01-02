@@ -158,6 +158,7 @@
     "test:kernel:mutation": "stryker run stryker.kernel.config.mjs",
     "kernel:harness": "node --import tsx examples/kernel/server.ts",
     "test:bombadil": "node --import tsx scripts/kernel-bombadil.mjs",
+    "test:bombadil:page": "node --import tsx tests/kernel-bind/page-bombadil.ts",
     "test:chaos": "node --import tsx --test tests/chaos.test.ts",
     "test:coverage": "c8 --all --include 'src/**/*.ts' --include 'src/**/*.tsx' --check-coverage --lines 90 --statements 90 --branches 80 --functions 90 --reporter text --reporter json-summary --reporter json --reports-dir artifacts/coverage node scripts/test.mjs all",
     "test:crap": "npm run test:coverage && node --import tsx scripts/crap.ts",

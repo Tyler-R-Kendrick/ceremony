@@ -460,4 +460,10 @@ test("CI runs the kernel properties, the TLA+ models and the Bombadil browser pr
     ),
     "bombadil job does not run npm run test:bombadil -- 90s",
   );
+  assert.ok(
+    (bombadil.steps ?? []).some((step) =>
+      /\bnpm run test:bombadil:page -- 90s\b/.test(step.run ?? ""),
+    ),
+    "bombadil job does not run npm run test:bombadil:page -- 90s",
+  );
 });

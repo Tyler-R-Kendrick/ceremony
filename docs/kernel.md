@@ -819,7 +819,7 @@ in `examples/web` shows it for the services that `/api/config` names in
   An answer that comes back after the person has done something else is dropped.
 
 `tests/browser/kernel-page.spec.ts` holds the page to this in the application, and
-`node --import tsx tests/kernel-bind/page-bombadil.ts` explores it.
+`npm run test:bombadil:page` explores it.
 
 ## The existing code
 
