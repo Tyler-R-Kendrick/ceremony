@@ -60,18 +60,19 @@ npm pack                       # writes ceremony-auth-0.1.0.tgz
 cd ../your-app && npm install ../ceremony/ceremony-auth-0.1.0.tgz
 ```
 
-| Entry point                              | What it is                                                                                |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `@ceremony/auth`                         | Framework-neutral core: contracts, schemas, the ceremony and connector clients            |
-| `@ceremony/auth/react`                   | React components (optional peers `react`, `react-dom`, `@openuidev/react-lang`)           |
-| `@ceremony/auth/server`                  | Server runtime: persistence, identity, recipes, teaching and the HTTP handlers            |
-| `@ceremony/auth/server/connectors`       | The connector runtime (`createConnectorRuntime`), adapters, registry and `ConnectorError` |
-| `@ceremony/auth/server/teaching`         | The teaching runtime on its own                                                           |
-| `@ceremony/auth/mcp-app`                 | The private-collector MCP App                                                             |
-| `@ceremony/auth/openapi/connectors.json` | The connector API description above, importable with `with { type: "json" }`              |
-| `@ceremony/auth/*.css`                   | `styles.css`, `teaching.css`, `connectors.css`                                            |
+| Entry point                              | What it is                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `@ceremony/auth`                         | Framework-neutral core: contracts, schemas, the ceremony and connector clients                    |
+| `@ceremony/auth/react`                   | React components (optional peers `react`, `react-dom`, `@openuidev/react-lang`)                   |
+| `@ceremony/auth/react/kernel`            | The GitHub connection on the kernel (also needs the optional peers `@ui-sdk/core`, `@ui-sdk/web`) |
+| `@ceremony/auth/server`                  | Server runtime: persistence, identity, recipes, teaching and the HTTP handlers                    |
+| `@ceremony/auth/server/connectors`       | The connector runtime (`createConnectorRuntime`), adapters, registry and `ConnectorError`         |
+| `@ceremony/auth/server/teaching`         | The teaching runtime on its own                                                                   |
+| `@ceremony/auth/mcp-app`                 | The private-collector MCP App                                                                     |
+| `@ceremony/auth/openapi/connectors.json` | The connector API description above, importable with `with { type: "json" }`                      |
+| `@ceremony/auth/*.css`                   | `styles.css`, `teaching.css`, `connectors.css`, `kernel.css`                                      |
 
-The tarball holds `dist/` (JavaScript and `.d.ts`), the three stylesheets, `README.md`, `LICENSE` and the reader documentation under `docs/`. It leaves out the implementation evidence, the demo recordings and the internal reviews. The package has no command-line `bin`.
+The tarball holds `dist/` (JavaScript and `.d.ts`), the four stylesheets, `README.md`, `LICENSE` and the reader documentation under `docs/`. It leaves out the implementation evidence, the demo recordings and the internal reviews. The package has no command-line `bin`.
 
 `npm run test:package` checks this in two ways. It packs the package and checks the file list: no tests, fixtures, recordings or built module without a source. Then it unpacks the tarball into a consumer outside this repository whose `node_modules` holds the package's declared dependencies and nothing else. From there it imports every export-map entry by its public name and type-checks each one with `tsc`. If an entry imports a package the manifest does not declare, the import fails. The consumer's dependencies are links to this repository's installed copies, not a fresh `npm install`. That proves the declared set is sufficient, but not that a registry install would resolve the same versions. The suite needs `npm run build` first and skips without it.
 

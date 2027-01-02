@@ -62,6 +62,11 @@
     },
     "./styles.css": "./src/react/styles.css",
     "./teaching.css": "./src/react/teaching.css",
+    "./react/kernel": {
+      "types": "./dist/react/kernel.d.ts",
+      "import": "./dist/react/kernel.js"
+    },
+    "./kernel.css": "./src/react/kernel.css",
     "./server": {
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
@@ -96,6 +101,7 @@
     "src/react/styles.css",
     "src/react/teaching.css",
     "src/react/connectors.css",
+    "src/react/kernel.css",
     "README.md",
     "docs",
     "!docs/implementation-evidence",
@@ -225,6 +231,7 @@
   "peerDependencies": {
     "@openuidev/react-lang": "0.2.15",
     "@ui-sdk/core": "0.1.0-beta.6",
+    "@ui-sdk/web": "0.1.0-beta.6",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "workflow": "5.2.2"
@@ -234,6 +241,9 @@
       "optional": true
     },
     "@ui-sdk/core": {
+      "optional": true
+    },
+    "@ui-sdk/web": {
       "optional": true
     },
     "react": {

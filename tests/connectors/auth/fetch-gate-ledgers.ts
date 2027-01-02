@@ -110,6 +110,10 @@ export const BODY_READS: Record<string, Accepted> = {
     count: 1,
     why: "the app's own API answering the page that calls it",
   },
+  "src/react/kernel-run.ts": {
+    count: 1,
+    why: "the app's own API answering the page that calls it",
+  },
   "src/react/teaching.tsx": {
     count: 3,
     why: "the app's own API answering the page that calls it",
