@@ -344,8 +344,8 @@ const isEnough = (
 
 /**
  * Stores what a caller has just been given, in place of the version it knew. One
- * that was given up on may find another value here by now, which stays. Where the
- * one before was only dropped, there is nothing newer.
+ * that was given up on may find another value here by now, which stays. Where that is
+ * gone or has ended, there is nothing newer.
  */
 async function keep(
   vault: Vault,
@@ -356,7 +356,7 @@ async function keep(
   let over = known;
   while (!(await vault.put(fact, value, over))) {
     over = await vault.version(fact);
-    if ((await vault.get(fact)) !== undefined) return;
+    if (!isGone(fact, await vault.get(fact))) return;
   }
 }
 
@@ -454,13 +454,13 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     return undefined;
   };
 
-  /** The person's access token, while it is good for a while yet. */
+  /**
+   * The access token of a place, while it is good for a while yet. One that is not
+   * may be there still.
+   */
   const freshIn = async (view: Vault): Promise<AccessToken | undefined> => {
     const token = (await view.get("accessToken")) as AccessToken | undefined;
-    return token !== undefined &&
-      Date.parse(token.expiresAt) - Date.now() > TOKEN_LEFT_MS
-      ? token
-      : undefined;
+    return token !== undefined && isFresh(token) ? token : undefined;
   };
   const isConnected = async (admitted: AdmittedOAuth): Promise<boolean> =>
     (await freshIn(askedOf(admitted).view(vaultOf(admitted)))) !== undefined;
@@ -1019,4 +1019,17 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     settled,
     vaultOf,
   };
+}
+
+/** Whether an access token is good for a while yet. */
+function isFresh({ expiresAt }: AccessToken): boolean {
+  return Date.parse(expiresAt) - Date.now() > TOKEN_LEFT_MS;
+}
+
+/** Whether nothing is there, or an access token that is not good any more. */
+function isGone(fact: string, value: unknown): boolean {
+  return (
+    value === undefined ||
+    (fact === "accessToken" && !isFresh(value as AccessToken))
+  );
 }
