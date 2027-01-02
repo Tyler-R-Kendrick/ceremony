@@ -18,6 +18,7 @@ import {
   operator,
   type Ceremony,
   type JournalEntry,
+  type ProbeContext,
   type RunStatus,
   type Vault,
 } from "../../src/kernel/index.js";
@@ -129,7 +130,13 @@ function namingRun() {
         now: () => 0,
         adapters: {
           probes: {
-            name: async () => ({ held: false }),
+            // What was said and taken is so, whoever looks.
+            name: async ({ read }: ProbeContext) => {
+              const value = await read("name");
+              return value === undefined
+                ? { held: false }
+                : { held: true, value };
+            },
           },
           operators: {
             make: async () => ({ outcome: "made", values: { key: "made" } }),

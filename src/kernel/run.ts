@@ -24,6 +24,13 @@
  * The entries are the same: the lease in one still names whose work it was, so
  * that the next caller finds what was staged, and its end is not looked at.
  *
+ * A run is over only when the last entry of its journal says so. Whoever comes to
+ * any other goes on from the middle of somebody's work, unless that entry shows an
+ * open request or a provider's rest. What the caller before knew may have ended since,
+ * so the first entry of the next one says so (`resumes`, or a claim). From then on a
+ * goal fact counts for success, or for a step that rests on it, only once a step has
+ * made it anew or a probe has looked at it.
+ *
  * Other runs may use the same vault. A change that rests on what was read there
  * names the version it was read at, and is made only if that is still the one. So
  * neither a finding that comes late nor a caller whose lease has ended undoes
@@ -180,9 +187,18 @@ export function starts(lease: Lease, now: number): boolean {
   return now < lease.until;
 }
 
+interface Resumes {
+  /**
+   * The caller that wrote this went on from the middle of the work of one that is
+   * gone, or journals the ending that one had staged. A claim says the same by its
+   * kind.
+   */
+  readonly resumes?: true;
+}
+
 /** Names and tags only. No fact value is ever written here. */
 export type JournalEntry =
-  | {
+  | (Resumes & {
       readonly seq: number;
       readonly kind: "begin";
       readonly work: JournalWork;
@@ -195,8 +211,8 @@ export type JournalEntry =
       readonly closesAt?: number;
       /** On a person's step: which page the vault keeps for it, if any. */
       readonly page?: string;
-    }
-  | {
+    })
+  | (Resumes & {
       readonly seq: number;
       readonly kind: "end";
       readonly result: JournalResult;
@@ -209,7 +225,7 @@ export type JournalEntry =
        * the clock of `RunDeps.now`, before which it is not called for this step.
        */
       readonly notBefore?: number;
-    }
+    })
   /**
    * What a caller that is gone has left is taken over: the changes of the last
    * result, or a stage for an ending that nobody journaled.
@@ -218,7 +234,17 @@ export type JournalEntry =
       readonly seq: number;
       readonly kind: "claim";
       readonly lease: Lease;
-    };
+    }
+  /**
+   * The run is over by success: the values of its goal are in the vault. Any entry
+   * after this one opens it again.
+   */
+  | { readonly seq: number; readonly kind: "over" };
+
+/** An entry without what `write` in `proceed` adds to each. */
+type Unwritten<E = JournalEntry> = E extends JournalEntry
+  ? Omit<E, "seq" | "resumes">
+  : never;
 
 export class JournalConflict extends Error {
   constructor(expected: number, actual: number) {
@@ -262,6 +288,10 @@ export interface Held {
    * The run has ended with its last entry, by success or failure. The journal
    * remembers it until the next entry. `advance` answers such an end only once
    * this has resolved. Rejects with LeaseLost once the run is not this caller's.
+   *
+   * The `over` entry tells `advance` that nothing is to be looked at again. This tells
+   * who wakes runs that nobody has to go on, also with a run that failed, which has no
+   * such entry.
    */
   ended?(): Promise<void>;
   /** Give the run up, if it is still this caller's. Never rejects. */
@@ -529,8 +559,8 @@ export function replay(
   for (const entry of entries) {
     if (entry.kind === "end") {
       mind = absorb(compiled, mind, toObservation(compiled, entry.result));
-    } else if (entry.kind === "claim") {
-      // Nothing is learnt from who finishes the work.
+    } else if (entry.kind !== "begin") {
+      // Nothing is learnt from who finishes the work, or from its being over.
     } else if (entry.work.kind === "probe") {
       mind = begin(mind, {
         kind: "probe",
@@ -545,6 +575,36 @@ export function replay(
     }
   }
   return mind;
+}
+
+/**
+ * The goal facts that nobody has made or looked at since a caller was last gone in
+ * the middle of its work, as a mask. A probe that failed has not looked. `resumes`
+ * says that this caller goes on for such a one and has written no entry yet.
+ */
+function unseen(
+  compiled: Compiled,
+  entries: readonly JournalEntry[],
+  resumes: boolean,
+): number {
+  const all = compiled.goal & compiled.observable;
+  if (resumes) return all;
+  let facts = 0;
+  for (const entry of entries) {
+    if (entry.kind === "end") {
+      const { result } = entry;
+      if (result.kind === "probe" && result.result !== "error") {
+        facts &= ~(1 << factAt(compiled, result.fact));
+      } else if (result.kind === "act") {
+        const op = operatorNamed(compiled, result.operator);
+        const outcome = op.outcomes[op.outcomeIndex.get(result.outcome) ?? -1];
+        if (outcome?.kind === "established") facts &= ~op.establishes;
+      }
+    }
+    // After the result: one that is adopted is what the caller before knew.
+    if (entry.kind === "claim" || "resumes" in entry) facts = all;
+  }
+  return facts;
 }
 
 function leftBehind(compiled: Compiled, mind: Mind): string[] {
@@ -689,7 +749,9 @@ async function proceed<F extends Facts, O extends Operators>(
 
   // Someone else's step, not a crash: nothing is written and nothing is run.
   const tail = entries.at(-1);
-  const last = entries.findLast((entry) => entry.kind !== "claim");
+  const last = entries.findLast(
+    ({ kind }) => kind === "begin" || kind === "end",
+  );
   /** Changes of the last result that are not all made yet. */
   const due =
     last?.kind === "end" && last.stage !== undefined
@@ -697,8 +759,11 @@ async function proceed<F extends Facts, O extends Operators>(
       : undefined;
   // Whoever holds the run knows that nobody else is at it.
   const out =
-    held === undefined && (tail?.kind === "begin" || due !== undefined)
-      ? tail?.lease
+    held === undefined &&
+    tail !== undefined &&
+    "lease" in tail &&
+    (tail.kind === "begin" || due !== undefined)
+      ? tail.lease
       : undefined;
   let released = false;
   if (out !== undefined && !takesOver(out, now())) {
@@ -714,27 +779,18 @@ async function proceed<F extends Facts, O extends Operators>(
   const operatorAt = (index: number): CompiledOperator =>
     compiled.operators[index] as CompiledOperator;
 
-  const write = async (
-    entry:
-      | {
-          kind: "begin";
-          work: JournalWork;
-          lease?: Lease;
-          closesAt?: number;
-          page?: string;
-        }
-      | {
-          kind: "end";
-          result: JournalResult;
-          stage?: string;
-          lease?: Lease;
-          notBefore?: number;
-        }
-      | { kind: "claim"; lease: Lease },
-  ): Promise<void> => {
-    const full = { seq: entries.length, ...entry } as JournalEntry;
+  /** The next entry is the first of a caller that resumes another's work. */
+  let resumes = false;
+
+  const write = async (entry: Unwritten): Promise<void> => {
+    const full = {
+      seq: entries.length,
+      ...entry,
+      ...(resumes && entry.kind !== "claim" ? { resumes } : {}),
+    } as JournalEntry;
     await journal.append(full);
     entries.push(full);
+    resumes = false;
     mind =
       full.kind === "end"
         ? absorb(compiled, mind, toObservation(compiled, full.result))
@@ -1254,6 +1310,28 @@ async function proceed<F extends Facts, O extends Operators>(
       }
     };
 
+    /**
+     * Whether this caller goes on from the middle of somebody's work. It does not
+     * where the run is over, or where the one before may have answered that it waits.
+     */
+    const isInterrupted = (): boolean => {
+      if (tail === undefined || tail.kind === "over") return false;
+      const { pending } = mind;
+      if (pending !== null) {
+        // An answer that is staged is found below.
+        return pending.kind === "probe" || !operatorAt(pending.op).human;
+      }
+      if (tail.kind !== "end" || tail.notBefore === undefined) return true;
+      // Only the step that is to be done next is waited for.
+      const next = decide(compiled, mind);
+      return (
+        next.kind !== "act" ||
+        tail.result.kind !== "act" ||
+        tail.result.operator !== operatorAt(next.op).id
+      );
+    };
+    resumes = isInterrupted();
+
     // A crash after the commit point: finish what the result changes. The claim
     // comes first, so a caller that resumed at the same moment is refused
     // before it changes any value. The stage is read again under the claim: if
@@ -1284,6 +1362,7 @@ async function proceed<F extends Facts, O extends Operators>(
         const [found] = await stagedBefore(op.id, at);
         if (found !== undefined) {
           // The work finished and the process died before saying so.
+          resumes = true;
           await commit(
             at,
             { kind: "act", operator: op.id, outcome: found.stage.outcome },
@@ -1330,8 +1409,15 @@ async function proceed<F extends Facts, O extends Operators>(
       if (pass > 10_000) throw new Error("the run did not settle");
       const command = decide(compiled, mind);
       if (command.kind === "succeed") {
+        // Looked at before the values are read, so what is found is what is read.
+        const [stale] = bits(unseen(compiled, entries, resumes));
+        if (stale !== undefined) {
+          await probe(stale);
+          continue;
+        }
         const goal = await inCustody(bits(compiled.goal).map(factName));
         if (goal === undefined) continue;
+        if (entries.at(-1)?.kind !== "over") await write({ kind: "over" });
         await held?.ended?.();
         return { status: "success", leftBehind: leftBehind(compiled, mind) };
       }
@@ -1352,6 +1438,12 @@ async function proceed<F extends Facts, O extends Operators>(
       const rest = restOf(op);
       if (rest !== undefined && now() < rest) {
         return { status: "waiting", wakeAt: rest };
+      }
+      // What is made on a goal fact that has ended would count as made anew.
+      const [used] = bits(op.requires & unseen(compiled, entries, resumes));
+      if (used !== undefined) {
+        await probe(used);
+        continue;
       }
       const declared = ceremony.operators[op.id] as OperatorDecl;
       const reads = op.human

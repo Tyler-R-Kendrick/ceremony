@@ -105,10 +105,10 @@ for (const way of ["the run", "the page of the provider", "an answer"]) {
       assert.equal(response.status, 200, said);
       assert.equal((JSON.parse(said) as { status: string }).status, "success");
     } else {
-      // They go back to the run that goes on in place of this one.
+      // The run looks at the token itself, so none has to go on in its place.
       const back = await browser.get(`${OAUTH_RUNS}/${runId}/human`);
       const next = await browser.state(runId);
-      assert.notEqual(next.runId, runId);
+      assert.equal(next.runId, runId);
       assertTaken(back, next.runId);
     }
     assert.equal(crm.grants("refresh_token").length, 1);

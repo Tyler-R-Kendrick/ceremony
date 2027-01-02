@@ -604,6 +604,7 @@ test("a probe cut off by a crash is journaled as failed when the run resumes", a
     seq: 2,
     kind: "end",
     result: { kind: "probe", fact: "file", result: "error" },
+    resumes: true,
   });
 });
 

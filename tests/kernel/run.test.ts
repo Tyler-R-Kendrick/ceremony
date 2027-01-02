@@ -1015,10 +1015,10 @@ test("an expired hand-off is asked for again only once a probe has found nothing
   const from = h.entries.length;
   awaiting(await h.call());
   const since = h.entries.slice(from).flatMap((entry) => {
-    if (entry.kind === "claim") return [];
     if (entry.kind === "begin") {
       return entry.work.kind === "act" ? [`ask ${entry.work.operator}`] : [];
     }
+    if (entry.kind !== "end") return [];
     if (entry.result.kind === "act") return [entry.result.outcome];
     return entry.result.kind === "probe"
       ? [`${entry.result.fact} ${entry.result.result}`]
