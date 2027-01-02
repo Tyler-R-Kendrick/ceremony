@@ -1,6 +1,7 @@
 /** What a person sees on the way to a provider and back, and nothing else. */
 import { createHash, randomUUID } from "node:crypto";
 import type { GitHubTarget } from "../../kernel/flows/github-app.js";
+import type { InterfaceSpec } from "../../kernel/index.js";
 
 export const PRIVATE_HEADERS = {
   "cache-control": "no-store",
@@ -90,5 +91,87 @@ export function manifestPage(input: {
     "Continue with GitHub",
     `<main><h1>Continue at GitHub</h1><p>${owner}</p><p>GitHub will ask you to confirm the app and its permissions. If you are not redirected, continue below.</p><form id="handoff" method="post" action="${escape(action.href)}"><input type="hidden" name="manifest" value="${escape(JSON.stringify(manifest))}"><button>Continue with GitHub</button></form></main><script nonce="${nonce}">document.getElementById('handoff').submit();</script>`,
     `script-src 'nonce-${nonce}'; form-action https://github.com; `,
+  );
+}
+
+const SECRET_STYLE = `:root{color-scheme:light;font:16px/1.5 system-ui,sans-serif;color:#17212d;background:#f4f6f8}body{margin:0}main{box-sizing:border-box;max-width:680px;margin:40px auto;padding:24px;background:#fff}h1{font-size:28px;line-height:1.2;letter-spacing:-.02em}p{max-width:65ch}label{display:block;font-weight:600}input{box-sizing:border-box;display:block;width:100%;margin-block:8px 16px;min-height:44px;border:1px solid #aebdce;border-radius:6px;padding:10px 12px;font:inherit}button{min-height:44px;margin-inline-end:8px;border:1px solid #b8c4d2;border-radius:6px;background:#fff;color:#25364b;padding:10px 16px;font:inherit;font-weight:600;cursor:pointer}button[type=submit]{border-color:#1749c7;background:#1749c7;color:#fff}button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:2px solid #1749c7;outline-offset:3px}[role=status]{color:#a03620}@media(max-width:720px){main{margin:0;padding:24px 20px}}`;
+
+/**
+ * Sends what was entered to the route that takes answers, and clears it from the
+ * page first. The page stays only while the run asks for the same thing.
+ */
+const SECRET_SCRIPT = `
+const form = document.querySelector("form");
+const status = document.querySelector("[role=status]");
+const buttons = form.querySelectorAll("button");
+const secrets = form.querySelectorAll("input[type=password]");
+const { back } = form.dataset;
+let { request } = form.dataset;
+const send = async (action, fields) => {
+  for (const each of secrets) each.value = "";
+  for (const each of buttons) each.disabled = true;
+  status.textContent = "";
+  let say = "The answer may not have arrived. Enter it again.";
+  try {
+    const response = await fetch(location.pathname.replace(/human$/, "answer"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify({ requestId: request, action, ...(fields ? { fields } : {}) }),
+    });
+    if (response.ok) {
+      const run = await response.json();
+      if (run.status !== "awaiting") return location.replace(back);
+      request = run.request.requestId;
+      say = "The service did not accept that. Check it and enter it again.";
+    } else if (response.status === 400) {
+      say = "That cannot be used. Check it and enter it again.";
+    } else if (response.status === 429) {
+      say = "Too many attempts. Wait a minute and enter it again.";
+    } else if (response.status === 401 || response.status === 403) {
+      say = "This connection cannot go on here. Return to it and begin again.";
+    }
+  } catch {}
+  for (const each of buttons) each.disabled = false;
+  status.textContent = say;
+  form.querySelector("input[type=password]")?.focus();
+};
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  send(event.submitter?.value ?? form.querySelector("button[type=submit]").value,
+    Object.fromEntries([...form.querySelectorAll("input")].map(({ name, value }) => [name, value])));
+});
+for (const each of form.querySelectorAll("button[type=button]")) {
+  each.addEventListener("click", () => send(each.value));
+}
+addEventListener("pagehide", () => form.reset());
+`;
+
+/**
+ * Asks for a secret the person has. The browser itself may not send the form: without
+ * the script it would put what was entered in an address.
+ */
+export function secretPage(input: {
+  readonly interface: InterfaceSpec;
+  readonly requestId: string;
+  /** Whether an action with this outcome sends the fields. */
+  enters(outcome: string): boolean;
+  readonly returnUrl: string;
+}): Response {
+  const { title, body, fields = [], actions } = input.interface;
+  const inputs = fields.map(
+    ({ name, label, kind }) =>
+      `<label for="${escape(name)}">${escape(label)}</label><input id="${escape(name)}" name="${escape(name)}" type="${kind === "secret" ? "password" : "text"}" autocomplete="off" autocapitalize="none" spellcheck="false" required>`,
+  );
+  const buttons = actions.map(
+    ({ id, label, outcome }) =>
+      `<button type="${input.enters(outcome) ? "submit" : "button"}" value="${escape(id)}">${escape(label)}</button>`,
+  );
+  const nonce = randomUUID();
+  return page(
+    title,
+    `<style nonce="${nonce}">${SECRET_STYLE}</style><main><h1>${escape(title)}</h1><p>${escape(body)}</p><form method="post" data-request="${escape(input.requestId)}" data-back="${escape(input.returnUrl)}">${inputs.join("")}${buttons.join("")}</form><p role="status"></p><p><a href="${escape(input.returnUrl)}">Return to connection</a></p></main><script nonce="${nonce}">${SECRET_SCRIPT}</script>`,
+    `style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'none'; `,
   );
 }

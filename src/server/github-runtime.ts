@@ -58,6 +58,13 @@ import {
   type KernelClientCredentialsHost,
 } from "./kernel/client-credentials-routes.js";
 import {
+  createKernelApiKey,
+  createKernelHttpBasic,
+  type KernelApiKeyHost,
+  type KernelCredential,
+  type KernelHttpBasicHost,
+} from "./kernel/credential-routes.js";
+import {
   createKernelDevice,
   type KernelDeviceHost,
 } from "./kernel/device-routes.js";
@@ -150,6 +157,13 @@ export interface GitHubRuntimeOptions {
    * has to have a token of the signed-in person to trade.
    */
   kernelTokenExchange?: KernelExchangeHost;
+  /**
+   * The same for providers that take an API key of the person, under
+   * `/api/v1/kernel/api-key/`. A page there asks the person for it.
+   */
+  kernelApiKey?: KernelApiKeyHost;
+  /** The same for a username and a password, under `/api/v1/kernel/http-basic/`. */
+  kernelHttpBasic?: KernelHttpBasicHost;
   modelConfiguration?: ModelConfiguration;
   browser?: AuthorizationBrowser;
   /**
@@ -240,6 +254,8 @@ export type GitHubRuntime = TeachingRuntime & {
   kernelDevice?: KernelOAuth;
   kernelClientCredentials?: KernelOAuth;
   kernelTokenExchange?: KernelOAuth;
+  kernelApiKey?: KernelCredential;
+  kernelHttpBasic?: KernelCredential;
 };
 const escape = (text: string) =>
   text.replace(
@@ -656,17 +672,22 @@ export function createGitHubRuntime(
             : {}),
         })
       : undefined;
-  const kernelOAuthOptions = (host: KernelOAuthHost): KernelOAuthOptions => ({
+  const kernelRunOptions = (
+    host: Pick<KernelOAuthHost, "fetch">,
+  ): Omit<KernelOAuthOptions, "provider"> => ({
     store,
     identity,
     origin,
     environment: options.environment,
-    provider: (actor, name) => host.provider(actor, name),
     fetch: host.fetch ?? authoredFetch,
     returnUrl: (runId) => returnUrl(runId, "kernelRun"),
     // These runs are under no provider entry of the teaching runtime.
     authorize: (actor, run, operationId) =>
       options.authorize(actor, run, operationId),
+  });
+  const kernelOAuthOptions = (host: KernelOAuthHost): KernelOAuthOptions => ({
+    ...kernelRunOptions(host),
+    provider: (actor, name) => host.provider(actor, name),
   });
   const kernelOAuth =
     options.kernelOAuth &&
@@ -685,6 +706,20 @@ export function createGitHubRuntime(
     createKernelTokenExchange({
       ...kernelOAuthOptions(exchanges),
       subjectToken: (actor, name) => exchanges.subjectToken(actor, name),
+    });
+  const keys = options.kernelApiKey;
+  const kernelApiKey =
+    keys &&
+    createKernelApiKey({
+      ...kernelRunOptions(keys),
+      provider: (actor, name) => keys.provider(actor, name),
+    });
+  const accounts = options.kernelHttpBasic;
+  const kernelHttpBasic =
+    accounts &&
+    createKernelHttpBasic({
+      ...kernelRunOptions(accounts),
+      provider: (actor, name) => accounts.provider(actor, name),
     });
   const runtime = createTeachingRuntime({
     store,
@@ -1521,6 +1556,8 @@ export function createGitHubRuntime(
     kernelDevice,
     kernelClientCredentials,
     kernelTokenExchange,
+    kernelApiKey,
+    kernelHttpBasic,
   ].filter((family) => family !== undefined);
   if (families.length === 0) return runtime;
   const { flushContinuations } = runtime;
@@ -1530,6 +1567,8 @@ export function createGitHubRuntime(
     ...(kernelDevice ? { kernelDevice } : {}),
     ...(kernelClientCredentials ? { kernelClientCredentials } : {}),
     ...(kernelTokenExchange ? { kernelTokenExchange } : {}),
+    ...(kernelApiKey ? { kernelApiKey } : {}),
+    ...(kernelHttpBasic ? { kernelHttpBasic } : {}),
     // Each pass has tasks of its own, and one that fails does not stop the other.
     flushContinuations: async (actor: ActorContext) => {
       const passes = await Promise.allSettled([

@@ -15,6 +15,10 @@ import {
 } from "../connectors/commands/http.js";
 import type { GitHubRuntime } from "../github-runtime.js";
 import { KERNEL_CLIENT_CREDENTIALS_PATH } from "../kernel/client-credentials-routes.js";
+import {
+  KERNEL_API_KEY_PATH,
+  KERNEL_HTTP_BASIC_PATH,
+} from "../kernel/credential-routes.js";
 import { KERNEL_DEVICE_PATH } from "../kernel/device-routes.js";
 import { KERNEL_OAUTH_PATH } from "../kernel/oauth-routes.js";
 import { KERNEL_GITHUB_PATH } from "../kernel/routes.js";
@@ -135,6 +139,10 @@ export async function hostedHttp(
       path.startsWith(KERNEL_TOKEN_EXCHANGE_PATH)
     )
       return await runtime.kernelTokenExchange.http(request);
+    if (runtime.kernelApiKey && path.startsWith(KERNEL_API_KEY_PATH))
+      return await runtime.kernelApiKey.http(request);
+    if (runtime.kernelHttpBasic && path.startsWith(KERNEL_HTTP_BASIC_PATH))
+      return await runtime.kernelHttpBasic.http(request);
     // Also before the browser boundary, and for two distinct reasons. The
     // connector handler enforces its own boundary, bounded bodies and rate
     // limit, so wrapping it here would double-check its mutations; and its
