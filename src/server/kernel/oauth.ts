@@ -153,6 +153,66 @@ function restIn(headers: Headers, now: number): number | undefined {
 export const unexpected = (step: string): Error =>
   new Error(`${step}: the provider gave an answer nobody expects`);
 
+/**
+ * What a request has that gives away the secret of the client: the secret, and the
+ * credentials it was sent in (RFC 6749, 2.3.1).
+ */
+function secretsIn(body: URLSearchParams, headers: Headers): string[] {
+  const posted = body.get("client_secret");
+  const [, basic] =
+    /^Basic (.+)$/.exec(headers.get("authorization") ?? "") ?? [];
+  if (basic === undefined) return posted === null ? [] : [posted];
+  // Both parts are encoded as those of a form are, so neither has a colon.
+  const form = new URLSearchParams(atob(basic).replace(":", "="));
+  return [basic, ...form.values()];
+}
+
+const PERCENT = 0x25;
+const PLUS = 0x2b;
+const SPACE = 0x20;
+
+/** A plus sign in a form is a space, so the two are one byte here. */
+const plusIsSpace = (byte: number): number => (byte === PLUS ? SPACE : byte);
+
+/**
+ * Whether `text` has the secret in it, where each byte of it may be as it is or as a
+ * form writes it (RFC 6749, appendix B).
+ *
+ * The secret is looked for from every byte of the text, and a percent sign is taken
+ * both for itself and for the beginning of an escape, so nothing before the secret
+ * can hide it. All those looks go on side by side in one pass: bit `n` of a set says
+ * that the first `n` bytes of the secret end at that place of the text. A long answer
+ * takes no more than its length times that of the secret, many bits at a time.
+ */
+function repeats(text: string, secret: string): boolean {
+  const written = new TextEncoder().encode(text);
+  const wanted = new TextEncoder().encode(secret);
+  /** Where each byte is in the secret. */
+  const placesOf = new Map<number, bigint>();
+  wanted.forEach((each, place) => {
+    const byte = plusIsSpace(each);
+    placesOf.set(byte, (placesOf.get(byte) ?? 0n) | (1n << BigInt(place)));
+  });
+  const whole = 1n << BigInt(wanted.length);
+  const after = (begun: bigint, byte: number): bigint =>
+    (begun & (placesOf.get(plusIsSpace(byte)) ?? 0n)) << 1n;
+
+  // What has begun at this byte of the text, and one, two and three bytes on.
+  let [here, next, second, third] = [1n, 0n, 0n, 0n];
+  for (const [at, byte] of written.entries()) {
+    next |= after(here, byte);
+    if (byte === PERCENT) {
+      const digits = String.fromCharCode(...written.subarray(at + 1, at + 3));
+      if (/^[\da-f]{2}$/i.test(digits)) {
+        third |= after(here, Number.parseInt(digits, 16));
+      }
+    }
+    [here, next, second, third] = [next | 1n, second, third, 0n];
+    if ((here & whole) !== 0n) return true;
+  }
+  return false;
+}
+
 /** The calls every flow makes, and the steps that are the same in each. */
 export function providerCalls(calls: OAuthCalls) {
   const { server, clients, redirectUri } = calls;
@@ -209,48 +269,68 @@ export function providerCalls(calls: OAuthCalls) {
   const errorIn = ({ body }: Answer): string | undefined =>
     errorSchema.safeParse(body).data?.error;
 
-  /** One request by the client the run was given. */
-  const askAs = async (
+  /**
+   * One request by the client the run was given, or by the one there is where the
+   * run was given none. `means` has the errors that say something else in this step
+   * than elsewhere.
+   */
+  const askAs = async <O extends string = never>(
     step: string,
-    clientId: string,
+    clientId: string | undefined,
     send: (client: ResolvedClient, signal: AbortSignal) => Promise<Response>,
+    means: Readonly<Record<string, O>> = {},
   ): Promise<
     | NoAnswer
-    | { readonly outcome: "clientRejected" | "requestRejected" }
+    | { readonly outcome: O | "clientRejected" | "requestRejected" }
     | (Answer & { readonly error: string | undefined })
   > => {
     const held = await clients.held();
-    if (held?.client.client_id !== clientId) {
+    if (
+      held === undefined ||
+      (clientId !== undefined && held.client.client_id !== clientId)
+    ) {
       return { outcome: "clientRejected" };
     }
     const answer = await ask(step, (signal) => send(held, signal));
     if ("outcome" in answer) return answer;
     const error = errorIn(answer);
+    if (error !== undefined && Object.hasOwn(means, error)) {
+      return { outcome: means[error] as O };
+    }
     return error !== undefined && Object.hasOwn(TOKEN_ERRORS, error)
       ? { outcome: TOKEN_ERRORS[error as keyof typeof TOKEN_ERRORS] }
       : { ...answer, error };
   };
 
   /** One request to the token endpoint. */
-  const trade = async (
+  const trade = async <O extends string = never>(
     step: string,
-    clientId: string,
+    clientId: string | undefined,
     grant: string,
     parameters: Readonly<Record<string, string>>,
+    means?: Readonly<Record<string, O>>,
   ) => {
     // The life of a token begins before its answer arrives.
     const began = now();
-    const said = await askAs(step, clientId, (held, signal) =>
-      oauth.genericTokenEndpointRequest(
-        metadata,
-        held.client,
-        held.authentication(),
-        grant,
-        { ...parameters, ...resource },
-        { ...requestOptions(network), signal },
-      ),
+    let secrets: readonly string[] = [];
+    const said = await askAs(
+      step,
+      clientId,
+      (held, signal) =>
+        oauth.genericTokenEndpointRequest(
+          metadata,
+          held.client,
+          async (as, client, body, headers) => {
+            await held.authentication()(as, client, body, headers);
+            secrets = secretsIn(body, headers);
+          },
+          grant,
+          { ...parameters, ...resource },
+          { ...requestOptions(network), signal },
+        ),
+      means,
     );
-    return "outcome" in said ? said : { ...said, began };
+    return "outcome" in said ? said : { ...said, began, secrets };
   };
 
   /** The tokens in an answer, which has to have some. */
@@ -271,6 +351,55 @@ export function providerCalls(calls: OAuthCalls) {
     expiresAt: new Date(began + expires_in * 1000).toISOString(),
     ...(scope === undefined ? {} : { scope }),
   });
+
+  /**
+   * Trades for an access token in a flow where nobody approves. The step may be
+   * repeated, so where nobody can say what came of the request it is asked again. A
+   * refresh token beside the access token is of no use there, and is dropped.
+   *
+   * The token and its scope are kept as they came. An answer that has the secret of
+   * the client in them, or one of `secrets`, is refused, so that none is kept: neither
+   * as it is nor as it was written in the request.
+   */
+  const tokenFor = async <O extends string = never>(
+    step: string,
+    clientId: string | undefined,
+    grant: string,
+    parameters: Readonly<Record<string, string>>,
+    means?: Readonly<Record<string, O>>,
+    secrets: readonly string[] = [],
+  ): Promise<
+    | Exclude<NoAnswer, { readonly outcome: "timedOut" }>
+    | { readonly outcome: O | "clientRejected" | "requestRejected" }
+    | {
+        readonly accessToken: ReturnType<typeof accessTokenOf>;
+        readonly body: unknown;
+      }
+  > => {
+    // Nobody can be asked there, and asking again would not change it.
+    if (metadata.token_endpoint === undefined) {
+      return { outcome: "requestRejected" };
+    }
+    let said: Awaited<ReturnType<typeof trade<O>>>;
+    try {
+      said = await trade(step, clientId, grant, parameters, means);
+    } catch (error) {
+      if (!(error instanceof ConnectionFailed)) throw error;
+      return { outcome: "unavailable" };
+    }
+    if ("outcome" in said) {
+      return said.outcome === "timedOut"
+        ? { outcome: "unavailable" }
+        : (said as Exclude<typeof said, { readonly outcome: "timedOut" }>);
+    }
+    const accessToken = accessTokenOf(tokensIn(step, said), said.began);
+    const kept = [accessToken.token, accessToken.scope ?? ""];
+    const sent = [...secrets, ...said.secrets];
+    if (sent.some((secret) => kept.some((text) => repeats(text, secret)))) {
+      throw new Error(`${step}: the answer repeats a secret that was sent`);
+    }
+    return { accessToken, body: said.body };
+  };
 
   /** The values of an approval, which has to have a way to refresh its token. */
   const approvalIn = (
@@ -387,7 +516,7 @@ export function providerCalls(calls: OAuthCalls) {
     };
   };
 
-  return { askAs, trade, approvalIn, registerClient, refresh };
+  return { askAs, trade, tokenFor, approvalIn, registerClient, refresh };
 }
 
 export function oauthOperators(calls: OAuthCalls): OAuthOperators {
