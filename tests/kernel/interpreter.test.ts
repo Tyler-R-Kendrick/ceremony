@@ -481,6 +481,7 @@ test("an interface shows the values of the facts it names", async () => {
         value: of<string>(),
         observable: true,
         discoverable: true,
+        longest: 40,
       }),
       approval: fact({
         description: "",

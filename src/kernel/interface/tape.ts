@@ -42,6 +42,7 @@ export class Tape {
   readonly nodes: Node[] = [];
   readonly inputs = new Map<string, Ref>();
   readonly hints = new Map<Ref, Hint>();
+  private readonly products = new Map<string, Ref>();
 
   private push(node: Node): Ref {
     this.nodes.push(node);
@@ -112,7 +113,10 @@ export class Tape {
     return this.sum([[factor, a]], bias);
   }
 
-  /** A product; by a constant it is a weighted sum, so it still cancels. */
+  /**
+   * A product; by a constant it is a weighted sum, so it still cancels. The
+   * same product written twice is one node, so it cancels too.
+   */
   mul(a: Ref, b: Ref): Ref {
     const left = this.nodes[a] as Node;
     const right = this.nodes[b] as Node;
@@ -122,7 +126,10 @@ export class Tape {
     if (right.op === "sum" && right.terms.length === 0) {
       return this.affine(a, right.bias);
     }
-    return this.push({ op: "mul", a, b });
+    const key = `${a}*${b}`;
+    const product = this.products.get(key) ?? this.push({ op: "mul", a, b });
+    this.products.set(key, product);
+    return product;
   }
 
   relu(a: Ref): Ref {
@@ -176,6 +183,83 @@ export class Tape {
     }
     return this.sum(steps, 1);
   }
+}
+
+/**
+ * The part of a program its `wanted` nodes are computed from, and where they
+ * are in it. A node they do not rest on cannot change their value, so what is
+ * shown of the part holds for the whole.
+ */
+export function slice(
+  tape: Tape,
+  wanted: readonly Ref[],
+): { readonly tape: Tape; readonly wanted: readonly Ref[] } {
+  const operands = (ref: Ref): readonly Ref[] => {
+    const node = tape.nodes[ref] as Node;
+    const hint = tape.hints.get(ref);
+    return [
+      ...(node.op === "sum"
+        ? node.terms.map(([, term]) => term)
+        : node.op === "mul"
+          ? [node.a, node.b]
+          : node.op === "input"
+            ? []
+            : [node.a]),
+      ...(hint === undefined
+        ? []
+        : hint.kind === "blend"
+          ? [hint.gate, hint.then, hint.otherwise]
+          : [hint.a, hint.b]),
+    ];
+  };
+  const kept = new Set<Ref>();
+  const rest = [...wanted];
+  for (let ref = rest.pop(); ref !== undefined; ref = rest.pop()) {
+    if (kept.has(ref)) continue;
+    kept.add(ref);
+    rest.push(...operands(ref));
+  }
+  const part = new Tape();
+  const moved = new Map<Ref, Ref>();
+  const to = (ref: Ref): Ref => moved.get(ref) as Ref;
+  // Operands come before the nodes that use them, and stay in that order.
+  tape.nodes.forEach((node, index) => {
+    const from = index as Ref;
+    if (!kept.has(from)) return;
+    const ref = part.nodes.length as Ref;
+    moved.set(from, ref);
+    switch (node.op) {
+      case "input":
+        part.nodes.push(node);
+        part.inputs.set(node.name, ref);
+        break;
+      case "sum":
+        part.nodes.push({
+          ...node,
+          terms: node.terms.map(([weight, term]) => [weight, to(term)]),
+        });
+        break;
+      case "mul":
+        part.nodes.push({ ...node, a: to(node.a), b: to(node.b) });
+        break;
+      default:
+        part.nodes.push({ ...node, a: to(node.a) });
+    }
+    const hint = tape.hints.get(from);
+    if (hint === undefined) return;
+    part.hints.set(
+      ref,
+      hint.kind === "blend"
+        ? {
+            ...hint,
+            gate: to(hint.gate),
+            then: to(hint.then),
+            otherwise: to(hint.otherwise),
+          }
+        : { ...hint, a: to(hint.a), b: to(hint.b) },
+    );
+  });
+  return { tape: part, wanted: wanted.map(to) };
 }
 
 /** What it takes to run a tape: a meaning for each of the four operations. */

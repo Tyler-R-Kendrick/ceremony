@@ -3,7 +3,7 @@
  *
  * Bombadil explores the harness on its own: it answers the ceremony's
  * interfaces, plays the environment (expires the token, removes the
- * installation, deletes the app, starts new runs), enlarges the text and
+ * installation, deletes the app, starts new runs, names new accounts), enlarges the text and
  * resizes the window. These properties are checked in every state it reaches.
  * The model checker proves the flow and the layout prover proves the
  * geometry; this checks that the pixels and the page obey what was proved.
@@ -13,6 +13,9 @@ import { actions, extract } from "@antithesishq/bombadil/browser";
 import model from "./model.json" with { type: "json" };
 
 export * from "@antithesishq/bombadil/browser/defaults";
+
+/** For each interface that shows values, the facts and their longest value. */
+const shows = model.shows as Record<string, Record<string, number> | undefined>;
 
 const page = extract((state) => {
   const body = state.document.body;
@@ -44,6 +47,11 @@ const page = extract((state) => {
         ];
         return {
           name: el.dataset.box ?? "",
+          text: el.textContent ?? "",
+          outside:
+            stage === null ||
+            rect.bottom > stage.getBoundingClientRect().bottom + 1 ||
+            rect.right > stage.getBoundingClientRect().right + 1,
           off: Math.max(
             ...drawn.map((value, i) => Math.abs(value - (proved[i] ?? NaN))),
           ),
@@ -70,6 +78,24 @@ export const drawnWhereProved = always(() =>
 /** The layout's one assumption, the width of a character, holds for the real font. */
 export const textIsNeverCutOff = always(() =>
   page.current.boxes.every((box) => !box.spills),
+);
+
+/**
+ * Every value the current interface shows is on the page, in a box of its own
+ * that holds all of it, and is no longer than the bound its layout was proved
+ * for.
+ */
+export const shownValuesAreNeverCutOff = always(() =>
+  Object.entries(shows[page.current.operator] ?? {}).every(([fact, longest]) =>
+    page.current.boxes.some(
+      (box) =>
+        box.name === `shows:${fact}` &&
+        box.text.length > 0 &&
+        box.text.length <= longest &&
+        !box.spills &&
+        !box.outside,
+    ),
+  ),
 );
 
 export const everyTargetCanBeHit = always(() =>
@@ -114,3 +140,12 @@ export const workSettles = always(
 export const resize = actions(() => [
   { SetViewport: { width: [320, 1280], height: [640, 900] } },
 ]);
+
+const typing = extract(
+  (state) => state.document.activeElement?.tagName === "INPUT",
+);
+
+/** Account names of every length, some of them longer than an interface may show. */
+export const nameAnAccount = actions(() => [
+  { TypeText: { text: { Regexp: "[a-zA-Z0-9-]{1,45}" } } },
+]).when(typing);
