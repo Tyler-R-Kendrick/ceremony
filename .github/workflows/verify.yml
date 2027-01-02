@@ -576,7 +576,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [refresh, told, poll, shared]
+        group: [refresh, told, poll, shared, entered]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
