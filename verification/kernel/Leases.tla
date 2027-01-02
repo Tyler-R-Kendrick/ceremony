@@ -3,6 +3,7 @@
 (* Several callers of `advance` on ONE run (src/kernel/run.ts): the lease  *)
 (* on a machine step, the stage a result's vault changes wait in, and the  *)
 (* claim a caller journals before it finishes them for one that is gone.   *)
+(* The journal here has no lease of its own; Held.tla has one that does.   *)
 (*                                                                         *)
 (* The run needs one key.  `make` makes it; `use` uses it and either ends  *)
 (* the run ("sent") or reports it bad, which drops it from the vault.  The *)
