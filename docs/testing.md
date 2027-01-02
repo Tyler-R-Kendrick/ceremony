@@ -20,7 +20,7 @@ GitHub browser fixtures must follow the `redirect_url` and `setup_url` actually 
 
 `npm run build:vercel` builds the Vite app and Nitro Vercel functions together, checks emitted Workflow routes and source-only discovery, then copies the functions outside the checkout. A credential-free child process loads the API and the Workflow flow function, checks that each includes Playwright and its runtime assets, and verifies the API fails closed over HTTP without configuration. Workflow 5 runs steps inside the flow function, which consumes the workflow queue, and no separate step function ships. Playwright is loaded as a native Node package, and Nitro traces it into every function it emits, the flow function included. The check is included in `npm run verify`; it does not certify live providers or deployment credentials.
 
-- `npm test`: atomic, characterization and behavior tests using Node's existing test runner.
+- `npm test`: atomic, characterization and behavior tests using Node's existing test runner. `npm test -- --part 1/3` runs the first of three parts, as CI does in the jobs that name a failing test.
 - `npm run test:snapshots`: compare committed, human-reviewable baselines for all seven flow templates, state actions and WebMCP tool contracts.
 - `npm run test:snapshots:update`: explicitly regenerate baselines; inspect the diff and commit only intentional changes. Never run this in CI or to hide a regression.
 - `npm run test:coverage`: include every library `.ts`/`.tsx` file, including unexecuted files; emit text and `artifacts/coverage/coverage-summary.json`. This report does not count browser execution.

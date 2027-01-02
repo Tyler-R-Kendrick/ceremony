@@ -46,7 +46,20 @@ if (mode === "browser") {
   process.exit(0);
 }
 if (!Object.hasOwn(patterns, mode)) throw new Error("Unknown test profile");
-const files = all.filter((file) => patterns[mode].test(file)).sort();
+/**
+ * `--part 2/3` is the second of three parts of the profile. The files are dealt out in
+ * turn, so the ones of a directory that take long do not all come into one part.
+ */
+function partOf(files) {
+  const at = process.argv.indexOf("--part");
+  if (at < 0) return files;
+  const [, part, parts] =
+    /^(\d+)\/(\d+)$/.exec(process.argv[at + 1] ?? "") ?? [];
+  if (!(Number(part) >= 1 && Number(part) <= Number(parts)))
+    throw new Error("A part is given as in --part 1/3");
+  return files.filter((_, index) => index % Number(parts) === Number(part) - 1);
+}
+const files = partOf(all.filter((file) => patterns[mode].test(file)).sort());
 if (!files.length) throw new Error("No tests discovered for required profile");
 /**
  * The case names a discovered file authors, as written.

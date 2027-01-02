@@ -44,8 +44,9 @@ jobs:
     # 11 of them, so without it that run is 29, and the others are 19 to 23.
     #
     # The limit is a guard against a hang, not a target: one that trips at
-    # stage three of eight tells nothing about the stages after it.
-    timeout-minutes: 40
+    # stage three of eight tells nothing about the stages after it. The tests that
+    # stop two requests at every turn of each other brought the job to 30 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -241,13 +242,22 @@ jobs:
     # diagnostics. That is right for the artifact and useless for fixing
     # anything: "1 failed in tests/foo.test.ts" does not say which test.
     #
-    # Running the same npm script here, outside the wrapper, puts the failing
+    # Running the same tests here, outside the wrapper, puts the failing
     # test's name in the log while leaving the sanitized artifact exactly as it
     # is. Same reason the `security` and `browser-login` jobs exist. The browser
-    # engines are installed because the coverage run discovers every suite,
+    # engines are installed because the run discovers every suite,
     # including the ones that drive all three.
+    #
+    # `verify` measures the coverage of all tests at once and holds it against the
+    # thresholds. This job only names what fails, so it runs in parts, side by side.
+    # tests/verification-runner.test.ts checks that no file is left out.
+    name: coverage (${{ matrix.part }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -272,7 +282,7 @@ jobs:
           echo "cpus: $(nproc)"
           free -m | sed -n '1,2p'
           df -h / | sed -n '1,2p'
-      - run: npm run test:coverage
+      - run: npm test -- --part ${{ matrix.part }}/3
   browser-ui:
     # Two chromium specs fail here on every run and pass locally on every run —
     # five configurations, including with CI=1 set. `verify` runs `test:e2e` and
