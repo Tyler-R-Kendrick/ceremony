@@ -76,6 +76,12 @@ const github = {
   unavailable: retry("GitHub did not answer."),
 } as const;
 
+/** GitHub issues no user token, by either way, until the email is verified. */
+const emailUnverified = terminal(
+  "email-unverified",
+  "The person has not verified their primary email address with GitHub.",
+);
+
 /** Choosing the account and holding an app for it. */
 export const githubApp = fragment({
   id: "github-app",
@@ -354,6 +360,9 @@ export const githubUser = fragment({
         approved: established("GitHub sent the person back with a code."),
         denied: terminal("declined", "The person refused the authorization."),
         noBrowser: blocked("This surface cannot open GitHub's consent page."),
+        callbackMismatch: blocked(
+          "The app does not list the address the person would return to.",
+        ),
         appMissing: invalidates(["app"], "GitHub no longer knows the app."),
         abandoned: retry("The hand-off expired before the person came back."),
       },
@@ -399,6 +408,7 @@ export const githubUser = fragment({
           ["userGrant"],
           "The code had expired or was already used.",
         ),
+        emailUnverified,
         appRejected: invalidates(["app"], "GitHub rejected the app."),
         ...github,
         timedOut: unsure("The request was sent and no reply arrived."),
@@ -435,6 +445,7 @@ export const githubUser = fragment({
         approved: established("The person approved on the other device."),
         denied: terminal("declined", "The person refused the authorization."),
         deviceFlowDisabled: blocked("The app does not allow device sign-in."),
+        emailUnverified,
         appMissing: invalidates(["app"], "GitHub no longer knows the app."),
         expired: retry("The code ran out before GitHub reported an approval."),
       },
