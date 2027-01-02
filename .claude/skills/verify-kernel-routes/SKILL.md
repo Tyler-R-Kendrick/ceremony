@@ -9,7 +9,7 @@ description: "Check a change to the runs behind the kernel's GitHub routes again
 
 > A session has one open run. A person is told of their own run or the one that took its place, and is never left with nothing to do. One code is out at GitHub at a time, as long as no caller is given up on, and an app that was kept is not lost. Whoever is told that their new app is not used does not have it in use, then or later. A run that the host refuses rests, and a return with another session's state changes nothing. A wake-up that is refused leaves nothing that the person had handed in, where the connection gives `lapsed`.
 
-Nine findings were made against them, and all are closed. `README.md` in that folder says what each is, and has two tables: from actions to code, and from every `await` and guard of the two files to its action and to what fails without the line.
+Ten findings were made against them, and all are closed. `README.md` in that folder says what each is, and has two tables: from actions to code, and from every `await` and guard of the two files to its action and to what fails without the line.
 
 ## Does your change touch it
 
@@ -25,7 +25,7 @@ Nine findings were made against them, and all are closed. `README.md` in that fo
 | `src/server/kernel/credential-routes.ts` | that `lapsed` ends the run and drops what was entered |
 
 ```sh
-git diff 801b628271df5bb52227bd592bf2879dbb71423b -- src/server/kernel/runs.ts src/server/kernel/routes.ts src/kernel/flows/github-app.ts src/kernel/store/journal.ts src/kernel/store/vault.ts src/kernel/run.ts src/kernel/policy.ts src/server/kernel/credential-routes.ts
+git diff 3ad149fb745125775b5c967240ceb1beea5b0b0f -- src/server/kernel/runs.ts src/server/kernel/routes.ts src/kernel/flows/github-app.ts src/kernel/store/journal.ts src/kernel/store/vault.ts src/kernel/run.ts src/kernel/policy.ts src/server/kernel/credential-routes.ts
 ```
 
 No output, and nothing changed in your working tree: the model describes the code. For `run.ts` and the kernel's store, run `/verify-kernel` as well. `runs.ts` serves other connections too; the model covers only what GitHub's uses.
@@ -90,7 +90,7 @@ Do not weaken a rule, make a bound smaller, or take an end out of the comparison
 
 ## When you fix a finding
 
-1. Put the fix in the model, with a switch for each line that it needs. Those of the findings that are closed are lines of the code: `FailedKeepLeavesTrade` together with `TakeoverEndsOther` and `LeftKeptWhereNothing` (4: the first alone does not close it, see `HalfStoreFails`), `EndComparesKept` (5), that one with `GoneAppGivesWay`, `NewAppNotAsked` and `SilentLookTriedAgain` (6), `NotUsedIsAnothers` together with `NotUsedGivesUp` and `TradeComparesNote` (9: `NotUsedLooksAgain` alone does not close it, see `HalfNotUsedLooksAgain`, nor does the first alone, see `BrokenToldWithCodeLeft`), `HandOverLooksAgain` (1), `RefusedRunIsFollowed` (2), `TakesTradeAsHolder` (3), `HostIsAskedAgain` (7, with `HostAnswersAtOnce` for a host that has `admission`: see `HalfHostIsAskedAgain` for one that has not), and `AddressOfAskedApp` (8). Set a new one to TRUE in every config if the fix does what it says.
+1. Put the fix in the model, with a switch for each line that it needs. Those of the findings that are closed are lines of the code: `FailedKeepLeavesTrade` together with `TakeoverEndsOther` and `LeftKeptWhereNothing` (4: the first alone does not close it, see `HalfStoreFails`), `EndComparesKept` (5), that one with `GoneAppGivesWay`, `NewAppNotAsked` and `SilentLookTriedAgain` (6), `NotUsedIsAnothers` together with `NotUsedGivesUp` and `TradeComparesNote` (9: `NotUsedLooksAgain` alone does not close it, see `HalfNotUsedLooksAgain`, nor does the first alone, see `BrokenToldWithCodeLeft`), `HandOverLooksAgain` (1), `RefusedRunIsFollowed` (2), `TakesTradeAsHolder` (3), `HostIsAskedAgain` (7, with `HostAnswersAtOnce` for a host that has `admission`: see `HalfHostIsAskedAgain` for one that has not), `AddressOfAskedApp` (8), and `LastIsLookedFor` with `BeginLooksAgain` and `GivesWayToLast` (10). Those three are definitions, TRUE in every config that does not replace them, as is `Reopens`, which is FALSE. Set a new one to TRUE in every config if the fix does what it says.
 2. Expect `holds` for the `Finding...` config in `check.sh`, put the rule back into the configs that leave it out (each says so in its first lines), and take the repair away in a `Broken...` config, which must break.
 3. The test in `findings.test.ts` now fails. Turn it round: it asserts what the fixed code does.
 4. Change the rule's row and the finding in the README.
@@ -104,7 +104,7 @@ Do not weaken a rule, make a bound smaller, or take an end out of the comparison
 The model was last compared with the code at
 
 ```
-801b628271df5bb52227bd592bf2879dbb71423b
+3ad149fb745125775b5c967240ceb1beea5b0b0f
 ```
 
 Move it only after you have compared every changed function above with its actions and `check.sh` has passed.
