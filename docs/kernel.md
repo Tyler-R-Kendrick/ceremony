@@ -602,13 +602,32 @@ its styles from them, so the two cannot differ.
 
 `examples/kernel` runs the GitHub App ceremony behind a UI SDK primitive
 (`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`), which is in
-`src/react/ceremony-step.ts`. The primitive
+`src/kernel/ui` and which the package exports as `@ceremony/auth/kernel/ui`. The
+React component in `src/react/kernel-step.tsx` draws the same one. The primitive
 holds the behaviour of one step: it takes one answer and then its controls are
 off. The page places every box where the layout program puts it, and puts them
 in the document in the layout's order, which Tab follows. The page
 holds no secret and names no value; it says which action was chosen. For each
 fact an interface shows, the server sends the words to draw and their bound.
 An account name that does not fit its bound is asked for again, not cut short.
+
+The step is a group with the title of its interface as its name. Enter in a field
+gives the primary answer. Where an answer was not taken, `reopen` turns the
+controls on again and puts the focus back where the person had it, unless they
+have moved it since.
+
+An agent on the page may answer through the bridge of the UI SDK
+(`@ui-sdk/core/agent`). It is shown the open request, with its id, its actions
+and the names of its fields, and never what a person typed. Its one action is
+`answerRequest(requestId, action, fields)`. An answer to any other request is
+refused, as is a second one. The host says with `agentAnswers` which requests an
+agent may answer, and `agentMayAnswer(ceremony, operator)` works that out from
+the declaration: not a step that asks for a secret or makes one, sends the
+person to a provider, or asks only for consent. The primitive refuses an agent
+all of those but a secret that is made of the answer, which only the declaration
+shows, even where the host says otherwise. Without `agentAnswers` only a person
+may answer. This keeps an agent that uses the bridge to its part; code that runs
+on the page can still press the buttons.
 
 The harness gives each of the two steps at GitHub a deadline: ten minutes, or
 `HAND_OFF_MS` milliseconds. The server sets a timer for `wakeAt` and advances

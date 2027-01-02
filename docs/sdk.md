@@ -65,6 +65,7 @@ cd ../your-app && npm install ../ceremony/ceremony-auth-0.1.0.tgz
 | `@ceremony/auth`                         | Framework-neutral core: contracts, schemas, the ceremony and connector clients                    |
 | `@ceremony/auth/react`                   | React components (optional peers `react`, `react-dom`, `@openuidev/react-lang`)                   |
 | `@ceremony/auth/react/kernel`            | The GitHub connection on the kernel (also needs the optional peers `@ui-sdk/core`, `@ui-sdk/web`) |
+| `@ceremony/auth/kernel/ui`               | A step as a UI SDK primitive (needs the optional peers `@ui-sdk/core`, `@ui-sdk/web`)             |
 | `@ceremony/auth/server`                  | Server runtime: persistence, identity, recipes, teaching and the HTTP handlers                    |
 | `@ceremony/auth/server/connectors`       | The connector runtime (`createConnectorRuntime`), adapters, registry and `ConnectorError`         |
 | `@ceremony/auth/server/teaching`         | The teaching runtime on its own                                                                   |
