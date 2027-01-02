@@ -65,10 +65,11 @@ jobs:
             artifacts/bundle/size.json
             artifacts/workflow/results.json
   verify-browsers:
-    # The browser suite of `npm run verify`: 11 to 17 minutes, one test at a
-    # time, because its tests share one server.
+    # The browser suite of `npm run verify`, one test at a time, because its
+    # tests share one server. It took 17 to 25 minutes before the pages of the
+    # kernel ran in Firefox and WebKit too.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

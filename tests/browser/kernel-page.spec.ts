@@ -523,69 +523,75 @@ async function hostSays(
   return runId;
 }
 
-test("every way a run ends is told apart, in words", async ({
-  page,
-  shell,
-}) => {
-  const terminal = (reason: string, operator: string, outcome: string) =>
-    ({ kind: "terminal", reason, operator, outcome }) as const;
-  type Failed = Extract<RunStatus, { status: "failed" }>;
-  const endings: Readonly<Record<string, Failed["failure"]>> = {
-    declined: terminal("declined", "registerApp", "declined"),
-    "wrong owner": terminal("wrong-owner", "convertManifest", "wrongOwner"),
-    "awaiting approval": terminal(
-      "awaiting-approval",
-      "installApp",
-      "approvalRequested",
-    ),
-    unreachable: {
-      kind: "unreachable",
-      missing: ["app"],
-      blocked: [{ operator: "registerApp", because: "notPermitted" }],
-    },
-    unobservable: { kind: "unobservable", fact: "installation" },
-    unstable: { kind: "unstable", facts: ["installation", "token"] },
-  };
-  /** What the page says of a run that ended so. */
-  const said = async (now: RunStatus): Promise<string> => {
-    await page.unrouteAll();
-    const runId = await hostSays(page, () => now);
-    await page.goto(`${shell.origin}/?kernelRun=${runId}`);
-    await status(page, now.status);
-    await expect(
-      run(page).getByRole("button", { name: AGAIN }).first(),
-    ).toBeVisible({ visible: now.status === "failed" });
-    const text = (await run(page).innerText()).replaceAll(/\s+/g, " ").trim();
-    // The names in a declaration are for whoever reads the declaration.
-    expect(text).not.toMatch(
-      /registerApp|convertManifest|installApp|mintToken|notPermitted|wrongOwner|approvalRequested|undefined|null|\[object/,
-    );
-    expect(text).toMatch(/\w+ \w+/);
-    return text;
-  };
-  const words = new Map<string, string>();
-  for (const [name, failure] of Object.entries(endings)) {
-    const text = await said({ status: "failed", failure, leftBehind: [] });
-    expect(
-      [...words.values()],
-      `${name} says no more than another`,
-    ).not.toContain(text);
-    words.set(name, text);
-  }
-  await accessible(page);
-  // An app nobody came back from may be there, and the person can delete it.
-  const left = await said({
-    status: "failed",
-    failure: endings.declined as Failed["failure"],
-    leftBehind: ["registerApp"],
+// With the page loaded again its service worker is at work, and WebKit then asks
+// the host itself, whatever `page.route` has been told.
+test.describe("the host says what the test has it say, load after load", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("every way a run ends is told apart, in words", async ({
+    page,
+    shell,
+  }) => {
+    const terminal = (reason: string, operator: string, outcome: string) =>
+      ({ kind: "terminal", reason, operator, outcome }) as const;
+    type Failed = Extract<RunStatus, { status: "failed" }>;
+    const endings: Readonly<Record<string, Failed["failure"]>> = {
+      declined: terminal("declined", "registerApp", "declined"),
+      "wrong owner": terminal("wrong-owner", "convertManifest", "wrongOwner"),
+      "awaiting approval": terminal(
+        "awaiting-approval",
+        "installApp",
+        "approvalRequested",
+      ),
+      unreachable: {
+        kind: "unreachable",
+        missing: ["app"],
+        blocked: [{ operator: "registerApp", because: "notPermitted" }],
+      },
+      unobservable: { kind: "unobservable", fact: "installation" },
+      unstable: { kind: "unstable", facts: ["installation", "token"] },
+    };
+    /** What the page says of a run that ended so. */
+    const said = async (now: RunStatus): Promise<string> => {
+      await page.unrouteAll();
+      const runId = await hostSays(page, () => now);
+      await page.goto(`${shell.origin}/?kernelRun=${runId}`);
+      await status(page, now.status);
+      await expect(
+        run(page).getByRole("button", { name: AGAIN }).first(),
+      ).toBeVisible({ visible: now.status === "failed" });
+      const text = (await run(page).innerText()).replaceAll(/\s+/g, " ").trim();
+      // The names in a declaration are for whoever reads the declaration.
+      expect(text).not.toMatch(
+        /registerApp|convertManifest|installApp|mintToken|notPermitted|wrongOwner|approvalRequested|undefined|null|\[object/,
+      );
+      expect(text).toMatch(/\w+ \w+/);
+      return text;
+    };
+    const words = new Map<string, string>();
+    for (const [name, failure] of Object.entries(endings)) {
+      const text = await said({ status: "failed", failure, leftBehind: [] });
+      expect(
+        [...words.values()],
+        `${name} says no more than another`,
+      ).not.toContain(text);
+      words.set(name, text);
+    }
+    await accessible(page);
+    // An app nobody came back from may be there, and the person can delete it.
+    const left = await said({
+      status: "failed",
+      failure: endings.declined as Failed["failure"],
+      leftBehind: ["registerApp"],
+    });
+    expect(left).not.toBe(words.get("declined"));
+    const done = await said({ status: "success", leftBehind: [] });
+    const doneWith = await said({
+      status: "success",
+      leftBehind: ["registerApp"],
+    });
+    expect(doneWith).not.toBe(done);
   });
-  expect(left).not.toBe(words.get("declined"));
-  const done = await said({ status: "success", leftBehind: [] });
-  const doneWith = await said({
-    status: "success",
-    leftBehind: ["registerApp"],
-  });
-  expect(doneWith).not.toBe(done);
 });
 
 test("a run that waits says so, asks nobody until its moment, and then goes on by itself", async ({
