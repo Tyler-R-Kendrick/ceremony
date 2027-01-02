@@ -576,7 +576,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [shared]
+        group: [told, shared]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
