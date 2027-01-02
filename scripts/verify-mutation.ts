@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { withShard } from "./mutation-shard.js";
 
 /**
  * Inventory case names present in a line, and none that is only part of
@@ -34,7 +35,7 @@ export async function mutationProgress(
    * Every test in the profile is bounded at five minutes
    * (`--test-timeout=300000`), but a file that stalls outside a test - while
    * loading, or in a hook the bound does not reach - is bounded by nothing but
-   * Stryker's 25-minute dry-run limit, which then fails naming no file. That
+   * Stryker's own dry-run limit, which then fails naming no file. That
    * happened to `tests/fuzz.test.ts` once, a file that otherwise finishes in
    * three seconds: the job sat for 21 minutes and said only "initial test run
    * timed out". Twice the per-test bound stops it early and names the file.
@@ -206,7 +207,7 @@ if (
         ),
       ),
       "run",
-      ...process.argv.slice(2),
+      ...withShard(process.argv.slice(2)),
       "--logLevel",
       "debug",
       "--fileLogLevel",
