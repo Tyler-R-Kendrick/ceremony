@@ -121,8 +121,11 @@ export async function createHostedRuntime(
         .regex(/^[A-Za-z0-9-]{1,100}$/)
         .optional(),
       configurationVersion: z.string().min(1).max(100),
-      /** The GitHub connection on the kernel: "1" or unset is on, "0" is off. */
-      kernelGitHub: z.enum(["0", "1"]).default("1"),
+      /**
+       * The GitHub connection on the kernel: "1" is on, "0" is off. Unset it is on,
+       * unless a host task waits for the connection (see below).
+       */
+      kernelGitHub: z.enum(["0", "1"]).optional(),
       /** Approved connectors on the kernel: "1" is on, "0" or unset is off. */
       kernelOAuth: z.enum(["0", "1"]).default("0"),
       /** The same for approved connectors with device authorization. */
@@ -310,7 +313,9 @@ export async function createHostedRuntime(
       ...(c.account
         ? { expectedAccount: c.account }
         : { githubEnabled: false }),
-      kernelGitHub: c.kernelGitHub === "1",
+      // A run on the kernel does not call the host's task when it is done. Who
+      // has one keeps the path that does, unless the flag says otherwise.
+      kernelGitHub: (c.kernelGitHub ?? (continuation ? "0" : "1")) === "1",
       ...(c.kernelOAuth === "1" && connectors
         ? { kernelOAuth: bindingProviders(connectors.runtime) }
         : {}),
