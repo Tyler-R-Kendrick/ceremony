@@ -133,6 +133,12 @@ function looksLikeJwt(token: string): boolean {
   return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
 }
 
+/** What a look at a token needs of a call: the way to the issuer, and its end. */
+export type TokenVerificationContext = {
+  readonly environment: Pick<AdapterCallContext["environment"], "fetch">;
+  readonly signal: AbortSignal;
+};
+
 type KeySetEntry = {
   /** The `jwks_uri` the keys below were fetched from; a different one is a different entry. */
   uri: string;
@@ -169,7 +175,10 @@ type KeySetEntry = {
  */
 const keySets = new WeakMap<ResolvedAuthorizationServer, KeySetEntry>();
 
-function jwks(ctx: AdapterCallContext, port: TokenExchangePort): RemoteJWKSet {
+function jwks(
+  ctx: TokenVerificationContext,
+  port: TokenExchangePort,
+): RemoteJWKSet {
   const uri = port.server.metadata.jwks_uri;
   if (typeof uri !== "string")
     throw new ConnectorError("unsupported", {
@@ -208,7 +217,7 @@ function jwks(ctx: AdapterCallContext, port: TokenExchangePort): RemoteJWKSet {
 }
 
 async function verifyJwt(
-  ctx: AdapterCallContext,
+  ctx: TokenVerificationContext,
   port: TokenExchangePort,
   token: string,
   options: { audience?: string[] | undefined },
@@ -238,8 +247,8 @@ async function verifyJwt(
 }
 
 /** The subject of a token this issuer minted, or undefined when it cannot be verified here. */
-async function subjectOf(
-  ctx: AdapterCallContext,
+export async function subjectOf(
+  ctx: TokenVerificationContext,
   port: TokenExchangePort,
   token: string,
 ): Promise<string | undefined> {
@@ -256,7 +265,7 @@ function audiences(value: unknown): string[] {
 }
 
 async function introspect(
-  ctx: AdapterCallContext,
+  ctx: TokenVerificationContext,
   port: TokenExchangePort,
   token: string,
 ): Promise<oauth.IntrospectionResponse> {
@@ -516,8 +525,9 @@ export async function exchangeToken(
   };
 }
 
-async function verifyIssued(
-  ctx: AdapterCallContext,
+/** What a token that came back says, or a rejection where it is not the one expected. */
+export async function verifyIssued(
+  ctx: TokenVerificationContext,
   port: TokenExchangePort,
   token: string,
   expected: {
