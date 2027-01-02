@@ -65,6 +65,12 @@ const tokenSchema = z.object({
   expiresAt: z.iso.datetime({ offset: true }),
 });
 
+/**
+ * How long a hand-off to GitHub stays open. The server keeps its state, and
+ * GitHub keeps a manifest code, for one hour.
+ */
+const handOffExpires = { after: 60 * 60_000, outcome: "abandoned" } as const;
+
 const github = {
   rateLimited: retry("GitHub asked the caller to slow down."),
   unavailable: retry("GitHub did not answer."),
@@ -173,6 +179,7 @@ export const githubApp = fragment({
           "The hand-off expired; an app may exist that nobody returned from.",
         ),
       },
+      expires: handOffExpires,
       interface: {
         title: "Create the GitHub App",
         body: "GitHub will ask you to confirm a private app that can read repository contents. You come straight back here.",
@@ -266,6 +273,7 @@ export const githubInstallation = fragment({
           "The hand-off expired; the app may have been installed anyway.",
         ),
       },
+      expires: handOffExpires,
       interface: {
         title: "Install the app",
         body: "Pick the repositories this connection may read. You come straight back here.",
@@ -349,6 +357,7 @@ export const githubUser = fragment({
         appMissing: invalidates(["app"], "GitHub no longer knows the app."),
         abandoned: retry("The hand-off expired before the person came back."),
       },
+      expires: handOffExpires,
       interface: {
         title: "Authorize the app",
         body: "GitHub will ask you to let this connection act for you.",
@@ -427,8 +436,11 @@ export const githubUser = fragment({
         denied: terminal("declined", "The person refused the authorization."),
         deviceFlowDisabled: blocked("The app does not allow device sign-in."),
         appMissing: invalidates(["app"], "GitHub no longer knows the app."),
-        expired: retry("The code expired before it was entered."),
+        expired: retry("The code ran out before GitHub reported an approval."),
       },
+      // GitHub gives a device code 900 seconds. This step holds the code
+      // itself, so asking again makes a new one.
+      expires: { after: 15 * 60_000, outcome: "expired" },
       interface: {
         title: "Authorize on another device",
         body: "Open github.com/login/device on any device and enter the code shown here.",

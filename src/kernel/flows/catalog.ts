@@ -19,6 +19,7 @@ import {
   terminal,
   unsure,
   type InterfaceField,
+  type StandardSchema,
 } from "../ceremony.js";
 import { z } from "zod";
 
@@ -37,6 +38,43 @@ const lostReply = {
   timedOut: unsure("The request was sent and no reply arrived."),
 } as const;
 
+/** Ways an authorization or token endpoint refuses that no retry can mend. */
+const requestRejected = terminal(
+  "request-rejected",
+  "The provider refused the request itself: its scope, response type or grant type.",
+);
+
+const registrationRejected = blocked(
+  "The provider refused the client's metadata, such as its redirect address.",
+);
+
+const clientRejected = invalidates(
+  ["client"],
+  "The provider no longer knows the client.",
+);
+
+/**
+ * The ending the clock records for a request nobody answered. It says nothing
+ * about a code or a link: only the provider can say that one is gone.
+ */
+const unanswered = {
+  unanswered: retry("Nobody answered while the request was open."),
+} as const;
+
+const minutes = (count: number): number => count * 60_000;
+
+/** The server keeps the state of a browser hand-off for ten minutes. */
+const handOffExpires = { after: minutes(10), outcome: "abandoned" } as const;
+
+/** The server keeps an emailed verification for fifteen minutes. */
+const emailExpires = { after: minutes(15), outcome: "unanswered" } as const;
+
+/** auth.md gives a user code ten minutes at most. */
+const authMdCodeExpires = {
+  after: minutes(10),
+  outcome: "unanswered",
+} as const;
+
 const cancel = {
   id: "cancel",
   label: "Not now",
@@ -53,6 +91,7 @@ function suppliedCredential<const Id extends string>(spec: {
   readonly title: string;
   readonly ask: string;
   readonly fields: readonly InterfaceField[];
+  readonly value: StandardSchema<Readonly<Record<string, string>>>;
 }) {
   return defineCeremony({
     id: spec.id,
@@ -60,13 +99,13 @@ function suppliedCredential<const Id extends string>(spec: {
     facts: {
       entered: fact({
         description: "The person entered the secret.",
-        value: of<Readonly<Record<string, string>>>(fields),
+        value: of<Readonly<Record<string, string>>>(spec.value),
         volatile: true,
         secret: true,
       }),
       credential: fact({
         description: "Ceremony holds a secret the provider accepts.",
-        value: of<Readonly<Record<string, string>>>(fields),
+        value: of<Readonly<Record<string, string>>>(spec.value),
         volatile: true,
         observable: true,
         secret: true,
@@ -110,6 +149,10 @@ function suppliedCredential<const Id extends string>(spec: {
             ["entered"],
             "The provider refused the secret.",
           ),
+          notAllowed: terminal(
+            "not-permitted",
+            "The provider accepted the secret and refuses its holder.",
+          ),
           ...network,
         },
       }),
@@ -123,6 +166,7 @@ export const apiKey = suppliedCredential({
   title: "Connect with an API key",
   ask: "Paste a key for this service. It is stored encrypted and never shown again.",
   fields: [{ name: "key", label: "API key", kind: "secret" }],
+  value: fields,
 });
 
 export const httpBasic = suppliedCredential({
@@ -133,6 +177,12 @@ export const httpBasic = suppliedCredential({
     { name: "username", label: "Username", kind: "text" },
     { name: "password", label: "Password", kind: "secret" },
   ],
+  // The first colon ends the user-id (RFC 7617, section 2), so one inside it
+  // would move the rest of the name into the password.
+  value: fields.refine(
+    ({ username }) => username !== undefined && !username.includes(":"),
+    "The username cannot contain a colon.",
+  ),
 });
 
 const oauthFacts = {
@@ -168,6 +218,7 @@ const registerClient = operator({
   outcomes: {
     registered: established("The provider issued a client id."),
     unsupported: blocked("The provider has no dynamic client registration."),
+    registrationRejected,
     ...network,
     ...lostReply,
   },
@@ -185,10 +236,8 @@ const refresh = operator({
       ["refreshToken"],
       "The refresh token was revoked, expired or already rotated.",
     ),
-    clientRejected: invalidates(
-      ["client"],
-      "The provider no longer knows the client.",
-    ),
+    clientRejected,
+    requestRejected,
     ...network,
     ...lostReply,
   },
@@ -227,12 +276,12 @@ export const oauthAuthorizationCode = defineCeremony({
         stateMismatch: retry(
           "The return did not carry the state that was sent.",
         ),
-        clientRejected: invalidates(
-          ["client"],
-          "The provider no longer knows the client.",
-        ),
+        clientRejected,
+        requestRejected,
         abandoned: retry("The hand-off expired before the person came back."),
+        unavailable: retry("The provider could not handle the request now."),
       },
+      expires: handOffExpires,
       interface: {
         title: "Approve access",
         body: "The provider will ask you to sign in and approve what this connection may do.",
@@ -261,10 +310,8 @@ export const oauthAuthorizationCode = defineCeremony({
           ["authorizationCode"],
           "The code had expired or was already used.",
         ),
-        clientRejected: invalidates(
-          ["client"],
-          "The provider no longer knows the client.",
-        ),
+        clientRejected,
+        requestRejected,
         ...network,
         ...lostReply,
       },
@@ -273,44 +320,80 @@ export const oauthAuthorizationCode = defineCeremony({
   goal: ["accessToken"],
 });
 
+const deviceGrant = fact({
+  description: "The provider issued a device code and a code to show.",
+  value: of<{
+    readonly userCode: string;
+    readonly verificationUri: string;
+  }>(z.object({ userCode: text, verificationUri: z.url() })),
+  requires: ["client"],
+  volatile: true,
+  // Shown as the address and the code. RFC 8628 asks for both to be short
+  // enough to type; it sets no limit, so a host refuses a longer pair.
+  longest: 160,
+});
+
+const startDevice = operator({
+  description: "Ask the provider for a device code.",
+  establishes: ["deviceGrant"],
+  requires: ["client"],
+  actor: "machine",
+  idempotent: true,
+  outcomes: {
+    started: established("The provider issued a device code."),
+    unsupported: blocked("The provider has no device authorization."),
+    clientRejected,
+    requestRejected,
+    ...network,
+  },
+});
+
+/** Every way waiting for a device approval ends (RFC 8628, section 3.5). */
+const deviceApproval = {
+  approved: established("The person approved and the tokens arrived."),
+  declined: terminal("declined", "The person refused the request."),
+  expired: invalidates(
+    ["deviceGrant"],
+    "The provider says the code has expired.",
+  ),
+  clientRejected,
+  requestRejected,
+  ...unanswered,
+} as const;
+
+const deviceInterface = {
+  title: "Enter this code on another device",
+  body: "Open the address shown on any device and enter the code.",
+  shows: ["deviceGrant"],
+  actions: [
+    {
+      id: "done",
+      label: "I've entered the code",
+      outcome: "approved",
+      emphasis: "primary",
+    },
+    cancel,
+  ],
+} as const;
+
+/**
+ * RFC 8628 has no fixed lifetime for a device code; its example gives 1800
+ * seconds. A provider that gives less says so when it is polled.
+ */
+const deviceExpires = { after: minutes(30), outcome: "unanswered" } as const;
+
 /** OAuth 2.0 device authorization grant: approve on another device. */
 export const oauthDevice = defineCeremony({
   id: "oauth-device",
   title: "Sign in on another device",
   facts: {
     ...oauthFacts,
-    deviceGrant: fact({
-      description: "The provider issued a device code and a code to show.",
-      value: of<{
-        readonly userCode: string;
-        readonly verificationUri: string;
-      }>(z.object({ userCode: text, verificationUri: z.url() })),
-      requires: ["client"],
-      volatile: true,
-      // Shown as the address and the code. RFC 8628 asks for both to be short
-      // enough to type; it sets no limit, so a host refuses a longer pair.
-      longest: 160,
-    }),
+    deviceGrant,
   },
   operators: {
     registerClient,
     refresh,
-    startDevice: operator({
-      description: "Ask the provider for a device code.",
-      establishes: ["deviceGrant"],
-      requires: ["client"],
-      actor: "machine",
-      idempotent: true,
-      outcomes: {
-        started: established("The provider issued a device code."),
-        unsupported: blocked("The provider has no device authorization."),
-        clientRejected: invalidates(
-          ["client"],
-          "The provider no longer knows the client.",
-        ),
-        ...network,
-      },
-    }),
+    startDevice,
     approveOnDevice: operator({
       description:
         "Show the code, wait for the approval, and collect the tokens.",
@@ -318,31 +401,143 @@ export const oauthDevice = defineCeremony({
       requires: ["deviceGrant"],
       actor: "human",
       idempotent: true,
+      outcomes: deviceApproval,
+      interface: deviceInterface,
+      expires: deviceExpires,
+    }),
+  },
+  goal: ["accessToken"],
+});
+
+/** Ways binding a sign-in to one target can end, whoever chose the target. */
+const binding = {
+  bound: established("The connection is bound to one target."),
+  sessionEnded: invalidates(["signIn"], "The provider ended the sign-in."),
+  differentUser: terminal(
+    "identity-rejected",
+    "Someone other than the person this connection belongs to signed in.",
+  ),
+  ...network,
+} as const;
+
+/**
+ * Account sign-in with a choice after approval: approving signs the person in
+ * to everything they hold, and a connection is for one account, role or team.
+ * A sign-in with one permitted target binds without asking. Otherwise the
+ * person names one, and the provider's own list has to contain it.
+ */
+export const accountChoice = defineCeremony({
+  id: "account-choice",
+  title: "Sign in and choose an account",
+  facts: {
+    client: oauthFacts.client,
+    deviceGrant,
+    signIn: fact({
+      description:
+        "Ceremony holds the person's sign-in, which reaches everything they hold.",
+      value: of<{ readonly token: string; readonly expiresAt: string }>(
+        z.object({ token: text, expiresAt: z.iso.datetime({ offset: true }) }),
+      ),
+      volatile: true,
+      secret: true,
+    }),
+    targetChoice: fact({
+      description: "The person named the target this connection is for.",
+      value: of<string>(text),
+      // What can be chosen is what this sign-in reaches.
+      requires: ["signIn"],
+      volatile: true,
+    }),
+    boundAccess: fact({
+      description:
+        "The connection reaches one permitted target and holds the sign-in for it.",
+      value: of<{ readonly target: string }>(z.object({ target: text })),
+      volatile: true,
+      observable: true,
+    }),
+  },
+  operators: {
+    registerClient,
+    startDevice,
+    approveOnDevice: operator({
+      description:
+        "Show the code, wait for the approval, and keep the sign-in.",
+      establishes: ["signIn"],
+      requires: ["deviceGrant"],
+      actor: "human",
+      idempotent: true,
+      outcomes: deviceApproval,
+      interface: deviceInterface,
+      expires: deviceExpires,
+    }),
+    bindOnlyTarget: operator({
+      description:
+        "List what the person holds, keep what the binding permits, and bind it when one is left.",
+      establishes: ["boundAccess"],
+      requires: ["signIn"],
+      actor: "machine",
+      idempotent: true,
       outcomes: {
-        approved: established("The person approved and the tokens arrived."),
-        declined: terminal("declined", "The person refused the request."),
-        expired: invalidates(
-          ["deviceGrant"],
-          "The code expired before it was entered.",
+        ...binding,
+        choiceRequired: blocked(
+          "More than one target is permitted, or the list was cut off.",
+        ),
+        nothingPermitted: terminal(
+          "not-permitted",
+          "The person holds nothing this connection may be bound to.",
         ),
       },
+    }),
+    chooseTarget: operator({
+      description: "Ask which target the connection is for.",
+      establishes: ["targetChoice"],
+      requires: ["signIn"],
+      actor: "human",
+      idempotent: true,
+      outcomes: {
+        chosen: established("The person named a target."),
+        declined: terminal("declined", "The person chose not to continue."),
+        sessionEnded: invalidates(
+          ["signIn"],
+          "The provider ended the sign-in.",
+        ),
+        ...unanswered,
+      },
+      // The sign-in is held in custody while the choice is open.
+      expires: { after: minutes(10), outcome: "unanswered" },
       interface: {
-        title: "Enter this code on another device",
-        body: "Open the address shown on any device and enter the code.",
-        shows: ["deviceGrant"],
+        title: "Choose what to connect",
+        body: "You can reach more than one account. Enter the one this connection is for.",
+        fields: [{ name: "target", label: "Account or team", kind: "text" }],
         actions: [
           {
-            id: "done",
-            label: "I've entered the code",
-            outcome: "approved",
+            id: "choose",
+            label: "Connect",
+            outcome: "chosen",
             emphasis: "primary",
           },
           cancel,
         ],
       },
     }),
+    bindChosenTarget: operator({
+      description:
+        "Check the choice against the provider's list and the binding, and bind it.",
+      establishes: ["boundAccess"],
+      requires: ["targetChoice", "signIn"],
+      consumes: ["targetChoice"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        ...binding,
+        choiceRefused: invalidates(
+          ["targetChoice"],
+          "The provider does not list the target, or the binding does not permit it.",
+        ),
+      },
+    }),
   },
-  goal: ["accessToken"],
+  goal: ["boundAccess"],
 });
 
 /** OAuth 2.0 client credentials: no person involved. */
@@ -376,6 +571,7 @@ export const oauthClientCredentials = defineCeremony({
           ["clientSecret"],
           "The provider refused the client's secret.",
         ),
+        requestRejected,
         ...network,
       },
     }),
@@ -412,10 +608,15 @@ export const oauthTokenExchange = defineCeremony({
           ["subjectToken"],
           "The subject token was expired or not acceptable.",
         ),
+        clientRejected: terminal(
+          "client-rejected",
+          "The provider refused the client that asks for the exchange.",
+        ),
         notAllowed: terminal(
           "not-permitted",
           "Policy does not allow this exchange.",
         ),
+        requestRejected,
         ...network,
       },
     }),
@@ -505,6 +706,13 @@ export const passwordSignIn = defineCeremony({
           "locked-out",
           "The provider locked the account against further attempts.",
         ),
+        humanChallenge: terminal(
+          "human-challenge",
+          "The provider asks for proof that a person is signing in.",
+        ),
+        passkeyRequired: blocked(
+          "The provider takes only a passkey for this account.",
+        ),
         ...network,
       },
     }),
@@ -537,7 +745,10 @@ export const passwordSignIn = defineCeremony({
           ["primary"],
           "The sign-in attempt expired.",
         ),
+        ...unanswered,
       },
+      // The provider holds a half-finished sign-in open only for a short time.
+      expires: { after: minutes(10), outcome: "unanswered" },
       interface: {
         title: "Enter your code",
         body: "Open your authenticator and enter the current code.",
@@ -570,6 +781,10 @@ export const passwordSignIn = defineCeremony({
         attemptExpired: invalidates(
           ["primary"],
           "The sign-in attempt expired.",
+        ),
+        lockedOut: terminal(
+          "locked-out",
+          "The provider refuses more codes after too many wrong ones.",
         ),
         ...network,
       },
@@ -633,8 +848,11 @@ export const magicLink = defineCeremony({
         opened: established("The person opened the link."),
         declined: terminal("declined", "The person chose not to continue."),
         notDelivered: blocked("The provider could not send to that address."),
+        resendLimited: blocked("The provider sends no more links for now."),
         expired: retry("The link expired before it was opened."),
+        ...unanswered,
       },
+      expires: emailExpires,
       interface: {
         title: "Check your email",
         body: "Open the link we sent. This page continues on its own.",
@@ -718,8 +936,15 @@ export const passkey = defineCeremony({
         signed: established("The device signed the challenge."),
         declined: terminal("declined", "The person dismissed the prompt."),
         noAuthenticator: blocked("This device has no passkey for the account."),
+        originRejected: terminal(
+          "origin-rejected",
+          "The passkey does not belong to the address this page has.",
+        ),
         challengeExpired: invalidates(["challenge"], "The challenge expired."),
+        ...unanswered,
       },
+      // Web Authentication Level 3, section 15.1, recommends 300000 ms.
+      expires: { after: minutes(5), outcome: "unanswered" },
       interface: {
         title: "Use your passkey",
         body: "Your device will ask for your fingerprint, face or screen lock.",
@@ -796,8 +1021,14 @@ export const federatedSignIn = defineCeremony({
           "not-permitted",
           "The provider says this person may not use the application.",
         ),
+        authenticationFailed: retry(
+          "The provider could not authenticate the person.",
+        ),
+        requestRejected,
         abandoned: retry("The hand-off expired before the person came back."),
+        unavailable: retry("The provider could not handle the request now."),
       },
+      expires: handOffExpires,
       interface: {
         title: "Sign in with your organization",
         body: "You will sign in where you normally do and come straight back.",
@@ -830,6 +1061,10 @@ export const federatedSignIn = defineCeremony({
         untrusted: terminal(
           "identity-rejected",
           "The assertion is not signed by the configured provider.",
+        ),
+        audienceMismatch: terminal(
+          "identity-rejected",
+          "The assertion is meant for another audience or recipient.",
         ),
         ...network,
         ...lostReply,
@@ -876,22 +1111,20 @@ export const mutualTls = defineCeremony({
           ["certificate"],
           "The certificate was expired, revoked or unknown.",
         ),
+        serverUntrusted: terminal(
+          "identity-rejected",
+          "This side does not trust the certificate the server presented.",
+        ),
+        notAllowed: terminal(
+          "not-permitted",
+          "The provider accepted the certificate and refuses its holder.",
+        ),
         ...network,
       },
     }),
   },
   goal: ["channel"],
 });
-
-/** Ways an authorization or token endpoint refuses that no retry can mend. */
-const requestRejected = terminal(
-  "request-rejected",
-  "The provider refused the request itself: its scope, response type or grant type.",
-);
-
-const registrationRejected = blocked(
-  "The provider refused the client's metadata, such as its redirect address.",
-);
 
 /**
  * OpenID Connect sign-in: authorization code with PKCE and a nonce, ended by
@@ -1007,14 +1240,12 @@ export const openidConnect = defineCeremony({
           "identity-rejected",
           "The return names a different issuer from the one asked.",
         ),
-        clientRejected: invalidates(
-          ["client"],
-          "The provider no longer knows the client.",
-        ),
+        clientRejected,
         requestRejected,
         abandoned: retry("The hand-off expired before the person came back."),
         unavailable: retry("The provider could not handle the request now."),
       },
+      expires: handOffExpires,
       interface: {
         title: "Sign in with the provider",
         body: "You will sign in on the provider's page and come straight back.",
@@ -1043,10 +1274,7 @@ export const openidConnect = defineCeremony({
           ["authorizationCode"],
           "The code had expired or was already used.",
         ),
-        clientRejected: invalidates(
-          ["client"],
-          "The provider no longer knows the client.",
-        ),
+        clientRejected,
         requestRejected,
         ...network,
         ...lostReply,
@@ -1143,6 +1371,51 @@ const authMdAccess = (description: string) =>
     secret: true,
   });
 
+/** What a service issues once a person stands behind the registration. */
+const claimedFacts = {
+  claimedAssertion: fact({
+    description:
+      "Ceremony holds the assertion the service signed after a person approved.",
+    value: of<string>(text),
+    volatile: true,
+    secret: true,
+  }),
+  claimedAccess: authMdAccess(
+    "Ceremony holds an unexpired token with the scopes of a claimed registration.",
+  ),
+} as const;
+
+const exchangeClaimedAssertion = operator({
+  description: "Trade the claimed assertion for a new access token.",
+  establishes: ["claimedAccess"],
+  requires: ["claimedAssertion"],
+  actor: "machine",
+  idempotent: true,
+  outcomes: {
+    issued: established("The service issued an access token."),
+    assertionRejected: invalidates(
+      ["claimedAssertion"],
+      "The assertion expired, or its registration was revoked.",
+    ),
+    ...network,
+  },
+});
+
+/** The code a person enters at the service, and where they enter it. */
+const authMdCode = (requires: readonly string[]) =>
+  fact({
+    description: "The service issued a code to show and an address to open.",
+    value: of<{
+      readonly userCode: string;
+      readonly verificationUri: string;
+    }>(z.object({ userCode: text, verificationUri: z.url() })),
+    requires,
+    volatile: true,
+    // The address carries a claim attempt token in its query. auth.md sets
+    // no limit, so a host refuses a longer pair.
+    longest: 240,
+  });
+
 /**
  * auth.md anonymous start: the agent registers itself and trades the signed
  * assertion for access. There is no refresh token; the same assertion is
@@ -1192,28 +1465,8 @@ export const authMdClaim = defineCeremony({
       description: "The person said which account will claim the registration.",
       value: of<string>(z.email()),
     }),
-    claimAttempt: fact({
-      description: "The service issued a code to show and an address to open.",
-      value: of<{
-        readonly userCode: string;
-        readonly verificationUri: string;
-      }>(z.object({ userCode: text, verificationUri: z.url() })),
-      requires: ["claimToken", "email"],
-      volatile: true,
-      // The address carries a claim attempt token in its query. auth.md sets
-      // no limit, so a host refuses a longer pair.
-      longest: 240,
-    }),
-    claimedAssertion: fact({
-      description:
-        "Ceremony holds the assertion the service signed after the claim.",
-      value: of<string>(text),
-      volatile: true,
-      secret: true,
-    }),
-    claimedAccess: authMdAccess(
-      "Ceremony holds an unexpired token with the scopes of a claimed registration.",
-    ),
+    claimAttempt: authMdCode(["claimToken", "email"]),
+    ...claimedFacts,
   },
   operators: {
     registerAgent,
@@ -1275,13 +1528,15 @@ export const authMdClaim = defineCeremony({
         declined: terminal("declined", "The person chose not to claim it."),
         codeExpired: invalidates(
           ["claimAttempt"],
-          "The code expired before it was entered.",
+          "The service says the code has expired.",
         ),
         claimExpired: invalidates(
           ["claimToken"],
           "The registration expired before it was claimed.",
         ),
+        ...unanswered,
       },
+      expires: authMdCodeExpires,
       interface: {
         title: "Approve in your account",
         body: "Open the address shown, sign in, and enter the code there.",
@@ -1297,84 +1552,49 @@ export const authMdClaim = defineCeremony({
         ],
       },
     }),
-    exchangeClaimedAssertion: operator({
-      description: "Trade the claimed assertion for a new access token.",
-      establishes: ["claimedAccess"],
-      requires: ["claimedAssertion"],
-      actor: "machine",
-      idempotent: true,
-      outcomes: {
-        issued: established("The service issued an access token."),
-        assertionRejected: invalidates(
-          ["claimedAssertion"],
-          "The assertion expired, or its registration was revoked.",
-        ),
-        ...network,
-      },
-    }),
+    exchangeClaimedAssertion,
   },
   goal: ["claimedAccess"],
 });
 
-/** A new account at the provider, confirmed by a code sent to the person. */
-export const accountRegistration = defineCeremony({
-  id: "account-registration",
-  title: "Create an account",
+/**
+ * auth.md service_auth: the service gives nothing before a person approves, so
+ * the first credential comes from the approval. The code and the claim token
+ * arrive together; a new code is a new request.
+ */
+export const authMdServiceAuth = defineCeremony({
+  id: "auth-md-service-auth",
+  title: "Ask for access to an account",
   facts: {
-    details: fact({
-      description: "The person entered the details of the new account.",
-      value: of<{ readonly address: string; readonly password: string }>(
-        z.object({ address: text, password: text }),
-      ),
-      volatile: true,
-      secret: true,
-    }),
-    pendingAccount: fact({
-      description:
-        "The provider created the account and waits for its address to be confirmed.",
-      value: of<{ readonly registrationId: string }>(
-        z.object({ registrationId: text }),
-      ),
+    // Unlike in `authMdClaim`, the address can be lost: one the service refuses
+    // is asked for again.
+    email: fact({
+      description: "The person said whose account the access is for.",
+      value: of<string>(z.email()),
       volatile: true,
     }),
-    confirmationCode: fact({
-      description: "The person entered the code the provider sent.",
-      value: of<string>(text),
-      requires: ["pendingAccount"],
-      volatile: true,
-      secret: true,
-    }),
-    account: fact({
-      description: "The provider has a confirmed account for the person.",
-      value: of<{ readonly accountId: string }>(z.object({ accountId: text })),
-      volatile: true,
-      observable: true,
-    }),
+    claimToken: authMdFacts.claimToken,
+    accessAttempt: authMdCode(["claimToken", "email"]),
+    ...claimedFacts,
   },
   operators: {
-    enterDetails: operator({
-      description: "Ask for the details of the new account.",
-      establishes: ["details"],
+    askEmail: operator({
+      description: "Ask whose account the access is for.",
+      establishes: ["email"],
       actor: "human",
       idempotent: true,
       outcomes: {
-        entered: established("The person submitted the form."),
-        declined: terminal(
-          "declined",
-          "The person chose not to create an account.",
-        ),
+        entered: established("The person gave an address."),
+        declined: terminal("declined", "The person chose not to ask."),
       },
       interface: {
-        title: "Create your account",
-        body: "The provider will send a code to this address to confirm it.",
-        fields: [
-          { name: "address", label: "Email", kind: "text" },
-          { name: "password", label: "New password", kind: "secret" },
-        ],
+        title: "Connect your account",
+        body: "Enter the email of your account at this service. You approve the access there.",
+        fields: [{ name: "email", label: "Email", kind: "text" }],
         actions: [
           {
             id: "submit",
-            label: "Create account",
+            label: "Continue",
             outcome: "entered",
             emphasis: "primary",
           },
@@ -1382,45 +1602,362 @@ export const accountRegistration = defineCeremony({
         ],
       },
     }),
-    createAccount: operator({
-      description: "Send the details to the provider's registration.",
-      establishes: ["pendingAccount"],
-      requires: ["details"],
-      consumes: ["details"],
+    requestAccess: operator({
+      description:
+        "Register with the address as a hint, and get a code for the person to approve.",
+      establishes: ["claimToken", "accessAttempt"],
+      requires: ["email"],
       actor: "machine",
       idempotent: false,
       outcomes: {
-        created: established(
-          "The provider created the account and sent a code.",
+        requested: established(
+          "The service issued a claim token, a code and an address.",
         ),
-        detailsRejected: invalidates(
-          ["details"],
-          "The provider refused the address or the password.",
-        ),
-        accountExists: terminal(
-          "account-exists",
-          "An account already uses this address.",
-        ),
-        humanChallenge: terminal(
-          "human-challenge",
-          "The provider asks for proof that a person is registering.",
-        ),
-        registrationClosed: terminal(
-          "not-permitted",
-          "The provider does not let this person register.",
-        ),
-        consentRequired: terminal(
-          "consent-required",
-          "The provider has terms that only the person can accept.",
-        ),
-        choiceRequired: terminal(
-          "choice-required",
-          "The provider asks for a choice, such as a region, that only the person can make.",
+        unsupported: blocked("The service takes no service_auth registration."),
+        emailRejected: invalidates(
+          ["email"],
+          "The service cannot use this address.",
         ),
         ...network,
         ...lostReply,
       },
     }),
+    approveAccess: operator({
+      description:
+        "Show the code, wait for the approval, and collect the first credential.",
+      establishes: ["claimedAssertion", "claimedAccess"],
+      requires: ["accessAttempt"],
+      actor: "human",
+      idempotent: true,
+      outcomes: {
+        approved: established("The person approved and the tokens arrived."),
+        declined: terminal("declined", "The person refused the request."),
+        identityMismatch: terminal(
+          "identity-rejected",
+          "Someone other than the account's owner tried to approve.",
+        ),
+        codeExpired: invalidates(
+          ["accessAttempt"],
+          "The service says the code has expired.",
+        ),
+        claimExpired: invalidates(
+          ["claimToken"],
+          "The registration expired before it was approved.",
+        ),
+        ...unanswered,
+      },
+      expires: authMdCodeExpires,
+      interface: {
+        title: "Approve in your account",
+        body: "Open the address shown, sign in, and enter the code there.",
+        shows: ["accessAttempt"],
+        actions: [
+          {
+            id: "done",
+            label: "I've entered the code",
+            outcome: "approved",
+            emphasis: "primary",
+          },
+          cancel,
+        ],
+      },
+    }),
+    exchangeClaimedAssertion,
+  },
+  goal: ["claimedAccess"],
+});
+
+/** Every way a service refuses an assertion another agent issuer signed. */
+const identityRefusals = {
+  unsupported: blocked("The service takes no identity assertions."),
+  issuerUntrusted: terminal(
+    "issuer-untrusted",
+    "The service does not trust the issuer of the assertion.",
+  ),
+  proofInvalid: terminal(
+    "identity-rejected",
+    "The assertion's signature, audience or client is wrong.",
+  ),
+  assertionRejected: invalidates(
+    ["agentAssertion"],
+    "The assertion expired or was used before.",
+  ),
+  contactUnverified: terminal(
+    "contact-unverified",
+    "The assertion carries no verified address for the person.",
+  ),
+  loginRequired: terminal(
+    "reauthentication-required",
+    "The person has to sign in to the agent's issuer again first.",
+  ),
+  ...network,
+} as const;
+
+/**
+ * auth.md identity assertion: an issuer the service trusts says who the agent
+ * acts for. A service that knows the person signs its own assertion at once.
+ * One that has to link the person to an account first answers with a code to
+ * approve, so that way is planned only when the short one is blocked.
+ */
+export const authMdIdentityAssertion = defineCeremony({
+  id: "auth-md-identity-assertion",
+  title: "Connect as you",
+  facts: {
+    identityConsent: fact({
+      description: "The person agreed to be named to the service.",
+      value: of<true>(z.literal(true)),
+    }),
+    agentAssertion: fact({
+      description:
+        "Ceremony holds an unexpired assertion of the person's identity, made for this service.",
+      value: of<string>(text),
+      volatile: true,
+      secret: true,
+    }),
+    claimToken: authMdFacts.claimToken,
+    linkAttempt: authMdCode(["claimToken"]),
+    ...claimedFacts,
+  },
+  operators: {
+    confirmIdentity: operator({
+      description: "Ask whether the service may be told who the person is.",
+      establishes: ["identityConsent"],
+      actor: "human",
+      idempotent: true,
+      outcomes: {
+        confirmed: established("The person agreed."),
+        declined: terminal("declined", "The person chose not to be named."),
+      },
+      interface: {
+        title: "Share who you are",
+        body: "The service will be told your name and email so it can find your account.",
+        actions: [
+          {
+            id: "confirm",
+            label: "Share and continue",
+            outcome: "confirmed",
+            emphasis: "primary",
+          },
+          cancel,
+        ],
+      },
+    }),
+    obtainAssertion: operator({
+      description:
+        "Ask the agent's issuer to sign who the person is, for this service.",
+      establishes: ["agentAssertion"],
+      requires: ["identityConsent"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        issued: established("The issuer signed an assertion."),
+        unsupported: blocked("The issuer signs no identity assertions."),
+        notAllowed: terminal(
+          "not-permitted",
+          "The issuer does not name this person to this service.",
+        ),
+        ...network,
+      },
+    }),
+    registerIdentity: operator({
+      description: "Register with the service by presenting the assertion.",
+      establishes: ["claimedAssertion"],
+      requires: ["agentAssertion"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        registered: established(
+          "The service knows the person and signed an assertion of its own.",
+        ),
+        interactionRequired: blocked(
+          "The service wants the person to approve the link to their account.",
+        ),
+        ...identityRefusals,
+      },
+    }),
+    startLink: operator({
+      description:
+        "Present the assertion and keep the code the service answers with.",
+      establishes: ["claimToken", "linkAttempt"],
+      requires: ["agentAssertion"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        started: established(
+          "The service issued a claim token, a code and an address.",
+        ),
+        ...identityRefusals,
+      },
+    }),
+    approveLink: operator({
+      description:
+        "Show the code, wait for the approval, and collect the tokens.",
+      establishes: ["claimedAssertion", "claimedAccess"],
+      requires: ["linkAttempt"],
+      actor: "human",
+      idempotent: true,
+      outcomes: {
+        approved: established("The person approved and the tokens arrived."),
+        declined: terminal("declined", "The person refused the link."),
+        codeExpired: invalidates(
+          ["linkAttempt"],
+          "The service says the code has expired.",
+        ),
+        claimExpired: invalidates(
+          ["claimToken"],
+          "The registration expired before it was approved.",
+        ),
+        ...unanswered,
+      },
+      expires: authMdCodeExpires,
+      interface: {
+        title: "Link your account",
+        body: "Open the address shown, sign in, and enter the code there.",
+        shows: ["linkAttempt"],
+        actions: [
+          {
+            id: "done",
+            label: "I've entered the code",
+            outcome: "approved",
+            emphasis: "primary",
+          },
+          cancel,
+        ],
+      },
+    }),
+    exchangeClaimedAssertion,
+  },
+  goal: ["claimedAccess"],
+});
+
+const details = fact({
+  description: "The person entered the details of the new account.",
+  value: of<{ readonly address: string; readonly password: string }>(
+    z.object({ address: text, password: text }),
+  ),
+  volatile: true,
+  secret: true,
+});
+
+const pendingAccount = fact({
+  description:
+    "The provider created the account and waits for its address to be confirmed.",
+  value: of<{ readonly registrationId: string }>(
+    z.object({ registrationId: text }),
+  ),
+  volatile: true,
+});
+
+const registeredAccount = (description: string) =>
+  fact({
+    description,
+    value: of<{ readonly accountId: string }>(z.object({ accountId: text })),
+    volatile: true,
+    observable: true,
+  });
+
+/** The form for a new account. `body` says what happens to the address. */
+const enterDetails = (body: string) =>
+  operator({
+    description: "Ask for the details of the new account.",
+    establishes: ["details"],
+    actor: "human",
+    idempotent: true,
+    outcomes: {
+      entered: established("The person submitted the form."),
+      declined: terminal(
+        "declined",
+        "The person chose not to create an account.",
+      ),
+    },
+    interface: {
+      title: "Create your account",
+      body,
+      fields: [
+        { name: "address", label: "Email", kind: "text" },
+        { name: "password", label: "New password", kind: "secret" },
+      ],
+      actions: [
+        {
+          id: "submit",
+          label: "Create account",
+          outcome: "entered",
+          emphasis: "primary",
+        },
+        cancel,
+      ],
+    },
+  });
+
+/** Sends the details. `makes` is the account, or one still to be confirmed. */
+const createAccount = <const Makes extends string>(
+  makes: Makes,
+  created: string,
+) =>
+  operator({
+    description: "Send the details to the provider's registration.",
+    establishes: [makes],
+    requires: ["details"],
+    consumes: ["details"],
+    actor: "machine",
+    idempotent: false,
+    outcomes: {
+      created: established(created),
+      detailsRejected: invalidates(
+        ["details"],
+        "The provider refused the address or the password.",
+      ),
+      accountExists: terminal(
+        "account-exists",
+        "An account already uses this address.",
+      ),
+      humanChallenge: terminal(
+        "human-challenge",
+        "The provider asks for proof that a person is registering.",
+      ),
+      registrationClosed: terminal(
+        "not-permitted",
+        "The provider does not let this person register.",
+      ),
+      consentRequired: terminal(
+        "consent-required",
+        "The provider has terms that only the person can accept.",
+      ),
+      choiceRequired: terminal(
+        "choice-required",
+        "The provider asks for a choice, such as a region, that only the person can make.",
+      ),
+      ...network,
+      ...lostReply,
+    },
+  });
+
+/** A new account at the provider, confirmed by a code sent to the person. */
+export const accountRegistration = defineCeremony({
+  id: "account-registration",
+  title: "Create an account",
+  facts: {
+    details,
+    pendingAccount,
+    confirmationCode: fact({
+      description: "The person entered the code the provider sent.",
+      value: of<string>(text),
+      requires: ["pendingAccount"],
+      volatile: true,
+      secret: true,
+    }),
+    account: registeredAccount(
+      "The provider has a confirmed account for the person.",
+    ),
+  },
+  operators: {
+    enterDetails: enterDetails(
+      "The provider will send a code to this address to confirm it.",
+    ),
+    createAccount: createAccount(
+      "pendingAccount",
+      "The provider created the account and sent a code.",
+    ),
     enterConfirmationCode: operator({
       description: "Ask for the code the provider sent.",
       establishes: ["confirmationCode"],
@@ -1431,12 +1968,15 @@ export const accountRegistration = defineCeremony({
         entered: established("The person submitted a code."),
         declined: terminal("declined", "The person chose not to continue."),
         resent: retry("The person asked for another code."),
+        resendLimited: blocked("The provider sends no more codes for now."),
         notDelivered: blocked("The provider could not send to that address."),
         registrationExpired: invalidates(
           ["pendingAccount"],
           "The registration expired before it was confirmed.",
         ),
+        ...unanswered,
       },
+      expires: emailExpires,
       interface: {
         title: "Confirm your address",
         body: "Enter the code the provider sent you.",
@@ -1478,6 +2018,117 @@ export const accountRegistration = defineCeremony({
         ...network,
       },
     }),
+  },
+  goal: ["account"],
+});
+
+/**
+ * A new account at the provider, confirmed by a link in a message. The link
+ * opens on the provider's page, which tells this run nothing, so the person
+ * says they opened it and the provider is asked whether the account is
+ * confirmed.
+ */
+export const accountRegistrationByLink = defineCeremony({
+  id: "account-registration-by-link",
+  title: "Create an account and confirm it by link",
+  facts: {
+    details,
+    pendingAccount,
+    linkFollowed: fact({
+      description: "The person said they opened the link the provider sent.",
+      value: of<true>(z.literal(true)),
+      requires: ["pendingAccount"],
+      volatile: true,
+    }),
+    account: registeredAccount(
+      "The provider has a confirmed account for the person.",
+    ),
+  },
+  operators: {
+    enterDetails: enterDetails(
+      "The provider will send a link to this address to confirm it.",
+    ),
+    createAccount: createAccount(
+      "pendingAccount",
+      "The provider created the account and sent a link.",
+    ),
+    followConfirmationLink: operator({
+      description: "Wait for the person to open the link the provider sent.",
+      establishes: ["linkFollowed"],
+      requires: ["pendingAccount"],
+      actor: "human",
+      idempotent: true,
+      outcomes: {
+        followed: established("The person said they opened the link."),
+        declined: terminal("declined", "The person chose not to continue."),
+        resent: retry("The person asked for another link."),
+        resendLimited: blocked("The provider sends no more links for now."),
+        notDelivered: blocked("The provider could not send to that address."),
+        registrationExpired: invalidates(
+          ["pendingAccount"],
+          "The registration expired before it was confirmed.",
+        ),
+        ...unanswered,
+      },
+      expires: emailExpires,
+      interface: {
+        title: "Confirm your address",
+        body: "Open the link the provider sent you, then come back here.",
+        actions: [
+          {
+            id: "followed",
+            label: "I opened the link",
+            outcome: "followed",
+            emphasis: "primary",
+          },
+          {
+            id: "resend",
+            label: "Send another link",
+            outcome: "resent",
+            emphasis: "secondary",
+          },
+          cancel,
+        ],
+      },
+    }),
+    readAccount: operator({
+      description: "Ask the provider whether the account is confirmed.",
+      establishes: ["account"],
+      requires: ["linkFollowed", "pendingAccount"],
+      consumes: ["linkFollowed"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        confirmed: established("The provider says the account is confirmed."),
+        notConfirmed: invalidates(
+          ["linkFollowed"],
+          "The provider still waits for the address to be confirmed.",
+        ),
+        registrationExpired: invalidates(
+          ["pendingAccount"],
+          "The registration expired before it was confirmed.",
+        ),
+        ...network,
+      },
+    }),
+  },
+  goal: ["account"],
+});
+
+/** A new account at a provider that does not confirm the address. */
+export const accountRegistrationUnconfirmed = defineCeremony({
+  id: "account-registration-unconfirmed",
+  title: "Create an account without confirming the address",
+  facts: {
+    details,
+    account: registeredAccount("The provider has an account for the person."),
+  },
+  operators: {
+    enterDetails: enterDetails("The account can be used as soon as it exists."),
+    createAccount: createAccount(
+      "account",
+      "The provider created the account and it can be used.",
+    ),
   },
   goal: ["account"],
 });
@@ -1554,7 +2205,10 @@ export const totpEnrolment = defineCeremony({
           ["sharedSecret"],
           "The key expired before it was confirmed.",
         ),
+        ...unanswered,
       },
+      // The provider keeps a key that is not active only for a short time.
+      expires: { after: minutes(10), outcome: "unanswered" },
       // The key is secret, so `shows` cannot name it. The host draws it beside
       // this interface, where only the person sees it.
       interface: {
@@ -1811,6 +2465,7 @@ export const mcpAuthorization = defineCeremony({
           "The authorization server could not handle the request now.",
         ),
       },
+      expires: handOffExpires,
       interface: {
         title: "Approve access",
         body: "You will sign in and approve what this connection may do on the server.",
@@ -1905,7 +2560,7 @@ export const mcpAuthorization = defineCeremony({
 });
 
 const signingKey = fact({
-  description: "The host configured a key to sign requests with.",
+  description: "The host configured a key to sign with.",
   value: of<{ readonly keyId: string }>(z.object({ keyId: text })),
   observable: true,
   discoverable: true,
@@ -1918,6 +2573,71 @@ const keyUnusable = invalidates(
   ["signingKey"],
   "The key is missing, expired or not fit for the algorithm.",
 );
+
+/**
+ * JWT assertion grant (RFC 7523, section 2.1): the host signs a short-lived
+ * statement of who it acts as and trades it for a token. A new token needs a
+ * new assertion; there is no refresh token.
+ */
+export const jwtAssertion = defineCeremony({
+  id: "jwt-assertion",
+  title: "Authenticate with a signed assertion",
+  facts: {
+    signingKey,
+    assertion: fact({
+      description: "Ceremony holds an unexpired, unused assertion.",
+      value: of<string>(text),
+      requires: ["signingKey"],
+      volatile: true,
+      secret: true,
+    }),
+    accessToken: oauthFacts.accessToken,
+  },
+  operators: {
+    signAssertion: operator({
+      description:
+        "Sign an assertion naming the issuer, the subject, the token endpoint and an expiry.",
+      establishes: ["assertion"],
+      requires: ["signingKey"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        signed: established("The assertion is ready to send."),
+        keyUnusable,
+      },
+    }),
+    exchangeAssertion: operator({
+      description: "Ask the token endpoint for a token for the assertion.",
+      establishes: ["accessToken"],
+      requires: ["assertion"],
+      consumes: ["assertion"],
+      actor: "machine",
+      idempotent: true,
+      outcomes: {
+        issued: established("The provider issued a token."),
+        assertionRejected: invalidates(
+          ["assertion"],
+          "The assertion was expired, used before or not acceptable.",
+        ),
+        keyRejected: invalidates(
+          ["signingKey"],
+          "The provider does not know the key or no longer trusts it.",
+        ),
+        clientRejected: terminal(
+          "client-rejected",
+          "The provider refused the client that presents the assertion.",
+        ),
+        notAllowed: terminal(
+          "not-permitted",
+          "The subject may not have the token that was asked for.",
+        ),
+        requestRejected,
+        ...network,
+      },
+    }),
+  },
+  goal: ["accessToken"],
+});
 
 /** HTTP message signatures (RFC 9421): each request proves the key it names. */
 export const requestSigning = defineCeremony({
@@ -2181,15 +2901,21 @@ export const catalog = {
   oauthDevice,
   oauthClientCredentials,
   oauthTokenExchange,
+  jwtAssertion,
   passwordSignIn,
   magicLink,
   passkey,
   federatedSignIn,
   mutualTls,
   openidConnect,
+  accountChoice,
   authMdAnonymous,
   authMdClaim,
+  authMdServiceAuth,
+  authMdIdentityAssertion,
   accountRegistration,
+  accountRegistrationByLink,
+  accountRegistrationUnconfirmed,
   totpEnrolment,
   mcpAuthorization,
   requestSigning,

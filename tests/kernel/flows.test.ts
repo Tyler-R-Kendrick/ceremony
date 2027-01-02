@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  advance,
   check,
   compose,
   cooperate,
   derive,
+  memoryJournal,
+  memoryVault,
+  type Adapters,
   type Ceremony,
   type OutcomeDecl,
   type StandardSchema,
 } from "../../src/kernel/index.js";
 import { catalog } from "../../src/kernel/flows/catalog.js";
-import { githubUserAccess } from "../../src/kernel/flows/github-app.js";
+import {
+  githubAppAccess,
+  githubUserAccess,
+} from "../../src/kernel/flows/github-app.js";
 
 /** What a document says about a family, and the declaration has to say too. */
 interface Documented {
@@ -18,10 +26,11 @@ interface Documented {
   /**
    * Ways a step can end, as "operator.outcome" and what the ending means. A
    * declaration may have more. Each group names the document it comes from.
+   * A family without them has all of its endings in `contracts` below.
    */
-  readonly endings: Readonly<Record<string, string>>;
+  readonly endings?: Readonly<Record<string, string>>;
   /** Steps that must not be repeated blindly after a lost reply. */
-  readonly once: readonly string[];
+  readonly once?: readonly string[];
   /** Facts whose value must never reach an interface, an agent or the journal. */
   readonly secret: readonly string[];
   /** Facts an interface shows, by step. */
@@ -37,14 +46,22 @@ interface Documented {
   }[];
 }
 
+/** Why a flow is not explored under unbounded faults, and how far it is. */
+interface Bound {
+  readonly faultDepth: number;
+  /** States under unbounded faults, measured with KERNEL_UNBOUNDED=1. */
+  readonly states: number;
+  readonly why: string;
+}
+
 interface Row {
   /** Facts the caller brings that no step of this family establishes. */
   readonly holding?: readonly string[];
   /** The steps from nothing but `holding` and what the host configures. */
   readonly fromNothing: readonly string[];
   readonly components: readonly string[];
-  /** Why the family is not explored under unbounded faults, and the bound. */
-  readonly bounded?: { readonly faultDepth: number; readonly why: string };
+  /** Set when the family is not explored under unbounded faults. */
+  readonly bounded?: Bound;
   readonly documented?: Documented;
 }
 
@@ -286,7 +303,8 @@ const expected: Readonly<Record<string, Row>> = {
     components: ["authorize:necessary"],
     bounded: {
       faultDepth: 4,
-      why: "two discoveries, two ways to be a client, refresh and step-up reach about five million states under unbounded faults: a minute and gigabytes for each run of this file",
+      states: 1_838_568,
+      why: "two discoveries, two ways to be a client, refresh and step-up: a quarter of a minute and 1.4 GB for each run of this file",
     },
     documented: {
       goal: ["resourceAccess"],
@@ -407,6 +425,110 @@ const expected: Readonly<Record<string, Row>> = {
       secret: [],
     },
   },
+  jwtAssertion: {
+    fromNothing: ["signAssertion", "exchangeAssertion"],
+    components: [],
+    documented: {
+      goal: ["accessToken"],
+      secret: ["signingKey", "assertion", "accessToken"],
+      resumes: [{ holding: ["assertion"], acts: ["exchangeAssertion"] }],
+    },
+  },
+  accountChoice: {
+    fromNothing: [
+      "registerClient",
+      "startDevice",
+      "approveOnDevice",
+      "bindOnlyTarget",
+    ],
+    components: ["approveOnDevice:necessary", "chooseTarget:contingent"],
+    documented: {
+      // docs/auth-catalog.md: one choice binds, or the person picks.
+      goal: ["boundAccess"],
+      secret: ["signIn"],
+      shows: { approveOnDevice: ["deviceGrant"] },
+      asks: { chooseTarget: { target: "text" } },
+      resumes: [
+        { holding: ["signIn"], acts: ["bindOnlyTarget"] },
+        {
+          holding: ["client"],
+          acts: ["startDevice", "approveOnDevice", "bindOnlyTarget"],
+        },
+      ],
+    },
+  },
+  authMdServiceAuth: {
+    fromNothing: ["askEmail", "requestAccess", "approveAccess"],
+    components: ["askEmail:necessary", "approveAccess:necessary"],
+    documented: {
+      goal: ["claimedAccess"],
+      secret: ["claimToken", "claimedAssertion", "claimedAccess"],
+      shows: { approveAccess: ["accessAttempt"] },
+      asks: { askEmail: { email: "text" } },
+      resumes: [
+        {
+          holding: ["email", "claimToken", "accessAttempt"],
+          acts: ["approveAccess"],
+        },
+        { holding: ["claimedAssertion"], acts: ["exchangeClaimedAssertion"] },
+      ],
+    },
+  },
+  authMdIdentityAssertion: {
+    fromNothing: [
+      "confirmIdentity",
+      "obtainAssertion",
+      "registerIdentity",
+      "exchangeClaimedAssertion",
+    ],
+    components: ["confirmIdentity:necessary", "approveLink:necessary"],
+    documented: {
+      goal: ["claimedAccess"],
+      secret: [
+        "agentAssertion",
+        "claimToken",
+        "claimedAssertion",
+        "claimedAccess",
+      ],
+      shows: { approveLink: ["linkAttempt"] },
+      resumes: [
+        {
+          holding: ["agentAssertion"],
+          acts: ["registerIdentity", "exchangeClaimedAssertion"],
+        },
+        { holding: ["claimedAssertion"], acts: ["exchangeClaimedAssertion"] },
+      ],
+    },
+  },
+  accountRegistrationByLink: {
+    fromNothing: [
+      "enterDetails",
+      "createAccount",
+      "followConfirmationLink",
+      "readAccount",
+    ],
+    components: ["enterDetails:necessary", "followConfirmationLink:necessary"],
+    documented: {
+      goal: ["account"],
+      secret: ["details"],
+      asks: { enterDetails: { address: "text", password: "secret" } },
+      resumes: [
+        {
+          holding: ["pendingAccount"],
+          acts: ["followConfirmationLink", "readAccount"],
+        },
+      ],
+    },
+  },
+  accountRegistrationUnconfirmed: {
+    fromNothing: ["enterDetails", "createAccount"],
+    components: ["enterDetails:necessary"],
+    documented: {
+      goal: ["account"],
+      secret: ["details"],
+      asks: { enterDetails: { address: "text", password: "secret" } },
+    },
+  },
 };
 
 const declared = catalog as unknown as Readonly<
@@ -482,16 +604,16 @@ for (const [name, row] of Object.entries(expected)) {
     assert.deepEqual(ceremony.goal, documented.goal);
     assert.deepEqual(
       Object.fromEntries(
-        Object.keys(documented.endings).map((ending) => {
+        Object.keys(documented.endings ?? {}).map((ending) => {
           const [step, outcome] = ending.split(".") as [string, string];
           const found = ceremony.operators[step]?.outcomes[outcome];
           return [ending, found ? meaning(found) : "not declared"];
         }),
       ),
-      documented.endings,
+      documented.endings ?? {},
     );
     assert.deepEqual(
-      documented.once.filter(
+      (documented.once ?? []).filter(
         (step) => ceremony.operators[step]?.idempotent !== false,
       ),
       [],
@@ -593,12 +715,21 @@ test("public access claims no identity and holds no credential", () => {
   );
 });
 
-test("signing in and adding an authenticator compose by the session they share", () => {
-  const both = compose(
+const signInAndEnrol = (): Ceremony =>
+  compose(
     { id: "sign-in-and-enrol", title: "Enrol", goal: ["secondFactor"] },
     flow("passwordSignIn"),
     flow("totpEnrolment"),
   ) as unknown as Ceremony;
+
+const signInAndEnrolBound: Bound = {
+  faultDepth: 4,
+  states: 2_895_777,
+  why: "every way the sign-in can end is met at every point of the enrolment: half a minute and 2 GB for each run of this file",
+};
+
+test("signing in and adding an authenticator compose by the session they share", () => {
+  const both = signInAndEnrol();
   assert.deepEqual(both.warnings, []);
   assert.deepEqual(cooperate(both, []).acts, [
     "enterPassword",
@@ -608,9 +739,13 @@ test("signing in and adding an authenticator compose by the session they share",
     "addToAuthenticator",
     "confirmEnrolment",
   ]);
-  const result = check(both, { invalidations: 1, faultDepth: 3 });
+  const result = check(both, {
+    invalidations: 1,
+    faultDepth: signInAndEnrolBound.faultDepth,
+  });
   assert.equal(result.complete, true);
   assert.deepEqual(result.violations, []);
+  assert.deepEqual(result.outcomesUnseen, []);
 });
 
 test("refreshing is preferred to asking the person again, and a refused refresh falls back to consent", () => {
@@ -627,10 +762,16 @@ test("refreshing is preferred to asking the person again, and a refused refresh 
   assert.ok(result.operatorsUsed.includes("authorize"));
 });
 
+const githubUserBound: Bound = {
+  faultDepth: 3,
+  states: 5_891_854,
+  why: "two removals, three ways to a token and an app that can be made or adopted: a minute and 4 GB for each run of this file",
+};
+
 test("GitHub user access holds for every combination of up to three faults", () => {
   const result = check(githubUserAccess as unknown as Ceremony, {
     invalidations: 2,
-    faultDepth: 3,
+    faultDepth: githubUserBound.faultDepth,
   });
   assert.equal(result.complete, true);
   assert.equal(result.bounds.faultDepth, 3);
@@ -648,12 +789,21 @@ test("GitHub user access holds for every combination of up to three faults", () 
   );
 });
 
-test("two ways to a session compose into a fallback, and the composite still holds", () => {
-  const either = compose(
+const passkeyOrPassword = (): Ceremony =>
+  compose(
     { id: "passkey-or-password", title: "Sign in", goal: ["session"] },
     catalog.passkey,
     catalog.passwordSignIn,
   ) as unknown as Ceremony;
+
+const passkeyOrPasswordBound: Bound = {
+  faultDepth: 3,
+  states: 3_941_842,
+  why: "either way in can fail at any point of the other: three quarters of a minute and gigabytes for each run of this file",
+};
+
+test("two ways to a session compose into a fallback, and the composite still holds", () => {
+  const either = passkeyOrPassword();
 
   const run = cooperate(either, []);
   assert.deepEqual(run.acts, [
@@ -662,7 +812,10 @@ test("two ways to a session compose into a fallback, and the composite still hol
     "verifyAssertion",
   ]);
 
-  const result = check(either, { invalidations: 1, faultDepth: 3 });
+  const result = check(either, {
+    invalidations: 1,
+    faultDepth: passkeyOrPasswordBound.faultDepth,
+  });
   assert.equal(result.complete, true);
   assert.deepEqual(result.violations, []);
   const fallback = result.endings.find((ending) => ending.key === "success");
@@ -700,3 +853,1828 @@ test("parts that disagree about a shared fact do not compose", () => {
     /declare it differently/,
   );
 });
+
+/*
+ * What every flow promises, written from its documents and not from its
+ * declaration. `differences` compares the two, so a declared outcome, a spent
+ * input, a fact that can be lost or a step that must not be repeated cannot
+ * leave a declaration, or join it, without a line here changing too.
+ */
+
+type Ends = Readonly<Record<string, string>>;
+
+interface Contract {
+  /** Facts nothing outside the run can take away, and why. All others can go. */
+  readonly lasting?: Readonly<Record<string, string>>;
+  /** Single-use inputs, by the step that spends them. */
+  readonly spends?: Readonly<Record<string, readonly string[]>>;
+  /** Steps whose effect happens again when the call is repeated. */
+  readonly once?: readonly string[];
+  /** Every way each step can end, and what the ending means. */
+  readonly ends: Readonly<Record<string, Ends>>;
+}
+
+const network = { rateLimited: "retry", unavailable: "retry" } as const;
+const lostReply = { timedOut: "unsure" } as const;
+const declined = { declined: "terminal:declined" } as const;
+const requestRejected = {
+  requestRejected: "terminal:request-rejected",
+} as const;
+const clientRejected = { clientRejected: "invalidates:client" } as const;
+const unanswered = { unanswered: "retry" } as const;
+
+const register: Ends = {
+  registered: "established",
+  unsupported: "blocked",
+  registrationRejected: "blocked",
+  ...network,
+  ...lostReply,
+};
+
+const refreshTokens: Ends = {
+  refreshed: "established",
+  refreshRejected: "invalidates:refreshToken",
+  ...clientRejected,
+  ...requestRejected,
+  ...network,
+  ...lostReply,
+};
+
+const startDevice: Ends = {
+  started: "established",
+  unsupported: "blocked",
+  ...clientRejected,
+  ...requestRejected,
+  ...network,
+};
+
+const approveOnDevice: Ends = {
+  approved: "established",
+  ...declined,
+  expired: "invalidates:deviceGrant",
+  ...clientRejected,
+  ...requestRejected,
+  ...unanswered,
+};
+
+/** Every way a provider refuses to make an account. */
+const createAccount: Ends = {
+  created: "established",
+  detailsRejected: "invalidates:details",
+  accountExists: "terminal:account-exists",
+  humanChallenge: "terminal:human-challenge",
+  registrationClosed: "terminal:not-permitted",
+  consentRequired: "terminal:consent-required",
+  choiceRequired: "terminal:choice-required",
+  ...network,
+  ...lostReply,
+};
+
+const suppliedCredential: Contract = {
+  spends: { verify: ["entered"] },
+  ends: {
+    collect: { entered: "established", ...declined },
+    verify: {
+      accepted: "established",
+      rejected: "invalidates:entered",
+      notAllowed: "terminal:not-permitted",
+      ...network,
+    },
+  },
+};
+
+const registerAgent: Ends = {
+  registered: "established",
+  unsupported: "blocked",
+  ...network,
+  ...lostReply,
+};
+
+const exchangeClaimedAssertion: Ends = {
+  issued: "established",
+  assertionRejected: "invalidates:claimedAssertion",
+  ...network,
+};
+
+/** Every way a service refuses an assertion another agent issuer signed. */
+const identityRefusals: Ends = {
+  unsupported: "blocked",
+  issuerUntrusted: "terminal:issuer-untrusted",
+  proofInvalid: "terminal:identity-rejected",
+  assertionRejected: "invalidates:agentAssertion",
+  contactUnverified: "terminal:contact-unverified",
+  loginRequired: "terminal:reauthentication-required",
+  ...network,
+};
+
+const chosenTarget: Ends = {
+  bound: "established",
+  sessionEnded: "invalidates:signIn",
+  differentUser: "terminal:identity-rejected",
+  ...network,
+};
+
+const said = "the person said it, and it stays said for the run";
+const published = "what a server publishes about itself is read once and kept";
+
+const githubAppEnds: Readonly<Record<string, Ends>> = {
+  chooseTarget: { chosen: "established", ...declined },
+  adoptConfiguredApp: {
+    adopted: "established",
+    mismatch: "blocked",
+    ...network,
+  },
+  registerApp: {
+    created: "established",
+    ...declined,
+    notPermitted: "blocked",
+    abandoned: "unsure",
+  },
+  convertManifest: {
+    converted: "established",
+    codeRejected: "invalidates:manifestCode",
+    wrongOwner: "terminal:wrong-owner",
+    ...network,
+    ...lostReply,
+  },
+};
+
+const githubLasting = {
+  target: said,
+  appConfig: "the host's configuration does not change during a run",
+};
+
+const contracts: Readonly<Record<string, Contract>> = {
+  apiKey: suppliedCredential,
+  httpBasic: suppliedCredential,
+  oauthAuthorizationCode: {
+    spends: { exchangeCode: ["authorizationCode"] },
+    once: ["registerClient", "refresh", "exchangeCode"],
+    ends: {
+      registerClient: register,
+      refresh: refreshTokens,
+      authorize: {
+        approved: "established",
+        ...declined,
+        stateMismatch: "retry",
+        ...clientRejected,
+        ...requestRejected,
+        abandoned: "retry",
+        unavailable: "retry",
+      },
+      exchangeCode: {
+        exchanged: "established",
+        codeRejected: "invalidates:authorizationCode",
+        ...clientRejected,
+        ...requestRejected,
+        ...network,
+        ...lostReply,
+      },
+    },
+  },
+  oauthDevice: {
+    once: ["registerClient", "refresh"],
+    ends: {
+      registerClient: register,
+      refresh: refreshTokens,
+      startDevice,
+      approveOnDevice,
+    },
+  },
+  oauthClientCredentials: {
+    ends: {
+      requestToken: {
+        issued: "established",
+        clientRejected: "invalidates:clientSecret",
+        ...requestRejected,
+        ...network,
+      },
+    },
+  },
+  oauthTokenExchange: {
+    ends: {
+      exchange: {
+        exchanged: "established",
+        subjectRejected: "invalidates:subjectToken",
+        clientRejected: "terminal:client-rejected",
+        notAllowed: "terminal:not-permitted",
+        ...requestRejected,
+        ...network,
+      },
+    },
+  },
+  jwtAssertion: {
+    spends: { exchangeAssertion: ["assertion"] },
+    ends: {
+      signAssertion: {
+        signed: "established",
+        keyUnusable: "invalidates:signingKey",
+      },
+      exchangeAssertion: {
+        issued: "established",
+        assertionRejected: "invalidates:assertion",
+        keyRejected: "invalidates:signingKey",
+        clientRejected: "terminal:client-rejected",
+        notAllowed: "terminal:not-permitted",
+        ...requestRejected,
+        ...network,
+      },
+    },
+  },
+  passwordSignIn: {
+    spends: {
+      submitPassword: ["password"],
+      verifyOneTimeCode: ["oneTimeCode"],
+    },
+    ends: {
+      enterPassword: { entered: "established", ...declined },
+      submitPassword: {
+        accepted: "established",
+        rejected: "invalidates:password",
+        lockedOut: "terminal:locked-out",
+        humanChallenge: "terminal:human-challenge",
+        passkeyRequired: "blocked",
+        ...network,
+      },
+      finishSignIn: {
+        signedIn: "established",
+        secondFactorRequired: "blocked",
+        attemptExpired: "invalidates:primary",
+        ...network,
+      },
+      enterOneTimeCode: {
+        entered: "established",
+        ...declined,
+        attemptExpired: "invalidates:primary",
+        ...unanswered,
+      },
+      verifyOneTimeCode: {
+        signedIn: "established",
+        codeRejected: "invalidates:oneTimeCode",
+        attemptExpired: "invalidates:primary",
+        lockedOut: "terminal:locked-out",
+        ...network,
+      },
+    },
+  },
+  magicLink: {
+    lasting: { address: said },
+    spends: { redeemLink: ["linkToken"] },
+    once: ["redeemLink"],
+    ends: {
+      askAddress: { entered: "established", ...declined },
+      followLink: {
+        opened: "established",
+        ...declined,
+        notDelivered: "blocked",
+        resendLimited: "blocked",
+        expired: "retry",
+        ...unanswered,
+      },
+      redeemLink: {
+        signedIn: "established",
+        tokenRejected: "invalidates:linkToken",
+        ...network,
+        ...lostReply,
+      },
+    },
+  },
+  passkey: {
+    spends: { verifyAssertion: ["assertion"] },
+    ends: {
+      requestChallenge: {
+        issued: "established",
+        unsupported: "blocked",
+        ...network,
+      },
+      signChallenge: {
+        signed: "established",
+        ...declined,
+        noAuthenticator: "blocked",
+        originRejected: "terminal:origin-rejected",
+        challengeExpired: "invalidates:challenge",
+        ...unanswered,
+      },
+      verifyAssertion: {
+        signedIn: "established",
+        assertionRejected: "invalidates:assertion",
+        challengeExpired: "invalidates:challenge",
+        ...network,
+      },
+    },
+  },
+  federatedSignIn: {
+    lasting: {
+      trust: "the host's configuration does not change during a run",
+    },
+    spends: { validateAssertion: ["assertion"] },
+    once: ["validateAssertion"],
+    ends: {
+      signInAtProvider: {
+        returned: "established",
+        ...declined,
+        notAssigned: "terminal:not-permitted",
+        authenticationFailed: "retry",
+        ...requestRejected,
+        abandoned: "retry",
+        unavailable: "retry",
+      },
+      validateAssertion: {
+        valid: "established",
+        replayedOrExpired: "invalidates:assertion",
+        untrusted: "terminal:identity-rejected",
+        audienceMismatch: "terminal:identity-rejected",
+        ...network,
+        ...lostReply,
+      },
+    },
+  },
+  mutualTls: {
+    ends: {
+      handshake: {
+        accepted: "established",
+        certificateRejected: "invalidates:certificate",
+        serverUntrusted: "terminal:identity-rejected",
+        notAllowed: "terminal:not-permitted",
+        ...network,
+      },
+    },
+  },
+  openidConnect: {
+    lasting: { issuerMetadata: published },
+    spends: {
+      exchangeCode: ["authorizationCode"],
+      validateIdToken: ["idToken"],
+    },
+    once: ["registerClient", "exchangeCode"],
+    ends: {
+      discoverIssuer: {
+        discovered: "established",
+        unsupported: "blocked",
+        issuerMismatch: "terminal:identity-rejected",
+        ...network,
+      },
+      registerClient: register,
+      authenticate: {
+        returned: "established",
+        ...declined,
+        accountSelectionRequired: "retry",
+        interactionRequired: "retry",
+        stateMismatch: "retry",
+        issuerMismatch: "terminal:identity-rejected",
+        ...clientRejected,
+        ...requestRejected,
+        abandoned: "retry",
+        unavailable: "retry",
+      },
+      exchangeCode: {
+        exchanged: "established",
+        codeRejected: "invalidates:authorizationCode",
+        ...clientRejected,
+        ...requestRejected,
+        ...network,
+        ...lostReply,
+      },
+      validateIdToken: {
+        valid: "established",
+        issuerMismatch: "terminal:identity-rejected",
+        audienceMismatch: "terminal:identity-rejected",
+        signatureInvalid: "terminal:identity-rejected",
+        nonceMismatch: "invalidates:idToken",
+        expired: "invalidates:idToken",
+        signedInTooLongAgo: "invalidates:idToken",
+        signInTooWeak: "invalidates:idToken",
+        ...network,
+      },
+    },
+  },
+  accountChoice: {
+    spends: { bindChosenTarget: ["targetChoice"] },
+    once: ["registerClient"],
+    ends: {
+      registerClient: register,
+      startDevice,
+      approveOnDevice,
+      // One permitted target binds; more than one needs the person.
+      bindOnlyTarget: {
+        ...chosenTarget,
+        choiceRequired: "blocked",
+        nothingPermitted: "terminal:not-permitted",
+      },
+      chooseTarget: {
+        chosen: "established",
+        ...declined,
+        sessionEnded: "invalidates:signIn",
+        ...unanswered,
+      },
+      bindChosenTarget: {
+        ...chosenTarget,
+        choiceRefused: "invalidates:targetChoice",
+      },
+    },
+  },
+  authMdAnonymous: {
+    once: ["registerAgent"],
+    ends: {
+      registerAgent,
+      exchangeAssertion: {
+        issued: "established",
+        assertionRejected: "invalidates:identityAssertion",
+        ...network,
+      },
+    },
+  },
+  authMdClaim: {
+    lasting: { email: said },
+    once: ["registerAgent"],
+    ends: {
+      registerAgent,
+      askEmail: { entered: "established", ...declined },
+      startClaim: {
+        started: "established",
+        claimExpired: "invalidates:claimToken",
+        alreadyClaimed: "terminal:already-claimed",
+        ...network,
+      },
+      approveClaim: {
+        approved: "established",
+        ...declined,
+        codeExpired: "invalidates:claimAttempt",
+        claimExpired: "invalidates:claimToken",
+        ...unanswered,
+      },
+      exchangeClaimedAssertion,
+    },
+  },
+  authMdServiceAuth: {
+    // The address can be lost: one the service refuses is asked for again.
+    once: ["requestAccess"],
+    ends: {
+      askEmail: { entered: "established", ...declined },
+      requestAccess: {
+        requested: "established",
+        unsupported: "blocked",
+        emailRejected: "invalidates:email",
+        ...network,
+        ...lostReply,
+      },
+      approveAccess: {
+        approved: "established",
+        ...declined,
+        identityMismatch: "terminal:identity-rejected",
+        codeExpired: "invalidates:accessAttempt",
+        claimExpired: "invalidates:claimToken",
+        ...unanswered,
+      },
+      exchangeClaimedAssertion,
+    },
+  },
+  authMdIdentityAssertion: {
+    lasting: { identityConsent: said },
+    ends: {
+      confirmIdentity: { confirmed: "established", ...declined },
+      obtainAssertion: {
+        issued: "established",
+        unsupported: "blocked",
+        notAllowed: "terminal:not-permitted",
+        ...network,
+      },
+      registerIdentity: {
+        registered: "established",
+        interactionRequired: "blocked",
+        ...identityRefusals,
+      },
+      // The same request, for a service that answers with a code to approve.
+      startLink: { started: "established", ...identityRefusals },
+      approveLink: {
+        approved: "established",
+        ...declined,
+        codeExpired: "invalidates:linkAttempt",
+        claimExpired: "invalidates:claimToken",
+        ...unanswered,
+      },
+      exchangeClaimedAssertion,
+    },
+  },
+  accountRegistration: {
+    spends: {
+      createAccount: ["details"],
+      confirmAddress: ["confirmationCode"],
+    },
+    once: ["createAccount"],
+    ends: {
+      enterDetails: { entered: "established", ...declined },
+      createAccount,
+      enterConfirmationCode: {
+        entered: "established",
+        ...declined,
+        resent: "retry",
+        resendLimited: "blocked",
+        notDelivered: "blocked",
+        registrationExpired: "invalidates:pendingAccount",
+        ...unanswered,
+      },
+      confirmAddress: {
+        confirmed: "established",
+        codeRejected: "invalidates:confirmationCode",
+        registrationExpired: "invalidates:pendingAccount",
+        ...network,
+      },
+    },
+  },
+  accountRegistrationByLink: {
+    spends: {
+      createAccount: ["details"],
+      readAccount: ["linkFollowed"],
+    },
+    once: ["createAccount"],
+    ends: {
+      enterDetails: { entered: "established", ...declined },
+      createAccount,
+      followConfirmationLink: {
+        followed: "established",
+        ...declined,
+        resent: "retry",
+        resendLimited: "blocked",
+        notDelivered: "blocked",
+        registrationExpired: "invalidates:pendingAccount",
+        ...unanswered,
+      },
+      // A person who says they opened the link has not confirmed the account:
+      // the provider says whether it is confirmed.
+      readAccount: {
+        confirmed: "established",
+        notConfirmed: "invalidates:linkFollowed",
+        registrationExpired: "invalidates:pendingAccount",
+        ...network,
+      },
+    },
+  },
+  accountRegistrationUnconfirmed: {
+    spends: { createAccount: ["details"] },
+    once: ["createAccount"],
+    ends: {
+      enterDetails: { entered: "established", ...declined },
+      createAccount,
+    },
+  },
+  totpEnrolment: {
+    spends: { confirmEnrolment: ["enrolmentCode"] },
+    once: ["startEnrolment", "confirmEnrolment"],
+    ends: {
+      startEnrolment: {
+        started: "established",
+        unsupported: "blocked",
+        alreadyEnrolled: "terminal:already-enrolled",
+        sessionExpired: "invalidates:session",
+        ...network,
+        ...lostReply,
+      },
+      addToAuthenticator: {
+        entered: "established",
+        ...declined,
+        enrolmentExpired: "invalidates:sharedSecret",
+        ...unanswered,
+      },
+      confirmEnrolment: {
+        active: "established",
+        codeRejected: "invalidates:enrolmentCode",
+        lockedOut: "terminal:locked-out",
+        enrolmentExpired: "invalidates:sharedSecret",
+        sessionExpired: "invalidates:session",
+        ...network,
+        ...lostReply,
+      },
+    },
+  },
+  mcpAuthorization: {
+    lasting: { resourceMetadata: published, serverMetadata: published },
+    spends: { exchangeCode: ["authorizationCode"] },
+    once: ["registerClient", "exchangeCode", "refresh"],
+    ends: {
+      discoverResource: {
+        discovered: "established",
+        unsupported: "blocked",
+        resourceMismatch: "terminal:resource-rejected",
+        ...network,
+      },
+      discoverServer: {
+        discovered: "established",
+        unsupported: "blocked",
+        issuerMismatch: "terminal:identity-rejected",
+        pkceUnsupported: "terminal:pkce-unsupported",
+        ...network,
+      },
+      identifyClient: {
+        identified: "established",
+        unsupported: "blocked",
+        ...network,
+      },
+      registerClient: register,
+      authorize: {
+        approved: "established",
+        ...declined,
+        stateMismatch: "retry",
+        issuerMismatch: "terminal:identity-rejected",
+        ...clientRejected,
+        resourceRejected: "terminal:resource-rejected",
+        ...requestRejected,
+        abandoned: "retry",
+        unavailable: "retry",
+      },
+      exchangeCode: {
+        exchanged: "established",
+        codeRejected: "invalidates:authorizationCode",
+        ...clientRejected,
+        resourceRejected: "terminal:resource-rejected",
+        ...requestRejected,
+        ...network,
+        ...lostReply,
+      },
+      refresh: {
+        ...refreshTokens,
+        resourceRejected: "terminal:resource-rejected",
+      },
+      callServer: {
+        answered: "established",
+        tokenRejected: "invalidates:accessToken",
+        insufficientScope: "invalidates:grant",
+        notAllowed: "terminal:not-permitted",
+        ...network,
+      },
+    },
+  },
+  requestSigning: {
+    spends: { sendSigned: ["signature"] },
+    ends: {
+      signRequest: {
+        signed: "established",
+        componentMissing: "terminal:unsignable",
+        keyUnusable: "invalidates:signingKey",
+      },
+      sendSigned: {
+        accepted: "established",
+        signatureExpired: "invalidates:signature",
+        signatureReplayed: "invalidates:signature",
+        differentSignatureRequested: "invalidates:signature",
+        keyRejected: "invalidates:signingKey",
+        signatureInvalid: "terminal:signature-rejected",
+        notAllowed: "terminal:not-permitted",
+        ...network,
+      },
+    },
+  },
+  webBotAuth: {
+    spends: { presentSignature: ["agentSignature"] },
+    ends: {
+      publishDirectory: {
+        published: "established",
+        keyUnusable: "invalidates:signingKey",
+        ...network,
+      },
+      signAsAgent: {
+        signed: "established",
+        keyUnusable: "invalidates:signingKey",
+      },
+      presentSignature: {
+        recognised: "established",
+        signatureExpired: "invalidates:agentSignature",
+        signatureReplayed: "invalidates:agentSignature",
+        differentSignatureRequested: "invalidates:agentSignature",
+        keyNotInDirectory: "invalidates:directory",
+        directoryUnreachable: "retry",
+        malformed: "terminal:signature-malformed",
+        notAllowed: "terminal:not-permitted",
+        ...network,
+      },
+    },
+  },
+  publicAccess: {
+    lasting: { choice: said },
+    ends: {
+      confirmPublic: { confirmed: "established", ...declined },
+      readPublicly: {
+        answered: "established",
+        authorizationRequired: "terminal:authorization-required",
+        ...network,
+      },
+    },
+  },
+  githubAppAccess: {
+    lasting: githubLasting,
+    spends: { convertManifest: ["manifestCode"] },
+    once: ["registerApp", "convertManifest"],
+    ends: {
+      ...githubAppEnds,
+      installApp: {
+        installed: "established",
+        approvalRequested: "terminal:awaiting-approval",
+        ...declined,
+        appMissing: "invalidates:app",
+        abandoned: "unsure",
+      },
+      mintToken: {
+        minted: "established",
+        installationGone: "invalidates:installation",
+        appRejected: "invalidates:app",
+        ...network,
+        ...lostReply,
+      },
+    },
+  },
+  githubUserAccess: {
+    lasting: githubLasting,
+    spends: {
+      convertManifest: ["manifestCode"],
+      exchangeUserGrant: ["userGrant"],
+    },
+    once: [
+      "registerApp",
+      "convertManifest",
+      "exchangeUserGrant",
+      "refreshUserToken",
+    ],
+    ends: {
+      ...githubAppEnds,
+      authorizeUser: {
+        approved: "established",
+        denied: "terminal:declined",
+        noBrowser: "blocked",
+        appMissing: "invalidates:app",
+        abandoned: "retry",
+      },
+      exchangeUserGrant: {
+        exchanged: "established",
+        grantRejected: "invalidates:userGrant",
+        appRejected: "invalidates:app",
+        ...network,
+        ...lostReply,
+      },
+      refreshUserToken: {
+        refreshed: "established",
+        refreshRejected: "invalidates:userRefresh",
+        appRejected: "invalidates:app",
+        ...network,
+        ...lostReply,
+      },
+      authorizeUserByDevice: {
+        approved: "established",
+        denied: "terminal:declined",
+        deviceFlowDisabled: "blocked",
+        appMissing: "invalidates:app",
+        expired: "retry",
+      },
+    },
+  },
+};
+
+const github = { githubAppAccess, githubUserAccess } as unknown as Readonly<
+  Record<string, Ceremony>
+>;
+
+/** A flow of the catalog, or one of the two GitHub flows, by name. */
+const anyFlow = (name: string): Ceremony => github[name] ?? flow(name);
+
+type Parts = Pick<Ceremony, "facts" | "operators">;
+
+/** Where a declaration and its contract differ, one line each. */
+function differences({ facts, operators }: Parts, contract: Contract) {
+  const out: string[] = [];
+  const compare = (where: string, declared: unknown, promised: unknown) => {
+    const [is, should] = [declared, promised].map((side) =>
+      side === undefined ? "nothing" : JSON.stringify(side),
+    );
+    if (is !== should) out.push(`${where}: declares ${is}, not ${should}`);
+  };
+  const lasting = contract.lasting ?? {};
+  for (const name of new Set([...Object.keys(facts), ...Object.keys(lasting)]))
+    compare(`${name} can be lost`, facts[name]?.volatile, !(name in lasting));
+  for (const step of new Set([
+    ...Object.keys(operators),
+    ...Object.keys(contract.ends),
+  ])) {
+    const declared = operators[step];
+    const promised = contract.ends[step];
+    if (declared === undefined || promised === undefined) {
+      compare(step, declared && "a step", promised && "a step");
+      continue;
+    }
+    compare(
+      `${step} may be repeated`,
+      declared.idempotent,
+      !(contract.once ?? []).includes(step),
+    );
+    compare(`${step} spends`, declared.consumes, contract.spends?.[step] ?? []);
+    for (const end of new Set([
+      ...Object.keys(declared.outcomes),
+      ...Object.keys(promised),
+    ])) {
+      const outcome = declared.outcomes[end];
+      compare(`${step}.${end}`, outcome && meaning(outcome), promised[end]);
+    }
+  }
+  return out;
+}
+
+test("every flow has a contract", () => {
+  assert.deepEqual(
+    [...Object.keys(catalog), ...Object.keys(github)]
+      .filter((name) => !(name in contracts))
+      .sort(),
+    [],
+  );
+});
+
+interface Mutant {
+  readonly kind: "outcome" | "consumes" | "volatile" | "idempotent: false";
+  readonly name: string;
+  readonly parts: Parts;
+}
+
+/** The declaration with one promise taken out, once for each it makes. */
+function mutants({ facts, operators }: Parts): Mutant[] {
+  const out: Mutant[] = [];
+  for (const [name, declared] of Object.entries(facts)) {
+    if (!declared.volatile) continue;
+    out.push({
+      kind: "volatile",
+      name: `${name} without volatile`,
+      parts: {
+        facts: { ...facts, [name]: { ...declared, volatile: false } },
+        operators,
+      },
+    });
+  }
+  for (const [step, declared] of Object.entries(operators)) {
+    const change = (
+      kind: Mutant["kind"],
+      name: string,
+      changed: Partial<typeof declared>,
+    ) =>
+      out.push({
+        kind,
+        name: `${step} without ${name}`,
+        parts: {
+          facts,
+          operators: { ...operators, [step]: { ...declared, ...changed } },
+        },
+      });
+    for (const end of Object.keys(declared.outcomes)) {
+      const { [end]: _dropped, ...outcomes } = declared.outcomes;
+      change("outcome", end, { outcomes });
+    }
+    for (const spent of declared.consumes)
+      change("consumes", `consumes ${spent}`, {
+        consumes: declared.consumes.filter((name) => name !== spent),
+      });
+    if (!declared.idempotent)
+      change("idempotent: false", "idempotent: false", { idempotent: true });
+  }
+  return out;
+}
+
+for (const [name, contract] of Object.entries(contracts)) {
+  test(`${name}: it promises what its documents say, and nothing else`, () => {
+    assert.deepEqual(differences(anyFlow(name), contract), []);
+  });
+
+  test(`${name}: dropping any one outcome, consumes, volatile or idempotent: false is noticed`, () => {
+    const ceremony = anyFlow(name);
+    const before = new Set(differences(ceremony, contract));
+    const all = mutants(ceremony);
+    assert.ok(all.length > 0);
+    assert.deepEqual(
+      all
+        .filter(({ parts }) =>
+          differences(parts, contract).every((line) => before.has(line)),
+        )
+        .map((mutant) => mutant.name),
+      [],
+    );
+  });
+}
+
+test("the dropped promises cover all four kinds", () => {
+  const seen: Record<Mutant["kind"], number> = {
+    outcome: 0,
+    consumes: 0,
+    volatile: 0,
+    "idempotent: false": 0,
+  };
+  for (const name of [...Object.keys(catalog), ...Object.keys(github)])
+    for (const { kind } of mutants(anyFlow(name))) seen[kind] += 1;
+  assert.ok(
+    seen.outcome >= 300 &&
+      seen.consumes >= 14 &&
+      seen.volatile >= 60 &&
+      seen["idempotent: false"] >= 20,
+    JSON.stringify(seen),
+  );
+});
+
+/**
+ * What a document says can happen, and the ending that carries it as
+ * "step.outcome". `left` gives the reason a flow has no ending for it.
+ */
+type Answer = string | { readonly left: string };
+
+const polling: Answer = {
+  left: "the host keeps polling while the request is open; nothing has ended",
+};
+const malformed: Answer = {
+  left: "the adapter builds the request, so a malformed one is a defect in the adapter and not a way the protocol ends",
+};
+
+/** RFC 6749, section 4.1.2.1. */
+const authorizationErrors = (step: string): Record<string, Answer> => ({
+  invalid_request: `${step}.requestRejected`,
+  unauthorized_client: `${step}.requestRejected`,
+  access_denied: `${step}.declined`,
+  unsupported_response_type: `${step}.requestRejected`,
+  invalid_scope: `${step}.requestRejected`,
+  server_error: `${step}.unavailable`,
+  temporarily_unavailable: `${step}.unavailable`,
+  "an unknown client or redirect address": `${step}.clientRejected`,
+  "a wrong state": `${step}.stateMismatch`,
+});
+
+/** RFC 6749, section 5.2. */
+const tokenErrors = (step: string, grant: string): Record<string, Answer> => ({
+  invalid_request: `${step}.requestRejected`,
+  invalid_client: `${step}.clientRejected`,
+  invalid_grant: `${step}.${grant}`,
+  unauthorized_client: `${step}.requestRejected`,
+  unsupported_grant_type: `${step}.requestRejected`,
+  invalid_scope: `${step}.requestRejected`,
+});
+
+/** RFC 7591, section 3.2.2. */
+const registrationErrors: Record<string, Answer> = {
+  invalid_redirect_uri: "registerClient.registrationRejected",
+  invalid_client_metadata: "registerClient.registrationRejected",
+  invalid_software_statement: {
+    left: "no family sends a software statement",
+  },
+  unapproved_software_statement: {
+    left: "no family sends a software statement",
+  },
+  "no registration endpoint": "registerClient.unsupported",
+};
+
+/** RFC 8628, sections 3.2 and 3.5. */
+const deviceErrors: Record<string, Answer> = {
+  authorization_pending: polling,
+  slow_down: polling,
+  access_denied: "approveOnDevice.declined",
+  expired_token: "approveOnDevice.expired",
+  invalid_client: "approveOnDevice.clientRejected",
+  unauthorized_client: "approveOnDevice.requestRejected",
+  "invalid_client from the device endpoint": "startDevice.clientRejected",
+  "invalid_scope from the device endpoint": "startDevice.requestRejected",
+  "no device endpoint": "startDevice.unsupported",
+};
+
+/** The registration refusals in docs/auth-scenario-doubles.md. */
+const registrationRefusals: Record<string, Answer> = {
+  "account-exists": "createAccount.accountExists",
+  "human-challenge": "createAccount.humanChallenge",
+  "consent-required": "createAccount.consentRequired",
+  "choice-required": "createAccount.choiceRequired",
+};
+
+const identityErrors = (step: string): Record<string, Answer> => ({
+  invalid_issuer: `${step}.issuerUntrusted`,
+  invalid_signature: `${step}.proofInvalid`,
+  invalid_audience: `${step}.proofInvalid`,
+  invalid_client_id: `${step}.proofInvalid`,
+  expired: `${step}.assertionRejected`,
+  replay_detected: `${step}.assertionRejected`,
+  missing_verified_email: `${step}.contactUnverified`,
+  login_required: `${step}.loginRequired`,
+});
+
+const documents: Readonly<
+  Record<string, Readonly<Record<string, Readonly<Record<string, Answer>>>>>
+> = {
+  apiKey: {
+    "RFC 9110, sections 15.5.2 and 15.5.4": {
+      "401": "verify.rejected",
+      "403": "verify.notAllowed",
+      "429": "verify.rateLimited",
+    },
+  },
+  httpBasic: {
+    "RFC 7617, section 2; RFC 9110, section 15.5.4": {
+      "401": "verify.rejected",
+      "403": "verify.notAllowed",
+      "a colon in the user-id": {
+        left: "the fact's validator refuses it before anything is sent",
+      },
+    },
+  },
+  oauthAuthorizationCode: {
+    "RFC 6749, section 4.1.2.1": authorizationErrors("authorize"),
+    "RFC 6749, section 5.2": tokenErrors("exchangeCode", "codeRejected"),
+    "RFC 6749, section 6": tokenErrors("refresh", "refreshRejected"),
+    "RFC 7591, section 3.2.2": registrationErrors,
+  },
+  oauthDevice: {
+    "RFC 8628, sections 3.2 and 3.5": deviceErrors,
+    "RFC 6749, section 6": tokenErrors("refresh", "refreshRejected"),
+    "RFC 7591, section 3.2.2": registrationErrors,
+  },
+  oauthClientCredentials: {
+    "RFC 6749, section 5.2": {
+      ...tokenErrors("requestToken", "none"),
+      invalid_grant: { left: "this grant type presents no grant" },
+    },
+  },
+  oauthTokenExchange: {
+    "RFC 8693, section 2.2.2": {
+      "invalid_request for a token that is not acceptable":
+        "exchange.subjectRejected",
+      invalid_target: "exchange.notAllowed",
+      invalid_client: "exchange.clientRejected",
+      unauthorized_client: "exchange.requestRejected",
+      unsupported_grant_type: "exchange.requestRejected",
+      invalid_scope: "exchange.requestRejected",
+    },
+  },
+  jwtAssertion: {
+    "RFC 7521, section 4.1.1; RFC 7523, section 3.1": {
+      ...tokenErrors("exchangeAssertion", "assertionRejected"),
+      "invalid_grant for a key the server does not trust":
+        "exchangeAssertion.keyRejected",
+      "invalid_grant for a subject that may not have the token":
+        "exchangeAssertion.notAllowed",
+    },
+    "docs/auth-catalog.md: key rotation": {
+      "the key is gone or past its date": "signAssertion.keyUnusable",
+    },
+  },
+  passwordSignIn: {
+    "docs/auth-scenario-doubles.md": {
+      "credentials-rejected": "submitPassword.rejected",
+      "human-challenge": "submitPassword.humanChallenge",
+      "passkey-required": "submitPassword.passkeyRequired",
+      "a second factor": "finishSignIn.secondFactorRequired",
+      "an address that was never confirmed":
+        "finishSignIn.secondFactorRequired",
+    },
+    "RFC 4226, section 7.3; RFC 6238, section 5.2": {
+      "a wrong or used code": "verifyOneTimeCode.codeRejected",
+      "too many wrong codes": "verifyOneTimeCode.lockedOut",
+    },
+    "docs/auth-catalog.md: recovery": {
+      "the second factor is lost": {
+        left: "getting a factor back happens on the provider's own page; here the person declines",
+      },
+    },
+  },
+  magicLink: {
+    "docs/auth-catalog.md: OTP / magic link / MFA": {
+      "resend limits": "followLink.resendLimited",
+      "expired proof": "followLink.expired",
+      "reused proof": "redeemLink.tokenRejected",
+      "an address that takes no mail": "followLink.notDelivered",
+    },
+  },
+  passkey: {
+    "Web Authentication Level 3, section 5.1.4": {
+      NotAllowedError: "signChallenge.declined",
+      "NotAllowedError with no credential": "signChallenge.noAuthenticator",
+      SecurityError: "signChallenge.originRejected",
+      AbortError: {
+        left: "only the page itself aborts the call, when it closes the step",
+      },
+    },
+    "Web Authentication Level 3, section 7.2": {
+      "a signature that does not verify": "verifyAssertion.assertionRejected",
+      "a challenge that is no longer open": "verifyAssertion.challengeExpired",
+    },
+  },
+  federatedSignIn: {
+    "SAML 2.0 Core, section 3.2.2.2": {
+      Requester: "signInAtProvider.requestRejected",
+      Responder: "signInAtProvider.unavailable",
+      VersionMismatch: "signInAtProvider.requestRejected",
+      AuthnFailed: "signInAtProvider.authenticationFailed",
+      RequestDenied: "signInAtProvider.notAssigned",
+      NoAuthnContext: "signInAtProvider.requestRejected",
+      NoPassive: { left: "a passive sign-in is never asked for" },
+    },
+    "docs/auth-catalog.md: SAML federation": {
+      signature: "validateAssertion.untrusted",
+      audience: "validateAssertion.audienceMismatch",
+      recipient: "validateAssertion.audienceMismatch",
+      expiry: "validateAssertion.replayedOrExpired",
+      replay: "validateAssertion.replayedOrExpired",
+    },
+  },
+  mutualTls: {
+    "RFC 8446, section 6.2": {
+      bad_certificate: "handshake.certificateRejected",
+      unsupported_certificate: "handshake.certificateRejected",
+      certificate_revoked: "handshake.certificateRejected",
+      certificate_expired: "handshake.certificateRejected",
+      certificate_unknown: "handshake.certificateRejected",
+      certificate_required: "handshake.certificateRejected",
+      unknown_ca: "handshake.certificateRejected",
+      access_denied: "handshake.notAllowed",
+      "a server certificate this side does not trust":
+        "handshake.serverUntrusted",
+    },
+    "RFC 8705, section 3": {
+      "a token bound to another certificate": {
+        left: "the family holds no token; it only opens the channel",
+      },
+    },
+  },
+  openidConnect: {
+    "RFC 6749, section 4.1.2.1": authorizationErrors("authenticate"),
+    "OpenID Connect Core 1.0, section 3.1.2.6": {
+      interaction_required: "authenticate.interactionRequired",
+      login_required: "authenticate.interactionRequired",
+      consent_required: "authenticate.interactionRequired",
+      account_selection_required: "authenticate.accountSelectionRequired",
+      invalid_request_uri: "authenticate.requestRejected",
+      invalid_request_object: "authenticate.requestRejected",
+      request_not_supported: "authenticate.requestRejected",
+      request_uri_not_supported: "authenticate.requestRejected",
+      registration_not_supported: "authenticate.requestRejected",
+    },
+    "RFC 6749, section 5.2": tokenErrors("exchangeCode", "codeRejected"),
+    "RFC 7591, section 3.2.2": registrationErrors,
+    "RFC 9207, section 2.4": {
+      "a wrong issuer": "authenticate.issuerMismatch",
+    },
+  },
+  accountChoice: {
+    "RFC 8628, sections 3.2 and 3.5": deviceErrors,
+    "RFC 7591, section 3.2.2": registrationErrors,
+    "docs/auth-catalog.md: Account sign-in with a choice after approval": {
+      denial: "approveOnDevice.declined",
+      expiry: "approveOnDevice.expired",
+      slow_down: polling,
+      "refused choice": "bindChosenTarget.choiceRefused",
+      "session ended": "chooseTarget.sessionEnded",
+      "session ended before the choice is asked for":
+        "bindOnlyTarget.sessionEnded",
+      "session ended after the choice": "bindChosenTarget.sessionEnded",
+      "other user": "bindOnlyTarget.differentUser",
+      "other user, after the choice": "bindChosenTarget.differentUser",
+    },
+    "docs/live-auth.md: The choice after approval": {
+      "more than one permitted target": "bindOnlyTarget.choiceRequired",
+      "a listing that was cut off": "bindOnlyTarget.choiceRequired",
+      "nothing permitted": "bindOnlyTarget.nothingPermitted",
+    },
+  },
+  authMdAnonymous: {
+    "auth.md for apps": {
+      invalid_request: malformed,
+      "no anonymous registration": "registerAgent.unsupported",
+      "too many registrations": "registerAgent.rateLimited",
+      "an expired assertion": "exchangeAssertion.assertionRejected",
+    },
+  },
+  authMdClaim: {
+    "auth.md for apps": {
+      invalid_request: malformed,
+      invalid_claim_token: "startClaim.claimExpired",
+      claimed_or_in_flight: "startClaim.alreadyClaimed",
+      claim_expired: "approveClaim.claimExpired",
+      authorization_pending: polling,
+      slow_down: polling,
+      expired_token: "approveClaim.codeExpired",
+    },
+  },
+  authMdServiceAuth: {
+    "auth.md for apps": {
+      "invalid_request for the address": "requestAccess.emailRejected",
+      "no service_auth": "requestAccess.unsupported",
+      claim_expired: "approveAccess.claimExpired",
+      invalid_claim_token: "approveAccess.claimExpired",
+      authorization_pending: polling,
+      slow_down: polling,
+      expired_token: "approveAccess.codeExpired",
+      "a revoked registration": "exchangeClaimedAssertion.assertionRejected",
+    },
+    "docs/auth-catalog.md: auth.md service_auth": {
+      denial: "approveAccess.declined",
+      expiry: "approveAccess.codeExpired",
+      "identity mismatch": "approveAccess.identityMismatch",
+    },
+  },
+  authMdIdentityAssertion: {
+    "auth.md for apps: registration": {
+      ...identityErrors("registerIdentity"),
+      invalid_request: malformed,
+      interaction_required: "registerIdentity.interactionRequired",
+      "no identity assertion": "registerIdentity.unsupported",
+    },
+    "auth.md for apps: first link": {
+      ...identityErrors("startLink"),
+      interaction_required: "startLink.started",
+      authorization_pending: polling,
+      slow_down: polling,
+      expired_token: "approveLink.codeExpired",
+      claim_expired: "approveLink.claimExpired",
+    },
+    "auth.md for apps: revocation": {
+      "identity-assertion-revoked":
+        "exchangeClaimedAssertion.assertionRejected",
+    },
+    "docs/auth-catalog.md: auth.md identity assertion": {
+      "consent refused": "confirmIdentity.declined",
+      "untrusted issuer": "registerIdentity.issuerUntrusted",
+      "invalid proof": "registerIdentity.proofInvalid",
+      reauthentication: "registerIdentity.loginRequired",
+      "step-up": "registerIdentity.interactionRequired",
+    },
+  },
+  accountRegistration: {
+    "docs/auth-scenario-doubles.md": registrationRefusals,
+    "docs/auth-catalog.md: OTP / magic link / MFA": {
+      "resend limits": "enterConfirmationCode.resendLimited",
+      "wrong code": "confirmAddress.codeRejected",
+      "expired proof": "confirmAddress.codeRejected",
+    },
+  },
+  accountRegistrationByLink: {
+    "docs/auth-scenario-doubles.md": {
+      ...registrationRefusals,
+      "a person who says they finished and did not": "readAccount.notConfirmed",
+    },
+    "docs/auth-catalog.md: OTP / magic link / MFA": {
+      "resend limits": "followConfirmationLink.resendLimited",
+      "expired proof": "readAccount.notConfirmed",
+    },
+  },
+  accountRegistrationUnconfirmed: {
+    "docs/auth-scenario-doubles.md": registrationRefusals,
+  },
+  totpEnrolment: {
+    "RFC 4226, section 7.3; RFC 6238, section 5.2": {
+      "a wrong or used code": "confirmEnrolment.codeRejected",
+      "too many wrong codes": "confirmEnrolment.lockedOut",
+    },
+  },
+  mcpAuthorization: {
+    "RFC 6749, section 4.1.2.1": authorizationErrors("authorize"),
+    "RFC 6749, section 5.2": tokenErrors("exchangeCode", "codeRejected"),
+    "RFC 6749, section 6": tokenErrors("refresh", "refreshRejected"),
+    "RFC 7591, section 3.2.2": registrationErrors,
+    "RFC 8707, section 2": {
+      "invalid_target from the authorization endpoint":
+        "authorize.resourceRejected",
+      "invalid_target from the token endpoint": "exchangeCode.resourceRejected",
+      "invalid_target for a refresh": "refresh.resourceRejected",
+    },
+    "docs/auth-catalog.md: MCP HTTP authorization": {
+      "missing discovery": "discoverResource.unsupported",
+      "missing PKCE": "discoverServer.pkceUnsupported",
+      "invalid resource": "discoverResource.resourceMismatch",
+      "insufficient scopes": "callServer.insufficientScope",
+    },
+  },
+  requestSigning: {
+    "RFC 9421, sections 3.2 and 5": {
+      "a component that cannot be covered": "signRequest.componentMissing",
+      "a signature that does not verify": "sendSigned.signatureInvalid",
+      "a signature outside its time": "sendSigned.signatureExpired",
+      "a nonce seen before": "sendSigned.signatureReplayed",
+      "Accept-Signature": "sendSigned.differentSignatureRequested",
+      "an unknown key": "sendSigned.keyRejected",
+    },
+  },
+  webBotAuth: {
+    "docs/auth-scenario-doubles.md": {
+      "a lapsed signature": "presentSignature.signatureExpired",
+      "a key the directory never published":
+        "presentSignature.keyNotInDirectory",
+    },
+  },
+  publicAccess: {
+    "docs/auth-catalog.md: Public / no authentication": {
+      "the resource later requires authorization":
+        "readPublicly.authorizationRequired",
+    },
+  },
+  githubAppAccess: {
+    "GitHub: registering an app from a manifest; installing an app": {
+      "a code that is an hour old": "convertManifest.codeRejected",
+      "an app made under another account": "convertManifest.wrongOwner",
+      "an installation an owner has to approve": "installApp.approvalRequested",
+      "a suspended installation": "mintToken.installationGone",
+    },
+  },
+  githubUserAccess: {
+    "GitHub: generating a user access token": {
+      access_denied: "authorizeUser.denied",
+      bad_verification_code: "exchangeUserGrant.grantRejected",
+      bad_refresh_token: "refreshUserToken.refreshRejected",
+      incorrect_client_credentials: "exchangeUserGrant.appRejected",
+      device_flow_disabled: "authorizeUserByDevice.deviceFlowDisabled",
+      expired_token: "authorizeUserByDevice.expired",
+      authorization_pending: polling,
+      slow_down: polling,
+    },
+  },
+};
+
+/** "step.outcome" is an outcome the flow declares. */
+function declares(name: string, ending: string): boolean {
+  const [step, outcome] = ending.split(".") as [string, string];
+  return anyFlow(name).operators[step]?.outcomes[outcome] !== undefined;
+}
+
+test("every flow names the documents its endings come from", () => {
+  assert.deepEqual(
+    Object.keys(contracts).filter((name) => !(name in documents)),
+    [],
+  );
+});
+
+for (const [name, sources] of Object.entries(documents)) {
+  test(`${name}: everything its documents say can happen has an ending, or a reason it has none`, () => {
+    const missing = Object.entries(sources).flatMap(([source, says]) =>
+      Object.entries(says).flatMap(([event, answer]) => {
+        if (typeof answer !== "string") {
+          assert.ok(answer.left.length > 0);
+          return [];
+        }
+        return declares(name, answer)
+          ? []
+          : [`${source}: ${event} needs ${answer}`];
+      }),
+    );
+    assert.deepEqual(missing, []);
+  });
+}
+
+test("a user-id with a colon is refused before it is sent (RFC 7617, section 2)", async () => {
+  const schema = catalog.httpBasic.facts.entered.value.schema as StandardSchema;
+  const refuses = async (value: unknown): Promise<boolean> =>
+    ((await schema["~standard"].validate(value)).issues?.length ?? 0) > 0;
+  assert.equal(await refuses({ username: "ada", password: "a:b" }), false);
+  assert.equal(await refuses({ username: "a:da", password: "ab" }), true);
+});
+
+/** The rows of the first table under a heading, or in the whole document. */
+function tableRows(path: string, firstColumn: string): string[] {
+  const lines = readFileSync(
+    new URL(`../../${path}`, import.meta.url),
+    "utf8",
+  ).split("\n");
+  const at = lines.findIndex((line) => line.startsWith(`| ${firstColumn} `));
+  assert.ok(at >= 0, `${path} has no table that starts with ${firstColumn}`);
+  const rows: string[] = [];
+  for (let next = at + 2; lines[next]?.startsWith("|"); next += 1)
+    rows.push((lines[next]?.split(" | ")[0] ?? "").slice(1).trim());
+  return rows;
+}
+
+test("every family in docs/auth-catalog.md is declared", () => {
+  const families: Readonly<Record<string, readonly string[]>> = {
+    "API key / personal access token": ["apiKey"],
+    "HTTP Basic": ["httpBasic"],
+    "Forms/session auth": [
+      "passwordSignIn",
+      "accountRegistration",
+      "accountRegistrationUnconfirmed",
+    ],
+    "OAuth authorization code + PKCE": ["oauthAuthorizationCode"],
+    "OAuth device authorization": ["oauthDevice"],
+    "Account sign-in with a choice after approval": ["accountChoice"],
+    "auth.md anonymous + claim": ["authMdAnonymous", "authMdClaim"],
+    "auth.md service_auth": ["authMdServiceAuth"],
+    "auth.md identity assertion": ["authMdIdentityAssertion"],
+    "OpenID Connect": ["openidConnect"],
+    "SAML federation": ["federatedSignIn"],
+    "Passkeys / WebAuthn": ["passkey"],
+    "OTP / magic link / MFA": [
+      "magicLink",
+      "passwordSignIn",
+      "totpEnrolment",
+      "accountRegistrationByLink",
+    ],
+    "Client credentials / JWT assertions": [
+      "oauthClientCredentials",
+      "jwtAssertion",
+    ],
+    "MCP HTTP authorization": ["mcpAuthorization"],
+    "Public / no authentication": ["publicAccess"],
+    "Certificate / workload federation / token exchange": [
+      "mutualTls",
+      "oauthTokenExchange",
+    ],
+  };
+  assert.deepEqual(
+    tableRows("docs/auth-catalog.md", "Family / profile"),
+    Object.keys(families),
+  );
+  assert.deepEqual(
+    Object.values(families)
+      .flat()
+      .filter((name) => !(name in catalog)),
+    [],
+  );
+});
+
+test("every scenario in docs/auth-scenario-doubles.md has a flow, or a reason it has none", () => {
+  const driver =
+    "how the browser driver stops on a page; the provider ended nothing";
+  const actor =
+    "delegation adds an actor to the authorization code flow under a draft that is not settled";
+  const scenarios: Readonly<Record<string, Answer>> = {
+    "sign-in": "passwordSignIn",
+    "sign-in-rejected": "passwordSignIn.submitPassword.rejected",
+    "sign-in-after-provider-fault": "passwordSignIn.submitPassword.unavailable",
+    "sign-in-unverified-account":
+      "passwordSignIn.finishSignIn.secondFactorRequired",
+    "sign-in-human-challenge": "passwordSignIn.submitPassword.humanChallenge",
+    "sign-in-form-targets-another-origin": { left: driver },
+    "registration-with-emailed-code": "accountRegistration",
+    "registration-enrolls-an-authenticator": "totpEnrolment",
+    "registration-with-confirmation-link": "accountRegistrationByLink",
+    "registration-requiring-terms": "accountRegistration",
+    "registration-terms-accepted-by-a-person": "accountRegistration",
+    "registration-terms-with-nobody-to-accept":
+      "accountRegistration.createAccount.consentRequired",
+    "registration-leaves-the-newsletter-alone": "accountRegistration",
+    "registration-with-a-region-choice": "accountRegistrationUnconfirmed",
+    "registration-region-chosen-by-a-person": "accountRegistrationUnconfirmed",
+    "registration-region-with-nobody-to-choose":
+      "accountRegistrationUnconfirmed.createAccount.choiceRequired",
+    "registration-address-already-in-use":
+      "accountRegistration.createAccount.accountExists",
+    "registration-recovers-with-fresh-address": {
+      left: "a run is for one address; another address is another run",
+    },
+    "registration-started-from-sign-in": "accountRegistration",
+    "registration-human-challenge":
+      "accountRegistration.createAccount.humanChallenge",
+    "sign-in-with-second-factor":
+      "passwordSignIn.finishSignIn.secondFactorRequired",
+    "authorization-code-with-consent": "oauthAuthorizationCode",
+    "authorization-code-denied": "oauthAuthorizationCode.authorize.declined",
+    "authorization-requires-registration-first": {
+      left: "registering happens on the provider's page, inside the hand-off",
+    },
+    "device-approval": "oauthDevice",
+    "device-code-entered-by-a-person": "oauthDevice",
+    "device-code-with-nobody-to-enter-it": { left: driver },
+    "device-authorization-with-consent": "oauthDevice",
+    "device-link-with-its-code-goes-to-a-person": "oauthDevice",
+    "page-without-any-ceremony": { left: driver },
+    "inert-sign-in-control": { left: driver },
+    "sign-in-that-never-accepts": { left: driver },
+    "challenge-cleared-by-a-person": {
+      left: "the person clears it in the page the browser driver holds",
+    },
+    "challenge-declined-by-a-person": { left: driver },
+    "challenge-claimed-without-clearing-it":
+      "passwordSignIn.submitPassword.humanChallenge",
+    "passkey-handed-to-a-person": "passkey",
+    "passkey-required-with-nobody-to-ask":
+      "passwordSignIn.submitPassword.passkeyRequired",
+    "conditional-passkey-needs-no-person": "passwordSignIn",
+    "basic-dialog-answered-by-a-person": "httpBasic",
+    "basic-dialog-with-nobody-to-ask": { left: driver },
+    "access-token-issued-for-private-collection": "apiKey",
+    "anonymous-access-then-claim": "authMdClaim",
+    "application-registered-and-installed": "githubAppAccess",
+    "openid-connect-identity": "openidConnect",
+    "saml-post-binding": "federatedSignIn",
+    "mcp-authorization-with-resource-binding": "mcpAuthorization",
+    "public-resource-needs-no-ceremony": "publicAccess",
+    "delegated-authorization": { left: actor },
+    "delegated-authorization-needs-the-agent-to-authenticate": { left: actor },
+    "delegated-authorization-unknown-agent": { left: actor },
+    "signed-agent-passes-the-bot-gate": "webBotAuth",
+    "unsigned-agent-meets-the-bot-gate": {
+      left: "the agent has no key, so the flow does not start",
+    },
+    "expired-signature-is-not-a-signature":
+      "webBotAuth.presentSignature.signatureExpired",
+    "unknown-signing-key-is-refused":
+      "webBotAuth.presentSignature.keyNotInDirectory",
+  };
+  assert.deepEqual(
+    tableRows("docs/auth-scenario-doubles.md", "Scenario").map((cell) =>
+      cell.replaceAll("`", ""),
+    ),
+    Object.keys(scenarios),
+  );
+  assert.deepEqual(
+    Object.entries(scenarios).flatMap(([scenario, answer]) => {
+      if (typeof answer !== "string") return [];
+      const [name, ...ending] = answer.split(".") as [string, ...string[]];
+      const known = name in catalog || name in github;
+      return known && (ending.length === 0 || declares(name, ending.join(".")))
+        ? []
+        : [`${scenario} needs ${answer}`];
+    }),
+    [],
+  );
+});
+
+/**
+ * How long each person's step stays open, or why nothing closes it. What the
+ * clock knows is only that nobody answered, so the outcome recorded may not say
+ * that a code or a link is gone: the provider's answer says that.
+ */
+type Deadline =
+  | {
+      readonly minutes: number;
+      readonly outcome: string;
+      readonly why: string;
+    }
+  | { readonly none: string };
+
+const form: Deadline = {
+  none: "nothing at the provider is waiting for the form, so it stays open until the person answers",
+};
+const handOff: Deadline = {
+  minutes: 10,
+  outcome: "abandoned",
+  why: "the server keeps the state of a browser hand-off for ten minutes",
+};
+const emailed: Deadline = {
+  minutes: 15,
+  outcome: "unanswered",
+  why: "the server keeps an emailed verification for fifteen minutes",
+};
+const authMdCode: Deadline = {
+  minutes: 10,
+  outcome: "unanswered",
+  why: "auth.md gives a user code ten minutes at most",
+};
+const githubHandOff: Deadline = {
+  minutes: 60,
+  outcome: "abandoned",
+  why: "the server keeps a GitHub hand-off, and GitHub keeps a manifest code, for one hour",
+};
+
+const deadlines: Readonly<Record<string, Readonly<Record<string, Deadline>>>> =
+  {
+    apiKey: { collect: form },
+    httpBasic: { collect: form },
+    oauthAuthorizationCode: { authorize: handOff },
+    oauthDevice: {
+      approveOnDevice: {
+        minutes: 30,
+        outcome: "unanswered",
+        why: "RFC 8628, section 3.2, gives a device code 1800 seconds in its example; a provider that gives less says so when it is polled",
+      },
+    },
+    oauthClientCredentials: {},
+    oauthTokenExchange: {},
+    jwtAssertion: {},
+    passwordSignIn: {
+      enterPassword: form,
+      enterOneTimeCode: {
+        minutes: 10,
+        outcome: "unanswered",
+        why: "the provider holds the half-finished sign-in open only for a short time",
+      },
+    },
+    magicLink: { askAddress: form, followLink: emailed },
+    passkey: {
+      signChallenge: {
+        minutes: 5,
+        outcome: "unanswered",
+        why: "Web Authentication Level 3, section 15.1, recommends 300000 milliseconds",
+      },
+    },
+    federatedSignIn: { signInAtProvider: handOff },
+    mutualTls: {},
+    openidConnect: { authenticate: handOff },
+    accountChoice: {
+      approveOnDevice: {
+        minutes: 30,
+        outcome: "unanswered",
+        why: "the same step as in oauthDevice",
+      },
+      chooseTarget: {
+        minutes: 10,
+        outcome: "unanswered",
+        why: "a sign-in is held in custody while the choice is open, and should not be held for ever",
+      },
+    },
+    authMdAnonymous: {},
+    authMdClaim: {
+      askEmail: {
+        none: "a registration can be claimed for as long as its claim token lasts, and starting the claim says when it has run out",
+      },
+      approveClaim: authMdCode,
+    },
+    authMdServiceAuth: { askEmail: form, approveAccess: authMdCode },
+    authMdIdentityAssertion: { confirmIdentity: form, approveLink: authMdCode },
+    accountRegistration: {
+      enterDetails: form,
+      enterConfirmationCode: emailed,
+    },
+    accountRegistrationByLink: {
+      enterDetails: form,
+      followConfirmationLink: emailed,
+    },
+    accountRegistrationUnconfirmed: { enterDetails: form },
+    totpEnrolment: {
+      addToAuthenticator: {
+        minutes: 10,
+        outcome: "unanswered",
+        why: "the provider keeps a key that is not active only for a short time",
+      },
+    },
+    mcpAuthorization: { authorize: handOff },
+    requestSigning: {},
+    webBotAuth: {},
+    publicAccess: { confirmPublic: form },
+    githubAppAccess: {
+      chooseTarget: form,
+      registerApp: githubHandOff,
+      installApp: githubHandOff,
+    },
+    githubUserAccess: {
+      chooseTarget: form,
+      registerApp: githubHandOff,
+      authorizeUser: githubHandOff,
+      authorizeUserByDevice: {
+        minutes: 15,
+        outcome: "expired",
+        why: "GitHub gives a device code 900 seconds, and this step holds the code itself",
+      },
+    },
+  };
+
+test("every flow has a line in the table of deadlines", () => {
+  assert.deepEqual(
+    [...Object.keys(catalog), ...Object.keys(github)].filter(
+      (name) => !(name in deadlines),
+    ),
+    [],
+  );
+});
+
+for (const [name, steps] of Object.entries(deadlines)) {
+  test(`${name}: every person's step closes at its deadline, or has a reason to stay open`, () => {
+    const people = Object.entries(anyFlow(name).operators).filter(
+      ([, { actor }]) => actor === "human",
+    );
+    assert.deepEqual(
+      Object.fromEntries(
+        people.map(([step, { expires }]) => [step, expires ?? "stays open"]),
+      ),
+      Object.fromEntries(
+        Object.entries(steps).map(([step, deadline]) => [
+          step,
+          "none" in deadline
+            ? "stays open"
+            : { after: deadline.minutes * 60_000, outcome: deadline.outcome },
+        ]),
+      ),
+    );
+    for (const [step, { expires, outcomes, interface: spec }] of people) {
+      if (expires === undefined) continue;
+      const outcome = outcomes[expires.outcome] as OutcomeDecl;
+      assert.ok(
+        ["retry", "unsure"].includes(outcome.effect.kind),
+        `${step}: the clock cannot show ${meaning(outcome)}`,
+      );
+      assert.ok(
+        !spec?.actions.some((action) => action.outcome === expires.outcome),
+        `${step}: a person can report "${expires.outcome}", so it does not mean that nobody answered`,
+      );
+      assert.doesNotMatch(
+        outcome.description,
+        /\b(entered|opened|confirmed|approved|signed)\b/,
+        `${step}: the clock does not know what the person did elsewhere`,
+      );
+    }
+  });
+}
+
+test("when only the clock runs out the same device code is shown again, and the provider says when it is gone", async () => {
+  const minute = 60_000;
+  let clock = Date.UTC(2026, 0, 1);
+  let started = 0;
+  type Device = typeof catalog.oauthDevice;
+  const adapters: Adapters<Device["facts"], Device["operators"]> = {
+    probes: {
+      client: async () => ({ held: true, value: { clientId: "client" } }),
+      accessToken: async () => ({ held: false }),
+    },
+    operators: {
+      registerClient: async () => ({ outcome: "unsupported" }),
+      refresh: async () => ({ outcome: "refreshRejected" }),
+      startDevice: async () => {
+        started += 1;
+        return {
+          outcome: "started",
+          values: {
+            deviceGrant: {
+              userCode: `CODE-${started}`,
+              verificationUri: "https://provider.example/device",
+            },
+          },
+        };
+      },
+    },
+  };
+  const journal = memoryJournal([]);
+  const vault = memoryVault();
+  const call = (answer?: Parameters<typeof advance>[2]) =>
+    advance(
+      catalog.oauthDevice,
+      { runId: "run", adapters, journal, vault, now: () => clock },
+      answer,
+    );
+
+  const first = await call();
+  assert.ok(first.status === "awaiting");
+  assert.equal(first.request.operator, "approveOnDevice");
+  assert.equal(first.wakeAt, clock + 30 * minute);
+
+  clock += 30 * minute;
+  const second = await call();
+  assert.ok(second.status === "awaiting");
+  assert.notEqual(second.request.requestId, first.request.requestId);
+  assert.equal(second.request.operator, "approveOnDevice");
+  assert.equal(started, 1, "the clock says nothing about the code");
+
+  const third = await call({
+    requestId: second.request.requestId,
+    outcome: "expired",
+  });
+  assert.ok(third.status === "awaiting");
+  assert.equal(third.request.operator, "approveOnDevice");
+  assert.equal(started, 2, "the provider said the code was gone");
+});
+
+/** The flows that are checked under a bound, and how far they go without one. */
+const underBounds: readonly {
+  readonly name: string;
+  readonly bound: Bound;
+  readonly ceremony: () => Ceremony;
+  readonly invalidations: number;
+}[] = [
+  ...Object.entries(expected).flatMap(([name, { bounded }]) =>
+    bounded === undefined
+      ? []
+      : [
+          {
+            name,
+            bound: bounded,
+            ceremony: () => flow(name),
+            invalidations: 1,
+          },
+        ],
+  ),
+  {
+    name: "githubUserAccess",
+    bound: githubUserBound,
+    ceremony: () => anyFlow("githubUserAccess"),
+    invalidations: 2,
+  },
+  {
+    name: "sign-in-and-enrol",
+    bound: signInAndEnrolBound,
+    ceremony: signInAndEnrol,
+    invalidations: 1,
+  },
+  {
+    name: "passkey-or-password",
+    bound: passkeyOrPasswordBound,
+    ceremony: passkeyOrPassword,
+    invalidations: 1,
+  },
+];
+
+/** A flow with fewer states than this is explored whole, in about a second. */
+const SMALL = 250_000;
+
+for (const { name, bound, ceremony, invalidations } of underBounds) {
+  test(`${name}: it is too large to be explored whole in every run`, () => {
+    assert.ok(bound.states > SMALL);
+    const result = check(ceremony(), { invalidations, maxStates: SMALL });
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.violations, []);
+  });
+
+  // The measurement behind each reason. It takes minutes and gigabytes, so it
+  // runs when it is asked for:
+  //   KERNEL_UNBOUNDED=1 node --max-old-space-size=8192 \
+  //     --no-experimental-webstorage --import tsx --test tests/kernel/flows.test.ts
+  if (process.env.KERNEL_UNBOUNDED === "1")
+    test(`${name}: without a bound every property holds, in the stated number of states`, () => {
+      const result = check(ceremony(), {
+        invalidations,
+        maxStates: Infinity,
+      });
+      assert.equal(result.complete, true);
+      assert.deepEqual(result.violations, []);
+      assert.equal(result.states, bound.states);
+    });
+}
