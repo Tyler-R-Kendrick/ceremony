@@ -58,6 +58,27 @@ Stages|BrokenNoClaimForLost|NamedIsThere|broken variant: such a stage goes befor
 Stages|ReachStagesThree|NeverThreeStaged|reached: three callers have staged an answer
 Stages|ReachStagesEndedAfterThree|NeverEndedAfterThree|reached: a run ends after three deaths
 Stages|ReachStagesLeft|NothingLeft|the limit: a caller overtaken while it stages dies and leaves its stage
+Wakes|Wakes|holds|the four rules: two passes over the outbox at once
+Wakes|WakesCaller|holds|the same, a pass beside another caller and one wait more
+Wakes|BrokenWakesEntryLater|NotStranded|broken variant: the entry of a moment is made after the journal names it
+Wakes|BrokenWakesNoLook|OldIsLeft|broken variant: a pass goes on with a run that has left that wait
+Wakes|BrokenWakesNotArmed|NotStranded|broken variant: a pass goes on with a run and has made no other entry before
+Wakes|BrokenWakesBusyIsDone|NotStranded|broken variant: that entry is closed though the run was busy
+Wakes|BrokenWakesTakesPending|NotStranded|broken variant: a pass makes an entry anew that another one still needs
+Wakes|BrokenWakesNoClaim|PassCloses|broken variant: a pass closes an entry that another one is delivering
+Wakes|BrokenWakesUndoesAll|NotStranded|broken variant: that entry is closed after a call that failed on the way
+Wakes|BrokenWakesNotOver|OverIsLeft|broken variant: a pass goes on with a run whose record says that it is over
+Wakes|BrokenWakesDeleted|OldIsLeft|broken variant: the first entry of a wait begins a run whose journal is deleted
+Wakes|BrokenWakesDeletedAgain|OverIsLeft|broken variant: the same, by an entry that a pass has made for itself
+Wakes|BrokenWakesStaysOver|NotStranded|broken variant: the record goes on to say so when the run was opened again
+Wakes|ReachWakesTakenUp|NeverTakenUp|reached: a run is found in the middle of its work
+Wakes|ReachWakesTwice|NeverTwice|reached: two passes deliver one entry
+Wakes|ReachWakesAfterEnd|NeverAfterEnd|reached: a run that is over is looked at once more
+Wakes|ReachWakesOverMeanwhile|NeverAfterNoted|reached: a pass that looked just before the run was over goes on with it
+Wakes|ReachWakesDeleted|NeverFirstAfterDelete|reached: the first entry of a wait outlives the journal
+Wakes|ReachWakesDeletedAgain|NeverMoreAfterDelete|reached: an entry that a pass has made for itself outlives the journal
+Wakes|ReachWakesSlowPass|NotStranded|the limit: a pass held up for a minute before it takes the run
+Wakes|ReachWakesCallerDied|NotStranded|the limit: a caller that is no pass dies in the middle of its work
 Custody|Custody|holds|the four rules, a fact a probe can find
 Custody|CustodyUnfindable|holds|the four rules, a value only its reply carried
 Custody|BrokenFailedProbeIsAbsent|OneEffect|broken variant: a failed probe is read as absent
