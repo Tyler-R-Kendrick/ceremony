@@ -20,12 +20,10 @@ import {
   boundedResponseJson,
   tooLargeAfterSend,
 } from "../connectors/auth/response-bound.js";
+import { CALL_MS, neverSent, within } from "./calls.js";
 
-/**
- * How long one step may take, from its call to its result. A caller's lease is
- * a minute, and what the step made has still to be kept in it.
- */
-export const GITHUB_CALL_MS = 15_000;
+/** How long one step may take. */
+export const GITHUB_CALL_MS = CALL_MS;
 
 export interface GitHubCalls {
   /** Reaches https://api.github.com and https://github.com. */
@@ -126,28 +124,6 @@ export function read<T>(step: string, answer: Answer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
-/** Whether `error` came before there was a connection to send anything on. */
-function neverSent(error: unknown): boolean {
-  const cause = (error as { readonly cause?: unknown } | undefined)?.cause;
-  // One failure for each address that was tried, when there were several.
-  const failures: readonly unknown[] =
-    cause instanceof AggregateError ? cause.errors : [cause];
-  return (
-    failures.length > 0 &&
-    failures.every((failure) => {
-      const { code, syscall } = (failure ?? {}) as {
-        readonly code?: unknown;
-        readonly syscall?: unknown;
-      };
-      return (
-        syscall === "connect" ||
-        syscall === "getaddrinfo" ||
-        code === "UND_ERR_CONNECT_TIMEOUT"
-      );
-    })
-  );
-}
-
 /**
  * GitHub marks a limit with 429, or with 403 and one of these: seconds to wait,
  * a budget that is used up, or a message. A suspended installation is refused
@@ -218,18 +194,9 @@ export function githubAsk(calls: GitHubCalls): Ask {
   const now = calls.now ?? Date.now;
 
   return async (step, url, init) => {
-    const limit = new AbortController();
-    const { signal } = limit;
-    let timer: NodeJS.Timeout | undefined;
-    // A fetch that makes a request of its own from this one can lose the signal
-    // to the garbage collector, so the step does not wait for it to give up.
-    const over = new Promise<NoAnswer>((resolve) => {
-      timer = setTimeout(() => {
-        limit.abort();
-        resolve({ outcome: "timedOut" });
-      }, calls.limitMs ?? GITHUB_CALL_MS);
-    });
-    const answered = async (): Promise<Answer | NoAnswer> => {
+    const answered = async (
+      signal: AbortSignal,
+    ): Promise<Answer | NoAnswer> => {
       const response = await send(url, {
         ...init,
         headers: { ...init.headers, "user-agent": "ceremony" },
@@ -256,15 +223,15 @@ export function githubAsk(calls: GitHubCalls): Ask {
       };
     };
     try {
-      return await Promise.race([answered(), over]);
+      return await within<Answer | NoAnswer, NoAnswer>(
+        calls.limitMs ?? GITHUB_CALL_MS,
+        { outcome: "timedOut" },
+        answered,
+      );
     } catch (error) {
-      if (signal.aborted || tooLargeAfterSend(error)) {
-        return { outcome: "timedOut" };
-      }
+      if (tooLargeAfterSend(error)) return { outcome: "timedOut" };
       if (neverSent(error)) return { outcome: "unavailable" };
       throw new Error(`${step}: the connection to GitHub failed`);
-    } finally {
-      clearTimeout(timer);
     }
   };
 }

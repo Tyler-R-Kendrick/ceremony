@@ -1,0 +1,630 @@
+/**
+ * The runs of a browser session on the kernel, whatever they connect.
+ *
+ * A run belongs to the browser session that began it. Nobody else reads it,
+ * answers it or comes back to it from a provider. Each hand-off to a provider has
+ * a random `state`, kept for one request of one run. What comes back with it is
+ * told to the run as an outcome the host observed, for that request, so the
+ * kernel takes it once and only while the request is open. What a page sends is
+ * the name of an action and no more.
+ *
+ * A run may hand over to a new one. Whoever asks for the old one gets the new one.
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ActorContext } from "../../core/operation-contracts.js";
+import {
+  JournalConflict,
+  type HumanAnswer,
+  type InterfaceSpec,
+  type RunStatus,
+  type Vault,
+} from "../../kernel/index.js";
+import { storeJournal, WAKE_TASK, wakeRuns } from "../../kernel/store/index.js";
+import { agentMayAnswer, type Asking } from "../../kernel/ui/agent.js";
+import {
+  assertRequestBoundary,
+  boundedJson,
+  reserveRequest,
+} from "../authorization.js";
+import {
+  authenticatedActor,
+  AuthorizationError,
+  requireCapability,
+  type HostIdentityAdapter,
+} from "../identity.js";
+import {
+  PersistenceConflict,
+  type AsyncCeremonyStore,
+  type RecordKey,
+} from "../persistence/index.js";
+import { attention, PRIVATE_HEADERS } from "./pages.js";
+
+/** How long an answer waits for another caller to let go of the run. */
+const PATIENCE_MS = 5_000;
+const AGAIN_MS = 50;
+
+/** Whose a run is, and what it was begun under. Kept beside its journal. */
+export interface Run {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly subjectId: string;
+  readonly sessionId: string;
+  readonly configurationVersion: string;
+  /** The hand-off for the request that was open when a page was last asked for. */
+  readonly handOff?: { readonly requestId: string; readonly state: string };
+  /** The run that goes on in place of this one. */
+  readonly next?: string;
+}
+
+/** What the `state` of a hand-off stands for. */
+export interface HandOff {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly requestId: string;
+  /** The step that hands the person over. */
+  readonly operator: string;
+}
+
+/** A run its caller may go on with. */
+export interface Admitted<R extends Run = Run> {
+  readonly actor: ActorContext;
+  readonly run: R;
+}
+
+export type Awaiting = Extract<RunStatus, { readonly status: "awaiting" }>;
+
+export const digest = (...parts: readonly unknown[]): string =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+/** The one value a query has under `name`, or nothing. */
+export const only = (url: URL, name: string): string | undefined => {
+  const [value, ...more] = url.searchParams.getAll(name);
+  return more.length === 0 ? value : undefined;
+};
+
+export const denied = (): AuthorizationError =>
+  new AuthorizationError("denied");
+
+export const waitsFor = (
+  status: RunStatus,
+  requestId: string,
+): status is Awaiting =>
+  status.status === "awaiting" && status.request.requestId === requestId;
+
+export const unavailable = (status: 404 | 405): Response =>
+  Response.json({ error: "unavailable" }, { status, headers: PRIVATE_HEADERS });
+
+const requirePerson = (actor: ActorContext): void => {
+  if (actor.actorKind !== "human") throw denied();
+  requireCapability(actor, "executor");
+};
+
+/** The runs that connect one kind of thing, and how they go on. */
+export interface Family<R extends Run, A extends Admitted<R>> {
+  /** Names the records of these runs in the store, so it never changes. */
+  readonly name: string;
+  readonly store: AsyncCeremonyStore;
+  readonly identity: HostIdentityAdapter;
+  readonly origin: string;
+  /** The path of every route of these runs, with a slash at its end. */
+  readonly path: string;
+  /** Who the person is sent to, as the title of a page has it. */
+  readonly service: string;
+  /** The flow: what a page may show of it, and which steps an agent may answer. */
+  readonly flow: Asking;
+  /** Where the person goes on after the provider. */
+  returnUrl(runId: string): string;
+  /** Refuses a run the host does not allow now. That it is the actor's is known. */
+  admit(actor: ActorContext, run: R): Promise<A>;
+  /** Whether what the run was begun under is still what the host has. */
+  isCurrent(actor: ActorContext, run: R): Promise<boolean>;
+  /** One call of `advance`. */
+  advance(admitted: A, answer?: HumanAnswer): Promise<RunStatus>;
+}
+
+/** The routes of a family. */
+export interface Routes<A> {
+  begin(actor: ActorContext, request: Request): Promise<Response>;
+  state(admitted: A): Promise<Response>;
+  human(admitted: A): Promise<Response>;
+  answered(admitted: A, request: Request): Promise<Response>;
+  /** Where providers send a person back to, by the path. */
+  readonly returns: Readonly<
+    Record<string, (actor: ActorContext, url: URL) => Promise<Response>>
+  >;
+}
+
+export interface Beginning<R extends Run, A extends Admitted<R>> {
+  /** Tells the last runs of one session apart, where it may have several. */
+  readonly place: RecordKey;
+  configurationVersion(): Promise<string>;
+  /**
+   * The run that is begun. `last` is the one before of this session, and `ended`
+   * how that one ended, where it could still be asked.
+   */
+  next(begun: Run, last: R | undefined, ended: RunStatus | undefined): R;
+  /** What has to be so before the run is there. */
+  ready?(admitted: A, last: R | undefined): Promise<void>;
+}
+
+type Deliver = (input: { runId: string; deliveryId: string }) => Promise<void>;
+type Subject = Pick<ActorContext, "tenantId" | "subjectId">;
+
+/** Takes a wake-up, or answers false where the run is none of its. */
+export type Wake = (
+  subject: Subject,
+  input: Parameters<Deliver>[0],
+) => Promise<boolean>;
+
+/** What `deliverContinuations` wakes the runs of this subject with. */
+export const wakesOf = (
+  families: readonly { readonly wake: Wake }[],
+  subject: Subject,
+): ReadonlyMap<string, Deliver> =>
+  new Map([
+    [
+      WAKE_TASK,
+      async (input) => {
+        for (const { wake } of families) {
+          if (await wake(subject, input)) return;
+        }
+        throw denied();
+      },
+    ],
+  ]);
+
+/** Kept in a vault while one of the runs that use it is out with a one-time value. */
+interface Trade {
+  readonly runId: string;
+  readonly id: string;
+}
+const TRADE = "#trade";
+
+/**
+ * The version `TRADE` has in `vault` while no other run trades there, or nothing
+ * where one still does after a while. A caller trades under the lease of its run,
+ * so a trade whose run is free to take has lost its caller.
+ */
+export async function noTrade(
+  store: AsyncCeremonyStore,
+  { actor, run }: Admitted,
+  vault: Vault,
+): Promise<string | undefined> {
+  const until = performance.now() + PATIENCE_MS;
+  for (;;) {
+    const over = await vault.version(TRADE);
+    const trade = (await vault.get(TRADE)) as Trade | undefined;
+    if (trade === undefined || trade.runId === run.id) return over;
+    const other = storeJournal(store, {
+      tenant: actor.tenantId,
+      runId: trade.runId,
+    });
+    const free = await other.hold?.(randomUUID());
+    if (free !== undefined) {
+      await free.release();
+      return over;
+    }
+    if (performance.now() >= until) return undefined;
+    await delay(AGAIN_MS);
+  }
+}
+
+/**
+ * Does `work` as the only trade of all runs that use `vault`, or answers nothing
+ * where another one is out for long.
+ */
+export async function alone<T>(
+  store: AsyncCeremonyStore,
+  admitted: Admitted,
+  vault: Vault,
+  work: () => Promise<T>,
+): Promise<T | undefined> {
+  const mine: Trade = { runId: admitted.run.id, id: randomUUID() };
+  for (;;) {
+    const over = await noTrade(store, admitted, vault);
+    if (over === undefined) return undefined;
+    if (await vault.put(TRADE, mine, over)) break;
+  }
+  try {
+    return await work();
+  } finally {
+    const end = async (): Promise<void> => {
+      const over = await vault.version(TRADE);
+      const trade = (await vault.get(TRADE)) as Trade | undefined;
+      if (trade?.id === mine.id) await vault.delete(TRADE, over);
+    };
+    // One that is left is over once its run is free.
+    await end().catch(() => undefined);
+  }
+}
+
+export function createRuns<R extends Run, A extends Admitted<R>>(
+  family: Family<R, A>,
+) {
+  const { store } = family;
+
+  const runKey = (tenant: string, runId: string): RecordKey => ({
+    tenant,
+    kind: "session",
+    id: `kernel-${family.name}-run:${runId}`,
+  });
+  /** Names the last run this session began, for what `more` says. */
+  const latestKey = (
+    actor: ActorContext,
+    ...more: readonly string[]
+  ): RecordKey => ({
+    tenant: actor.tenantId,
+    kind: "session",
+    id: `kernel-${family.name}-latest:${digest(actor.subjectId, actor.sessionId, ...more)}`,
+  });
+  const handOffKey = (tenant: string, state: string): RecordKey => ({
+    tenant,
+    kind: "handoff",
+    id: `kernel-${family.name}:${digest(state)}`,
+  });
+
+  /** The most characters each shown value takes, for the layout of the page. */
+  const longestOf = (
+    shows: Readonly<Record<string, unknown>>,
+  ): Readonly<Record<string, number>> =>
+    Object.fromEntries(
+      Object.keys(shows).flatMap((name) => {
+        const longest = family.flow.facts[name]?.longest;
+        return longest === undefined ? [] : [[name, longest]];
+      }),
+    );
+
+  const json = (runId: string, status: RunStatus): Response =>
+    Response.json(
+      {
+        ...status,
+        ...(status.status === "awaiting"
+          ? {
+              request: {
+                ...status.request,
+                longest: longestOf(status.request.shows),
+                agentAnswers: agentMayAnswer(
+                  family.flow,
+                  status.request.operator,
+                ),
+              },
+            }
+          : {}),
+        runId,
+      },
+      { headers: PRIVATE_HEADERS },
+    );
+
+  /** A page that says why the run did not go on, with the way back to it. */
+  const says = (runId: string, text: string, status?: number): Response =>
+    attention(family.service, text, family.returnUrl(runId), status);
+
+  const inUse = (runId: string): Response =>
+    says(runId, "The connection is busy. Load this page again in a moment.");
+
+  const read = async (tenant: string, runId: string) =>
+    (await store.transaction((tx) => tx.get<R>(runKey(tenant, runId))))?.value;
+
+  /** The run of this name, or the one that goes on in its place by now. */
+  const current = async (
+    tenant: string,
+    runId: string,
+  ): Promise<R | undefined> => {
+    const run = await read(tenant, runId);
+    return run?.next === undefined ? run : current(tenant, run.next);
+  };
+
+  /** Refuses a run that is not the actor's, or that the host does not allow. */
+  const admit = async (actor: ActorContext, run: R | undefined): Promise<A> => {
+    if (
+      run === undefined ||
+      run.subjectId !== actor.subjectId ||
+      run.sessionId !== actor.sessionId
+    ) {
+      throw denied();
+    }
+    return family.admit(actor, run);
+  };
+
+  /** The actor's run, or nothing where the host allows it no longer. */
+  const stillAdmitted = async (
+    actor: ActorContext,
+    run: R,
+  ): Promise<A | undefined> => {
+    try {
+      return await admit(actor, run);
+    } catch (error) {
+      if (error instanceof AuthorizationError) return undefined;
+      throw error;
+    }
+  };
+
+  const goOn = async (
+    admitted: A,
+    answer?: HumanAnswer,
+  ): Promise<RunStatus> => {
+    try {
+      return await family.advance(admitted, answer);
+    } catch (error) {
+      // Another caller has the run by now, and it can be asked for at once.
+      if (error instanceof JournalConflict) {
+        return { status: "busy", until: Date.now() };
+      }
+      throw error;
+    }
+  };
+
+  /**
+   * `goOn` for somebody who will not ask again by themselves. Going on twice with
+   * one answer is safe: it is for one request, which closes when it is taken.
+   */
+  const goOnSoon = async (
+    admitted: A,
+    answer?: HumanAnswer,
+  ): Promise<RunStatus> => {
+    const until = performance.now() + PATIENCE_MS;
+    for (;;) {
+      const status = await goOn(admitted, answer);
+      if (status.status !== "busy" || performance.now() >= until) return status;
+      await delay(AGAIN_MS);
+    }
+  };
+
+  /** Goes on with the last run of the session, or begins one where it is over. */
+  const begin = async (
+    actor: ActorContext,
+    beginning: Beginning<R, A>,
+  ): Promise<{ readonly admitted: A; readonly status: RunStatus }> => {
+    const key = beginning.place;
+    for (;;) {
+      const configurationVersion = await beginning.configurationVersion();
+      const latest = await store.transaction((tx) =>
+        tx.get<{ runId: string }>(key),
+      );
+      const last = latest && (await read(actor.tenantId, latest.value.runId));
+      let ended: RunStatus | undefined;
+      if (last?.configurationVersion === configurationVersion) {
+        // The host may refuse only what that run is for, and allow another.
+        // Where it refuses the person, it refuses the new run below as well.
+        const admitted = await stillAdmitted(actor, last);
+        ended = admitted && (await goOn(admitted));
+        if (
+          admitted !== undefined &&
+          ended !== undefined &&
+          ended.status !== "success" &&
+          ended.status !== "failed"
+        ) {
+          return { admitted, status: ended };
+        }
+      }
+      const run = beginning.next(
+        {
+          schemaVersion: 1,
+          id: randomUUID(),
+          subjectId: actor.subjectId,
+          sessionId: actor.sessionId,
+          configurationVersion,
+        },
+        last,
+        ended,
+      );
+      const admitted = await admit(actor, run);
+      await beginning.ready?.(admitted, last);
+      try {
+        await store.transaction(async (tx) => {
+          await tx.put(key, { runId: run.id }, latest?.revision ?? null);
+          await tx.put(runKey(actor.tenantId, run.id), run, null);
+        });
+      } catch (error) {
+        // This session has just begun a run elsewhere, and that is the one.
+        if (error instanceof PersistenceConflict) continue;
+        throw error;
+      }
+      return { admitted, status: await goOn(admitted) };
+    }
+  };
+
+  /**
+   * Has a new run go on in place of this one, and answers the new one. `place` is
+   * the one the run was begun with.
+   */
+  const handOver = async ({ actor, run }: A, place: RecordKey): Promise<R> => {
+    const key = runKey(actor.tenantId, run.id);
+    for (;;) {
+      try {
+        return await store.transaction(async (tx) => {
+          const record = await tx.get<R>(key);
+          if (record === undefined) throw denied();
+          const { handOff: _, next, ...begun } = record.value;
+          if (next !== undefined) {
+            const there = await tx.get<R>(runKey(actor.tenantId, next));
+            if (there === undefined) throw denied();
+            return there.value;
+          }
+          const following = { ...begun, id: randomUUID() } as unknown as R;
+          const latest = await tx.get<{ runId: string }>(place);
+          if (latest?.value.runId === run.id) {
+            await tx.put(place, { runId: following.id }, latest.revision);
+          }
+          await tx.put(
+            key,
+            { ...record.value, next: following.id } satisfies Run,
+            record.revision,
+          );
+          await tx.put(runKey(actor.tenantId, following.id), following, null);
+          return following;
+        });
+      } catch (error) {
+        if (!(error instanceof PersistenceConflict)) throw error;
+      }
+    }
+  };
+
+  /**
+   * What a page has chosen for the request that is open, or an answer for a page
+   * that is behind.
+   */
+  const chosen = async (
+    admitted: A,
+    choice: { readonly requestId: string; readonly action: string },
+  ): Promise<
+    | Response
+    | {
+        readonly open: Awaiting;
+        readonly action: InterfaceSpec["actions"][number];
+      }
+  > => {
+    const open = await goOnSoon(admitted);
+    if (!waitsFor(open, choice.requestId)) return json(admitted.run.id, open);
+    const action = open.request.interface.actions.find(
+      ({ id }) => id === choice.action,
+    );
+    if (action === undefined) throw new AuthorizationError("invalid_request");
+    return { open, action };
+  };
+
+  /** The state of the hand-off for this request. It has one, however often. */
+  const stateFor = async (
+    { actor, run }: A,
+    requestId: string,
+    operator: string,
+  ): Promise<string> => {
+    const key = runKey(actor.tenantId, run.id);
+    for (;;) {
+      try {
+        return await store.transaction(async (tx) => {
+          const record = await tx.get<R>(key);
+          if (record === undefined) throw denied();
+          const { handOff } = record.value;
+          if (handOff?.requestId === requestId) return handOff.state;
+          const state = randomBytes(32).toString("base64url");
+          await tx.put(
+            key,
+            { ...record.value, handOff: { requestId, state } } satisfies Run,
+            record.revision,
+          );
+          await tx.put(
+            handOffKey(actor.tenantId, state),
+            {
+              schemaVersion: 1,
+              runId: run.id,
+              requestId,
+              operator,
+            } satisfies HandOff,
+            null,
+          );
+          return state;
+        });
+      } catch (error) {
+        if (!(error instanceof PersistenceConflict)) throw error;
+      }
+    }
+  };
+
+  /**
+   * Keeps what `state` stands for, where each visit to a provider has one of its
+   * own. A return by any of them is for the same request, which is taken once.
+   */
+  const keepHandOff = async <H extends HandOff>(
+    { actor }: A,
+    state: string,
+    handOff: H,
+  ): Promise<void> => {
+    await store.transaction((tx) =>
+      tx.put(handOffKey(actor.tenantId, state), handOff, null),
+    );
+  };
+
+  /** The hand-off the return is from, or nothing where there never was one. */
+  const handOffOf = async <H extends HandOff = HandOff>(
+    actor: ActorContext,
+    url: URL,
+  ): Promise<H | undefined> => {
+    const state = only(url, "state");
+    if (state === undefined || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+      return undefined;
+    }
+    const key = handOffKey(actor.tenantId, state);
+    return (await store.transaction((tx) => tx.get<H>(key)))?.value;
+  };
+
+  /** Answers a request for a path under `family.path`. */
+  const http = async (
+    request: Request,
+    routes: Routes<A>,
+  ): Promise<Response> => {
+    const { origin, identity } = family;
+    assertRequestBoundary(request, { origin, maxBytes: 4096 });
+    const actor = await authenticatedActor(request, identity);
+    requirePerson(actor);
+    await reserveRequest(store, actor);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const { method } = request;
+    if (path === `${family.path}runs`) {
+      return method === "POST"
+        ? routes.begin(actor, request)
+        : unavailable(405);
+    }
+    const comesBack = Object.hasOwn(routes.returns, path)
+      ? routes.returns[path]
+      : undefined;
+    if (comesBack !== undefined) {
+      return method === "GET" ? comesBack(actor, url) : unavailable(405);
+    }
+    const [, runId, part] =
+      /^\/runs\/([0-9a-f-]{36})(?:\/(human|answer))?$/.exec(
+        path.slice(family.path.length - 1),
+      ) ?? [];
+    if (runId === undefined) return unavailable(404);
+    if (method !== (part === "answer" ? "POST" : "GET")) {
+      return unavailable(405);
+    }
+    const admitted = await admit(actor, await current(actor.tenantId, runId));
+    if (part === "answer") return routes.answered(admitted, request);
+    if (part === "human") return routes.human(admitted);
+    return routes.state(admitted);
+  };
+
+  const wake: Wake = async ({ tenantId, subjectId }, input) => {
+    const run = await read(tenantId, input.runId);
+    if (run === undefined) return false;
+    if (run.subjectId !== subjectId) throw denied();
+    // The run goes on for the person, under the session that began it.
+    const actor: ActorContext = {
+      tenantId,
+      subjectId,
+      sessionId: run.sessionId,
+      actorKind: "system",
+      capabilities: ["executor"],
+    };
+    // A run whose configuration is gone goes on for nobody, so its moments
+    // pass. The person who asks for a connection then gets another run.
+    if (await family.isCurrent(actor, run)) {
+      await wakeRuns(store, tenantId, async () =>
+        goOn(await admit(actor, run)),
+      )(input);
+    }
+    return true;
+  };
+
+  return {
+    admit,
+    begin,
+    chosen,
+    current,
+    goOn,
+    goOnSoon,
+    handOffOf,
+    handOver,
+    http,
+    inUse,
+    json,
+    keepHandOff,
+    latestKey,
+    says,
+    stateFor,
+    wake,
+  };
+}

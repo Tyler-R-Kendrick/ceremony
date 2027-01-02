@@ -789,8 +789,8 @@ refused before there is a run. A run that was begun there goes on and ends there
 and connecting again in its session goes on with it. With the flag off the old
 path is as it was, and the runs of the kernel are kept for when it is on again. An
 embedded host passes `kernelGitHub: true` to
-`createGitHubRuntime`. The routes are in `src/server/kernel/routes.ts`, and
-`hostedHttp` mounts them:
+`createGitHubRuntime`. The routes are in `src/server/kernel/routes.ts`, on what all
+connections share in `runs.ts`, and `hostedHttp` mounts them:
 
 | Route                      | What it does                                                                                   |
 | -------------------------- | ---------------------------------------------------------------------------------------------- |
