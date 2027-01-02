@@ -728,3 +728,8 @@ The first two fail without line 163 of `credential-routes.ts`, the second and th
 given up while its caller is alive, and that caller dies later. It fails without line 229. In the other
 a caller dies with the answer staged, and the delivery of the last wake-up gives the run up, is held up
 after each of its steps, and loses the run there. It passes without line 233 too, as the model says.
+
+## The chart
+
+`chart.mmd` is one refresh token as one run meets it, from `Chart.cfg` and `view.mjs`
+through `/statechart`. It leaves out other callers and other places.
