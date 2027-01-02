@@ -11,7 +11,7 @@
 # Exit 0: every config did what is recorded, and the code does what the models
 # say.  Exit 1: something changed.  Exit 2: there is no such group.
 set -u
-groups='shared'
+groups='told shared'
 group=${1:-all}
 case " all $groups " in
   *" $group "*) ;;
@@ -27,6 +27,15 @@ trap 'rm -rf "$out"' EXIT
 # group | spec | config | expected | what it is
 #   expected is "holds", or the name of the rule that must break
 table='
+told|Told|Told|holds|two requests, four runs of a session, a token that ends, another session that gets one, and a caller that dies
+told|Told|ToldThree|holds|the same with four requests, one after another, and five runs
+told|Told|ToldAges|holds|the same with three requests, two tokens from elsewhere, and two whole lives of a token
+told|Told|BrokenLooksConnected|AskedWhereNeeded|broken variant: a run that asks is not followed where there is a token by now
+told|Told|BrokenLooksExpired|ToldWhileValid|broken variant: a run that is connected is told as it is, however old its token
+told|Told|BrokenSettlesAgain|ToldWhileValid|broken variant: the run that comes next is not looked at again
+told|Told|ReachFollowedTwice|NeverFollowedTwice|reached: the run that comes next is behind as well
+told|Told|ReachOpenedAgain|NeverOpened|reached: a run that was over finds that what it had got is gone
+told|Told|ReachLeftStaged|NeverLeftStaged|reached: a caller died with a token in hand that has ended since
 shared|Shared|Shared|holds|three runs at a time, six in all, a token that ends, and three things that go wrong: a caller dies, the provider is down, the store does not keep the token
 shared|Shared|SharedStalls|holds|the same where callers are given up on and live, with two things that go wrong
 shared|Shared|LimitAsksLate|OneAsks|the limit: a caller that was held up asks beside the next one

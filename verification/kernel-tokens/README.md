@@ -8,6 +8,7 @@ left behind. Each of these protocols has a model of its own here:
 
 | Group | Model | About |
 | --- | --- | --- |
+| `told` | `Told.tla` | what a person is told of an access token that may have ended, or come since |
 | `shared` | `Shared.tla` | the token that all runs of a tenant share, for which nobody approves |
 
     verification/kernel-tokens/check.sh
@@ -61,6 +62,53 @@ is stopped too (`meetingsBehind` of `meets.ts`), or it is over before the first 
 
 These tests do not see every line of the tables below. Where a section says that a test fails
 without a line, or does not notice one, that line was taken out of the code to see it.
+
+## What a person is told
+
+`Told.tla` has one session with up to five runs that share the access token of one place, and
+two callers. A caller begins a run, loads the address of any run there was, or comes back with
+an approval. A token is fresh, then short (`freshIn` does not take it any more), then old
+(`isExpired`). Another session of the person may get a token at any time.
+
+| Rule | What it says | Result |
+| --- | --- | --- |
+| `ToldWhileValid` | Nobody is answered `success` unless a token of theirs was valid at some moment since the request came, whoever died before | Holds |
+| `AskedWhereNeeded` | Nobody is answered `awaiting` who had a fresh token in their place all that time | Holds |
+
+"Since the request came" cannot be stronger: a token may end between the last look and the
+answer. A token that is staged by a run and not in its place yet counts as one of theirs.
+
+| Action | Code (`oauth-runs.ts`) | Config without it |
+| --- | --- | --- |
+| `Begins`, `Loads` | `beginFor`, line 989, and `current` in `runs.ts` | |
+| `Holds`, `Looks`, `Decides`, `Asks`, `Applies` | `goOn` of one run: the probe `accessToken`, which has the runner drop a token that is short or old (`goneWith` in `src/kernel/run.ts`, lines 1021 to 1037), a refresh or the trade of a code, and the end of that step. A caller that dies between the last two leaves the token to the next one | |
+| `LooksLast` | `lastOf`, line 972 | none: no rule needs it. A test of its own fails without it |
+| `LooksBehind` | `isBehind`, lines 973 to 976 | `BrokenLooksConnected`, `BrokenLooksExpired` |
+| `Follows` | `inNewRun`, line 978, and `settled` once more, line 982 | `BrokenSettlesAgain` |
+
+`HandsOver` is `handOver` of `runs.ts` in one step: one transaction. `Holds` finds the run
+busy or takes it, `Looks` stands for all that the runner reads before it decides. A token that
+comes or ends in between is seen as if it had just before, or by `LooksBehind`. The probe and
+the drop are one step: the drop is over the version that was looked at, so a token that comes
+in between stays, as if it had come after both. A run that is over and finds its token dropped
+by another one is opened again (`ReachOpenedAgain`). `Applies` stores over the version that
+was there when the token was staged. Where that one was only dropped since, the caller who
+made the token stores it still, and one that finishes for a dead caller does not. A step that
+`Asks` a provider and stages the answer is one action: nothing is told before it is staged.
+
+Bounds: `Told` 4 runs, 3 requests, 2 steps of ageing; `ToldThree` 5 runs, 4 requests, 3 steps;
+`ToldAges` 5 runs, 3 requests, 4 steps. One caller dies in each. Left out: three requests at
+once, a host that changes its configuration, and that a refresh puts its token in the place
+before it is staged too (`KeepsAccess` of `Refresh.tla`): the place then has it earlier than
+here. `settled` runs once more after a device code was approved (`device-routes.ts`, line
+385), which is the same steps again. The group takes
+two to three minutes, most of it for `ToldThree` and `ToldAges`, with a minute and a half each.
+
+`told.test.ts` stops a request for the address of a run after each of its steps, and there another
+session gets a token, or the token ends. Every answer is one that TLC prints (`ToldMeets.tla`), and
+the other way round: `MeetsAsked` (2 answers), `MeetsConnected` (3) and `MeetsEnding` (2). It fails
+without either half of `isBehind`. Another test loads the address of a run that was over and asks
+again, after its session has begun another one, and fails without `lastOf`.
 
 ## The token of a tenant
 
