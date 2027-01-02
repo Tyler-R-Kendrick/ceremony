@@ -38,6 +38,11 @@ export interface Rule {
 export interface SheetLayout {
   readonly tape: Tape;
   readonly boxes: Readonly<Record<string, BoxRefs>>;
+  /**
+   * Every box once, in the order a page puts them in its document, which is
+   * the order Tab and a screen reader go through them.
+   */
+  readonly order: readonly string[];
   readonly height: Ref;
   readonly rules: readonly Rule[];
   readonly domain: Domain;
@@ -50,6 +55,17 @@ export interface SheetOptions {
   readonly longest?: Readonly<Record<string, number>>;
   /** Give a shown value the lines it needs. Off shows why it must. */
   readonly wrapShown?: boolean;
+  /** Place the primary action before the others. Off shows why it must be. */
+  readonly primaryFirst?: boolean;
+  /** Put actions in the document as they are placed. Off, as they are declared. */
+  readonly tabAsPlaced?: boolean;
+  /** Keep a line of body text short enough to follow. Off shows why it must be. */
+  readonly limitBody?: boolean;
+  /**
+   * Make each action in a row as wide as its label. Off, they get equal shares
+   * of the row and one height, and a label that wraps leaves the baseline.
+   */
+  readonly fitActions?: boolean;
   readonly domain?: Domain;
 }
 
@@ -67,12 +83,27 @@ const EDGE = GUTTER - CLEARANCE;
 /** Every rule holds to within this much of a pixel. */
 export const TOLERANCE = 1 / 64;
 /**
- * Advance of one character as a share of the font size. The renderer uses a
- * fixed-width font; this is a little more than such fonts take, so the model
- * never fits more on a line than the browser does. It is the layout's one
- * assumption about the font, and the browser properties check it.
+ * The most one character takes, its letter spacing included, as a share of the
+ * font size. The model never fits more on a line than the browser does. With
+ * `NARROWEST` it is what the layout asks of the renderer. Fixed-width fonts
+ * differ by more than this, so the renderer spaces its letters to keep within
+ * the two, and the browser properties check that it does.
  */
 export const CHARACTER = 0.62;
+/**
+ * The least one character takes, its letter spacing included, as a share of
+ * the font size. A line holds the most characters at this advance, so the
+ * length of a line of body text is counted in it.
+ */
+const NARROWEST = 0.6;
+/** The most characters on one line of body text. */
+const MEASURE = 75;
+/** The smallest phone screen the primary action is to be reached on. */
+const SCREEN = { width: 320, height: 568 };
+/** An interface whose content ends by here must show its primary action there. */
+const SCREEN_CONTENT = 400;
+/** How far apart two baselines may be and still look like one. */
+const LEVEL = 0.2;
 /** Room a line must have to spare before the model trusts the text to fit on it. */
 const SPARE = 0.5;
 
@@ -134,6 +165,12 @@ export function sheetLayout(
 ): SheetLayout {
   const wrapActions = options.wrapActions ?? true;
   const wrapShown = options.wrapShown ?? true;
+  const primary = spec.actions.find(({ emphasis }) => emphasis === "primary");
+  /** The actions from left to right in a row, or from top to bottom. */
+  const placed =
+    primary === undefined || !(options.primaryFirst ?? true)
+      ? spec.actions
+      : [primary, ...spec.actions.filter((action) => action !== primary)];
   const shown = (spec.shows ?? []).map((fact) => {
     const longest = options.longest?.[fact];
     if (!isBound(longest)) {
@@ -204,13 +241,15 @@ export function sheetLayout(
     words: string,
     font: number,
     top: Ref,
+    room: Ref = content,
+    least: number = smallestContent,
   ): BoxRefs => {
     const box: BoxRefs = {
       x: pad,
       y: top,
-      width: content,
+      width: room,
       height: t.mul(
-        lines(words, font, content, smallestContent),
+        lines(words, font, room, least),
         t.affine(scale, LINE * font),
       ),
     };
@@ -227,8 +266,34 @@ export function sheetLayout(
   order.push(["title", title]);
   let last = title;
   if (spec.body.length > 0) {
-    last = text("body", spec.body, BODY_FONT, below(last, GAP));
+    const longestLine = MEASURE * NARROWEST * BODY_FONT;
+    last =
+      (options.limitBody ?? true)
+        ? text(
+            "body",
+            spec.body,
+            BODY_FONT,
+            below(last, GAP),
+            t.min(content, t.affine(scale, longestLine)),
+            Math.min(smallestContent, longestLine * largest),
+          )
+        : text("body", spec.body, BODY_FONT, below(last, GAP));
     order.push(["body", last]);
+    rules.push({
+      name: `body lines are at most ${MEASURE} characters`,
+      harm: "a line is so long that the eye loses the start of the next",
+      quantity:
+        spec.body.length <= MEASURE
+          ? t.constant(MEASURE - spec.body.length)
+          : // Less room than one character more would take.
+            t.sum(
+              [
+                [(MEASURE + 1) * NARROWEST * BODY_FONT, scale],
+                [-1, last.width],
+              ],
+              -SPARE,
+            ),
+    });
   }
 
   /**
@@ -332,7 +397,7 @@ export function sheetLayout(
   }
 
   // Two characters more than the label, so one line is never a tight fit.
-  const natural = spec.actions.map((action) =>
+  const natural = placed.map((action) =>
     t.max(
       t.affine(
         scale,
@@ -342,12 +407,19 @@ export function sheetLayout(
       t.constant(TARGET),
     ),
   );
+  const gaps = GAP * (placed.length - 1);
   const needed = t.sum(
     natural.map((size) => [1, size] as const),
-    GAP * (spec.actions.length - 1),
+    gaps,
   );
   const inline = t.step(t.sub(content, needed));
   const top = below(last, 3 * GAP);
+  const fitActions = options.fitActions ?? true;
+  const share = t.affine(content, 1 / placed.length, -gaps / placed.length);
+  // A row holds every label and two characters more for each, so an equal
+  // share of it holds at least the average label and two characters.
+  const averageLabel =
+    placed.reduce((sum, { label }) => sum + label.length, 0) / placed.length;
 
   /**
    * The actions laid out one way: side by side, or stacked. Both are computed
@@ -369,8 +441,12 @@ export function sheetLayout(
     const needs: Ref[] = [];
     let x = pad;
     let y = top;
-    spec.actions.forEach((action, index) => {
-      const actionWidth = sideBySide ? (natural[index] as Ref) : content;
+    placed.forEach((action, index) => {
+      const actionWidth = !sideBySide
+        ? content
+        : fitActions
+          ? (natural[index] as Ref)
+          : share;
       // Side by side a button is its label and two characters wide, so the
       // label needs one line; stacked, it wraps in the column's width.
       const need = lines(
@@ -378,7 +454,10 @@ export function sheetLayout(
         BODY_FONT,
         t.affine(actionWidth, 1, -BUTTON_PADDING),
         sideBySide
-          ? (action.label.length + 2) * CHARACTER * BODY_FONT * largest
+          ? ((fitActions ? action.label.length : averageLabel) + 2) *
+              CHARACTER *
+              BODY_FONT *
+              largest
           : smallestContent - BUTTON_PADDING,
       );
       const count = wrapActions ? need : t.constant(1);
@@ -409,6 +488,16 @@ export function sheetLayout(
           GAP,
         );
     });
+    if (sideBySide && !fitActions) {
+      const height = arranged
+        .map((box) => box.height)
+        .reduce((tallest, each) => t.max(tallest, each));
+      return {
+        boxes: arranged.map((box) => ({ ...box, height })),
+        counts,
+        needs,
+      };
+    }
     return { boxes: arranged, counts, needs };
   };
   const beside = arrange(true);
@@ -416,7 +505,7 @@ export function sheetLayout(
   const either = (quantity: (arrangement: typeof beside) => Ref): Ref =>
     t.blend(inline, quantity(beside), quantity(stacked));
 
-  const actionBoxes: BoxRefs[] = spec.actions.map((action, index) => {
+  const actionBoxes: BoxRefs[] = placed.map((action, index) => {
     const pick = (side: keyof BoxRefs): Ref =>
       either((arrangement) => (arrangement.boxes[index] as BoxRefs)[side]);
     const box: BoxRefs = {
@@ -468,7 +557,7 @@ export function sheetLayout(
     );
     if (index > 0) {
       rules.push({
-        name: `action ${action.id} clears action ${spec.actions[index - 1]?.id}`,
+        name: `action ${action.id} clears action ${placed[index - 1]?.id}`,
         harm: "two buttons overlap or touch",
         quantity: t.blend(
           inline,
@@ -490,8 +579,93 @@ export function sheetLayout(
           ),
         ),
       });
+      // A button centres its label, so the first line of a label is as far
+      // down as half the room the label leaves in its button.
+      const textTop = (at: number): Ref =>
+        t.sum([
+          [1, (beside.boxes[at] as BoxRefs).y],
+          [0.5, (beside.boxes[at] as BoxRefs).height],
+          [(-LINE * BODY_FONT) / 2, t.mul(beside.needs[at] as Ref, scale)],
+        ]);
+      const lower = t.sub(textTop(index), textTop(index - 1));
+      rules.push({
+        name: `action ${action.id} shares a baseline with action ${placed[index - 1]?.id}`,
+        harm: "the labels of buttons in a row sit at different heights",
+        // Stacked buttons are in no row.
+        quantity: t.blend(
+          inline,
+          t.affine(t.max(lower, t.affine(lower, -1)), -1, LEVEL),
+          t.constant(LEVEL),
+        ),
+      });
     }
     return box;
+  });
+
+  if (primary !== undefined) {
+    const reached = actionBoxes[placed.indexOf(primary)] as BoxRefs;
+    rules.push({
+      name: `action ${primary.id} is reachable without scrolling`,
+      harm: `a person with a ${SCREEN.width} by ${SCREEN.height} screen does not see the main button`,
+      // Zero or more where the button ends on the screen, where the content is
+      // too long for this to be asked, and where the page is wider than the
+      // screen by a pixel or more.
+      quantity: t.max(
+        t.max(
+          t.affine(bottom(reached), -1, SCREEN.height),
+          t.affine(bottom(last), 1, -SCREEN_CONTENT),
+        ),
+        t.affine(width, 1, -SCREEN.width - 1),
+      ),
+    });
+  }
+
+  const tabbed = (options.tabAsPlaced ?? true) ? placed : spec.actions;
+  const inOrder = [
+    ...order.map(([name]) => name),
+    ...tabbed.map(({ id }) => `action:${id}`),
+  ];
+  // From one control to the next, in the order Tab reaches them: to the right
+  // within a row of actions, and down everywhere else.
+  const stops = [
+    ...(spec.fields ?? []).map((field) => {
+      const box = boxes[`field:${field.name}`] as BoxRefs;
+      return {
+        name: `field:${field.name}`,
+        row: false,
+        beside: box,
+        stacked: box,
+      };
+    }),
+    ...tabbed.map((action) => {
+      const at = placed.indexOf(action);
+      return {
+        name: `action:${action.id}`,
+        row: true,
+        beside: beside.boxes[at] as BoxRefs,
+        stacked: stacked.boxes[at] as BoxRefs,
+      };
+    }),
+  ];
+  stops.slice(1).forEach((to, index) => {
+    const from = stops[index] as (typeof stops)[number];
+    const down = (upper: BoxRefs, lower: BoxRefs): Ref =>
+      t.sub(lower.y, bottom(upper));
+    rules.push({
+      name: `${to.name} follows ${from.name} in reading order`,
+      harm: "Tab jumps back over what a person has yet to read",
+      quantity: t.blend(
+        inline,
+        from.row && to.row
+          ? t.sum([
+              [1, to.beside.x],
+              [-1, from.beside.x],
+              [-1, from.beside.width],
+            ])
+          : down(from.beside, to.beside),
+        down(from.stacked, to.stacked),
+      ),
+    });
   });
 
   for (const [name, box] of order) {
@@ -550,6 +724,7 @@ export function sheetLayout(
   return {
     tape: t,
     boxes,
+    order: inOrder,
     height,
     rules: rules.map((rule) => ({
       ...rule,

@@ -5,7 +5,11 @@
  * sends back which action was chosen.
  */
 import { createParts, wrappedButton, wrappedChild } from "@ui-sdk/web";
-import { measure, sheetLayout } from "../../src/kernel/interface/sheet.js";
+import {
+  measure,
+  sheetLayout,
+  type Box,
+} from "../../src/kernel/interface/sheet.js";
 import type { PageRequest } from "./server.js";
 import { ceremonyStep, type StepAnswer } from "./step.js";
 
@@ -66,11 +70,7 @@ async function post(
   return status;
 }
 
-function place(
-  el: HTMLElement,
-  name: string,
-  box: { x: number; y: number; width: number; height: number },
-): void {
+function place(el: HTMLElement, name: string, box: Box): void {
   el.dataset.box = name;
   el.dataset.model = [box.x, box.y, box.width, box.height].join(",");
   Object.assign(el.style, {
@@ -188,8 +188,10 @@ function draw(): void {
   stage.style.height = `${drawn.height}px`;
 
   step ??= build(request);
-  for (const [name, part] of step.parts) {
-    place(part, name, drawn.boxes[name] as never);
+  // Tab follows the document, so the document follows the layout's order.
+  for (const name of layout.order) {
+    const part = step.parts.get(name) as HTMLElement;
+    place(part, name, drawn.boxes[name] as Box);
     if (part.parentElement === null) step.root.append(part);
   }
   if (step.root.parentElement === null) stage.replaceChildren(step.root);
