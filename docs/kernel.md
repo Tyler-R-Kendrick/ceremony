@@ -759,6 +759,10 @@ that address at GitHub for good. Its `state` says which path it is for.
   that app. The address of the old run then answers for the new one, `runId`
   included. If the person has created a second app from a page that was open
   already, its code is not traded, and they are told that they can delete the app.
+  Of the runs of one person only one trades a code at a time, under the lease of
+  that run, and only where there is no app. A run that comes to that step later
+  takes the app there is. A return that comes while another run's trade is out for
+  more than a few seconds is answered with a page that asks to load it again.
 - A hand-off has a `state` of 32 random bytes, for one request of one run. The
   return becomes an outcome the host reports for that request, so it counts once
   and only while the request is open. One that comes again changes nothing. The
