@@ -18,7 +18,9 @@ import { digest } from "./runs.js";
 export function bindingProviders(
   { service, fetch }: Pick<ConnectorRuntime, "service" | "fetch">,
   kind:
-    "oauth-authorization-code" | "oauth-device" = "oauth-authorization-code",
+    | "oauth-authorization-code"
+    | "oauth-device"
+    | "oauth-client-credentials" = "oauth-authorization-code",
 ): KernelOAuthHost {
   return {
     fetch,

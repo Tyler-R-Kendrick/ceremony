@@ -10,21 +10,22 @@ For Vercel, the checked-in `vercel.json` selects `npm run build:vercel`, which b
 
 Supply configuration through the host's protected environment, not through the browser Environment editor, recipe definitions or model tools:
 
-| Name                             | Purpose                                                                                                                                                                    |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CEREMONY_PUBLIC_ORIGIN`         | One exact HTTPS origin, with no path, query, credentials or fragment.                                                                                                      |
-| `CEREMONY_DATABASE_URL`          | Configured shared PostgreSQL connection with `sslmode=verify-full`; production rejects unverified TLS.                                                                     |
-| `CEREMONY_VAULT_KEY`             | 32-byte encryption key encoded as 64 hexadecimal characters, stored outside the database and backups.                                                                      |
-| `CEREMONY_VAULT_KEY_ID`          | Non-secret key identifier used by encrypted records.                                                                                                                       |
-| `CEREMONY_OIDC_ISSUER`           | Trusted end-user identity issuer. Deployment/workload OIDC is not a substitute.                                                                                            |
-| `CEREMONY_OIDC_CLIENT_ID`        | Registered hosted application client.                                                                                                                                      |
-| `CEREMONY_OIDC_CLIENT_SECRET`    | Server-only client secret when required by the identity provider.                                                                                                          |
-| `CEREMONY_TENANT_ID`             | Pinned deployment tenant; with `CEREMONY_TENANT_CLAIM`, optional home tenant (see below).                                                                                  |
-| `CEREMONY_GITHUB_ACCOUNT`        | Optional. Authorized GitHub target account; unset, GitHub is not offered.                                                                                                  |
-| `CEREMONY_KERNEL_GITHUB`         | Optional. `1` or unset has the GitHub connection on the [kernel](kernel.md#the-github-routes); `0` has it on the path before. Any other value stops the start.             |
-| `CEREMONY_KERNEL_OAUTH`          | Optional. `1` connects approved connectors on the [kernel](kernel.md#the-oauth-routes); `0` or unset does not. Any other value stops the start.                            |
-| `CEREMONY_KERNEL_DEVICE`         | Optional. `1` connects approved connectors with device authorization on the [kernel](kernel.md#the-device-routes); `0` or unset does not. Any other value stops the start. |
-| `CEREMONY_CONFIGURATION_VERSION` | Change when authority-relevant provider/origin/permission configuration changes.                                                                                           |
+| Name                                 | Purpose                                                                                                                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CEREMONY_PUBLIC_ORIGIN`             | One exact HTTPS origin, with no path, query, credentials or fragment.                                                                                                              |
+| `CEREMONY_DATABASE_URL`              | Configured shared PostgreSQL connection with `sslmode=verify-full`; production rejects unverified TLS.                                                                             |
+| `CEREMONY_VAULT_KEY`                 | 32-byte encryption key encoded as 64 hexadecimal characters, stored outside the database and backups.                                                                              |
+| `CEREMONY_VAULT_KEY_ID`              | Non-secret key identifier used by encrypted records.                                                                                                                               |
+| `CEREMONY_OIDC_ISSUER`               | Trusted end-user identity issuer. Deployment/workload OIDC is not a substitute.                                                                                                    |
+| `CEREMONY_OIDC_CLIENT_ID`            | Registered hosted application client.                                                                                                                                              |
+| `CEREMONY_OIDC_CLIENT_SECRET`        | Server-only client secret when required by the identity provider.                                                                                                                  |
+| `CEREMONY_TENANT_ID`                 | Pinned deployment tenant; with `CEREMONY_TENANT_CLAIM`, optional home tenant (see below).                                                                                          |
+| `CEREMONY_GITHUB_ACCOUNT`            | Optional. Authorized GitHub target account; unset, GitHub is not offered.                                                                                                          |
+| `CEREMONY_KERNEL_GITHUB`             | Optional. `1` or unset has the GitHub connection on the [kernel](kernel.md#the-github-routes); `0` has it on the path before. Any other value stops the start.                     |
+| `CEREMONY_KERNEL_OAUTH`              | Optional. `1` connects approved connectors on the [kernel](kernel.md#the-oauth-routes); `0` or unset does not. Any other value stops the start.                                    |
+| `CEREMONY_KERNEL_DEVICE`             | Optional. `1` connects approved connectors with device authorization on the [kernel](kernel.md#the-device-routes); `0` or unset does not. Any other value stops the start.         |
+| `CEREMONY_KERNEL_CLIENT_CREDENTIALS` | Optional. `1` connects approved connectors with client credentials on the [kernel](kernel.md#the-routes-without-a-person); `0` or unset does not. Any other value stops the start. |
+| `CEREMONY_CONFIGURATION_VERSION`     | Change when authority-relevant provider/origin/permission configuration changes.                                                                                                   |
 
 One of `CEREMONY_TENANT_ID` and `CEREMONY_TENANT_CLAIM` is required.
 
