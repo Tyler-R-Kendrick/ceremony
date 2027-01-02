@@ -600,7 +600,7 @@ its styles from them, so the two cannot differ.
 
 ## In the browser
 
-`examples/kernel` runs the GitHub App ceremony behind a UI SDK primitive
+`examples/kernel` runs every flow the kernel declares behind a UI SDK primitive
 (`@ui-sdk/core`, rendered as custom elements by `@ui-sdk/web`), which is in
 `src/kernel/ui` and which the package exports as `@ceremony/auth/kernel/ui`. The
 React component in `src/react/kernel-step.tsx` draws the same one. The primitive
@@ -610,6 +610,13 @@ in the document in the layout's order, which Tab follows. The page
 holds no secret and names no value; it says which action was chosen. For each
 fact an interface shows, the server sends the words to draw and their bound.
 An account name that does not fit its bound is asked for again, not cut short.
+
+The page has a link to each flow (`/?flow=<name>`), and a flow is where it was
+left when the page comes back to it. What the flows connect to is played from
+their declarations (`examples/kernel/world.ts`): a step ends as one hopes until a
+button of the page takes away what the run rests on, or has the next step end
+another way. A flow in which nobody is asked anything has no choice to make, so
+there each new run is what may end another way.
 
 The step is a group with the title of its interface as its name. Enter in a field
 gives the primary answer. Where an answer was not taken, `reopen` turns the
@@ -629,7 +636,7 @@ shows, even where the host says otherwise. Without `agentAnswers` only a person
 may answer. This keeps an agent that uses the bridge to its part; code that runs
 on the page can still press the buttons.
 
-The harness gives each of the two steps at GitHub a deadline: ten minutes, or
+Each step that has a deadline keeps it in the harness, or closes after
 `HAND_OFF_MS` milliseconds. The server sets a timer for `wakeAt` and advances
 the run then, whether or not a page is open. It passes `wakeAt` on to the page,
 which asks where the run stands at that time and draws what it is told.
@@ -641,9 +648,28 @@ them, text is never cut off, every value an interface shows is there and
 whole, body lines are short enough to follow, tab order is reading order,
 every target can be hit, nothing spills sideways,
 no secret reaches the page, only derived interfaces and declared endings
-appear, an answer is final, and work settles. `npm run test:bombadil` explores
-the page in three font stacks in turn, each for the time given: a fixed-width
-one, a proportional one and a wide one (`/?font=wide`).
+appear, each only where the kernel lets it come after the one before, an answer
+is final, and work settles.
+
+Bombadil chooses what to press in one state of the page and presses it a moment
+later. So that it never answers an interface it has not seen, nothing on the
+page can be pressed while the page is at work, and a step that closes by itself
+is off for a second before the next one is drawn. Two interfaces that Bombadil
+sees one after the other then also came one after the other.
+
+What each flow may show, and which interface or ending may come after which, is
+in `examples/kernel/flows.json`. It is generated from the kernel:
+`examples/kernel/generate.ts` listens to the controller while the model checker
+plays every environment against it. Run it after a change to a flow or to the
+controller; `tests/kernel/ui-flows.test.ts` works the same out a second way and
+fails on a file that is out of date.
+
+`npm run test:bombadil` explores every flow for the time given, one after
+another, each in one of three font stacks: a fixed-width one, a proportional one
+and a wide one (`/?font=wide`). The GitHub App is explored in all three. With 90
+seconds each that takes 48 minutes, so CI does it in four jobs.
+`npm run test:bombadil -- 90s --flow apiKey` explores one flow, and
+`--model <path>` holds the page against another file of flows.
 
 Its first run failed, usefully. The layout wrapped text by character count;
 the browser wraps at spaces. The body of one interface needed a line more than
@@ -661,7 +687,8 @@ npm run test:kernel      # declarations, controller, checker, interpreter, layou
 # minutes; the CI job kernel-store runs it
 node --no-experimental-webstorage --import tsx --test "tests/kernel-store/*.test.ts"
 npm run kernel:harness   # http://127.0.0.1:4180
-npm run test:bombadil    # needs Chromium; not part of npm test, a CI job of its own
+node --import tsx examples/kernel/generate.ts   # writes examples/kernel/flows.json
+npm run test:bombadil    # needs Chromium; not part of npm test, CI jobs of its own
 ```
 
 ## Flows declared

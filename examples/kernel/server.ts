@@ -1,184 +1,56 @@
 /**
- * A small host for the GitHub App ceremony, for exercising the kernel in a
- * real browser. GitHub is a double that lives in this process; the journal
- * and the vault are in memory. The page can also play the environment: expire
- * the token, remove the installation, delete the app, or start a new run on
- * what is left or on nothing.
+ * A small host for every flow the kernel declares, for exercising them in a
+ * real browser. What each flow connects to is a double that lives in this
+ * process (`world.ts`); the journals and the vaults are in memory. Each flow has
+ * a run of its own, which stays where it is while the page is on another. The
+ * page can also play the environment: take away what a run rests on, have the
+ * next step end another way, or start a new run on what is left or on nothing.
+ * With `&alone` in its address it has no links to the other flows, so whoever
+ * explores it stays on its own.
  *
- * A step that sends the person to GitHub closes after a while. The kernel holds
- * no timer, so this host wakes the run at that moment, whether or not a page is
- * open.
+ * A step that waits on something outside the page closes after a while. The
+ * kernel holds no timer, so this host wakes the run at that moment, whether or
+ * not a page is open.
  */
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import {
   advance,
-  compose,
+  defineCeremony,
   memoryJournal,
   memoryVault,
-  type Adapters,
-  type FactDecl,
-  type HumanAnswer,
+  type Ceremony,
   type InterfaceRequest,
   type JournalEntry,
-  type OperatorDecl,
   type RunStatus,
 } from "../../src/kernel/index.js";
-import {
-  githubApp,
-  githubAppAccess,
-  githubInstallation,
-  type GitHubAppCredentials,
-  type GitHubTarget,
-} from "../../src/kernel/flows/github-app.js";
 import { SHEET_STYLE } from "../../src/kernel/interface/sheet.js";
 import { agentMayAnswer } from "../../src/kernel/ui/agent.js";
+import { flows } from "./flows.js";
 import { FONT_STACKS, isFontStack, type FontStack } from "./fonts.js";
+import { words } from "./values.js";
 import { wakeAt } from "./wake.js";
+import { World, type PageAnswer } from "./world.js";
 
-/**
- * How long a person has for each step that sends them to GitHub: ten minutes,
- * or `HAND_OFF_MS` milliseconds.
- */
-const expires = {
-  after: Number(process.env.HAND_OFF_MS ?? 600_000),
-  outcome: "abandoned",
-} as const;
+/** The flow of a page whose address names none. */
+const FIRST = "githubAppAccess";
 
-/** GitHub App access with a deadline on both steps the person does at GitHub. */
-const ceremony = compose(
-  {
-    id: githubAppAccess.id,
-    title: githubAppAccess.title,
-    goal: githubAppAccess.goal,
-  },
-  {
-    ...githubApp,
-    operators: {
-      ...githubApp.operators,
-      registerApp: { ...githubApp.operators.registerApp, expires },
-    },
-  },
-  {
-    ...githubInstallation,
-    operators: {
-      ...githubInstallation.operators,
-      installApp: { ...githubInstallation.operators.installApp, expires },
-    },
-  },
-);
-
-/** Markers a secret would carry if one ever reached the page. */
-export const SECRET_MARKERS = ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"];
-
-class GitHubDouble {
-  readonly apps = new Map<number, { owner: string; key: string }>();
-  readonly installations = new Map<
-    number,
-    { appId: number; account: string }
-  >();
-  readonly codes = new Map<string, number>();
-  readonly tokens = new Set<string>();
-  private serial = 100;
-
-  createApp(owner: string): string {
-    this.serial += 1;
-    this.apps.set(this.serial, { owner, key: `PRIVATE-KEY-${this.serial}` });
-    const code = `manifest-code-${this.serial}`;
-    this.codes.set(code, this.serial);
-    return code;
-  }
-
-  install(appId: number, account: string): number {
-    this.serial += 1;
-    this.installations.set(this.serial, { appId, account });
-    return this.serial;
-  }
+/** `flow`, with `HAND_OFF_MS` milliseconds for each step that has a deadline. */
+function hurried(flow: Ceremony): Ceremony {
+  if (process.env.HAND_OFF_MS === undefined) return flow;
+  const after = Number(process.env.HAND_OFF_MS);
+  return defineCeremony({
+    ...flow,
+    operators: Object.fromEntries(
+      Object.entries(flow.operators).map(([id, step]) => [
+        id,
+        step.expires === undefined
+          ? step
+          : { ...step, expires: { ...step.expires, after } },
+      ]),
+    ),
+  } as never) as unknown as Ceremony;
 }
-
-type Flow = Adapters<typeof ceremony.facts, typeof ceremony.operators>;
-
-function adapters(github: GitHubDouble): Flow {
-  const valid = (credentials: GitHubAppCredentials | undefined): boolean =>
-    credentials !== undefined &&
-    github.apps.get(credentials.appId)?.key === credentials.privateKey;
-  return {
-    probes: {
-      target: async ({ read }) => {
-        const stored = (await read("target")) as
-          { login: string; kind: "User" | "Organization" } | undefined;
-        return stored === undefined
-          ? { held: false }
-          : { held: true, value: stored };
-      },
-      appConfig: async () => ({ held: false }),
-      app: async ({ read }) => {
-        const stored = (await read("app")) as GitHubAppCredentials | undefined;
-        return stored !== undefined && valid(stored)
-          ? { held: true, value: stored }
-          : { held: false };
-      },
-      installation: async ({ read }) => {
-        const credentials = (await read("app")) as
-          GitHubAppCredentials | undefined;
-        const target = (await read("target")) as { login: string } | undefined;
-        if (!valid(credentials) || target === undefined) return { held: false };
-        for (const [installationId, installation] of github.installations) {
-          if (
-            installation.appId === credentials?.appId &&
-            installation.account === target.login
-          ) {
-            return { held: true, value: { installationId } };
-          }
-        }
-        return { held: false };
-      },
-      token: async ({ read }) => {
-        const stored = (await read("token")) as
-          { token: string; expiresAt: string } | undefined;
-        return stored !== undefined && github.tokens.has(stored.token)
-          ? { held: true, value: stored }
-          : { held: false };
-      },
-    },
-    operators: {
-      adoptConfiguredApp: async () => ({ outcome: "mismatch" }),
-      convertManifest: async ({ values }) => {
-        const appId = github.codes.get(values.manifestCode);
-        if (appId === undefined) return { outcome: "codeRejected" };
-        github.codes.delete(values.manifestCode);
-        const app = github.apps.get(appId);
-        if (app === undefined) return { outcome: "codeRejected" };
-        if (app.owner !== values.target.login) return { outcome: "wrongOwner" };
-        return {
-          outcome: "converted",
-          values: {
-            app: { appId, slug: `ceremony-${appId}`, privateKey: app.key },
-          },
-        };
-      },
-      mintToken: async ({ values }) => {
-        if (!valid(values.app)) return { outcome: "appRejected" };
-        if (!github.installations.has(values.installation.installationId)) {
-          return { outcome: "installationGone" };
-        }
-        const token = `ghs_SECRET_${github.tokens.size + 1}_${Date.now()}`;
-        github.tokens.add(token);
-        return {
-          outcome: "minted",
-          values: { token: { token, expiresAt: "2099-01-01T00:00:00Z" } },
-        };
-      },
-    },
-  };
-}
-
-const github = new GitHubDouble();
-const vaultValues = new Map<string, unknown>();
-let entries: JournalEntry[] = [];
-let run = 1;
-/** Wakes the run when its open request closes. */
-let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** What the page draws for one shown fact: its words, and their bound. */
 export interface ShownValue {
@@ -193,179 +65,192 @@ export type PageRequest = Omit<InterfaceRequest, "shows"> & {
   readonly agentAnswers: boolean;
 };
 
-/** The words an interface shows for each fact it may show. */
-const words: Readonly<Record<string, (value: unknown) => string>> = {
-  target: (value) => (value as GitHubTarget).login,
+/** Something that happens outside the page, as a button of the page has it. */
+interface WorldEvent {
+  readonly label: string;
+  readonly happen: () => void;
+}
+
+/** What the loss of a fact is called, where there is a better name for it. */
+const LOSSES: Readonly<
+  Record<string, readonly [event: string, label: string]>
+> = {
+  token: ["expire-token", "Token expires"],
+  installation: ["remove-installation", "Installation removed"],
+  app: ["delete-app", "App deleted"],
 };
 
-/**
- * The layout is proved for values up to their fact's bound, so a longer one
- * is refused here: it is neither sent nor cut short.
- */
-function forPage({ shows, ...request }: InterfaceRequest): PageRequest {
-  const shown = Object.entries(shows).map(([name, value]) => {
-    const text = words[name]?.(value);
-    const longest = (ceremony.facts as Record<string, FactDecl>)[name]?.longest;
-    if (text === undefined || longest === undefined || text.length > longest) {
-      throw new Error(`"${name}" has no words that fit its bound`);
-    }
-    return [name, { text, longest }] as const;
-  });
-  return {
-    ...request,
-    shown: Object.fromEntries(shown),
-    agentAnswers: agentMayAnswer(ceremony, request.operator),
-  };
-}
+/** "accessToken" as "Access token is gone". */
+const isGone = (fact: string): string => {
+  const said = fact.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)} is gone`;
+};
 
-/** Whether `login` is written as GitHub writes one and fits where it is shown. */
-const isLogin = (login: string): boolean =>
-  /^[a-zA-Z0-9-]+$/.test(login) &&
-  login.length <= (githubAppAccess.facts.target.longest ?? 0);
+/** One flow in the harness: its world, and the run the page is on. */
+class Played {
+  readonly #name: string;
+  readonly #ceremony: Ceremony;
+  readonly #vault = new Map<string, unknown>();
+  readonly #world: World;
+  #entries: JournalEntry[] = [];
+  #run = 1;
+  #answers = 0;
+  /** Wakes the run when its open request closes. */
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #last: Promise<unknown> = Promise.resolve();
+  /** By the name the page has for it, in the order of the page's buttons. */
+  readonly events: ReadonlyMap<string, WorldEvent>;
 
-/**
- * The account of a person who names none. Its length changes from run to run
- * and is at times the longest there is, in the widest letters there are, so
- * whoever explores the page sees names of every size without typing one.
- */
-function unnamed(): string {
-  const longest = githubAppAccess.facts.target.longest ?? 0;
-  const names = [
-    "octo",
-    "W".repeat(longest),
-    "octo".padEnd(21, "-cat"),
-    "octo".padEnd(longest - 1, "-cat"),
-  ];
-  return names[(run - 1) % names.length] as string;
-}
-
-interface PageAnswer {
-  readonly requestId?: string;
-  readonly action?: string;
-  readonly fields?: Readonly<Record<string, string>>;
-}
-
-/** Turn what the page sent into an answer. Values never come from the page. */
-function answerFor(
-  operator: string,
-  page: PageAnswer,
-): HumanAnswer | undefined {
-  if (page.requestId === undefined || page.action === undefined)
-    return undefined;
-  const spec = (ceremony.operators as Record<string, OperatorDecl>)[operator]
-    ?.interface;
-  const action = spec?.actions.find(
-    (candidate) => candidate.id === page.action,
-  );
-  if (action === undefined) return undefined;
-  const outcome = action.outcome;
-  const target = vaultValues.get("target") as { login: string } | undefined;
-  const app = vaultValues.get("app") as GitHubAppCredentials | undefined;
-  let values: Record<string, unknown> | undefined;
-  if (operator === "chooseTarget" && outcome === "chosen") {
-    const login = (page.fields?.login ?? "").trim() || unnamed();
-    // With no value the kernel takes nothing from the answer and asks again,
-    // under a new request. Each time spends one of the step's attempts.
-    if (isLogin(login)) values = { target: { login, kind: "User" } };
-  } else if (operator === "registerApp" && outcome === "created") {
-    // The person went to GitHub and came back: the double does their part.
-    values = { manifestCode: github.createApp(target?.login ?? "octo") };
-  } else if (operator === "installApp" && outcome === "installed" && app) {
-    values = {
-      installation: {
-        installationId: github.install(app.appId, target?.login ?? "octo"),
-      },
-    };
+  constructor(name: string, flow: Ceremony) {
+    this.#name = name;
+    this.#ceremony = hurried(flow);
+    const world = new World(this.#ceremony, this.#vault);
+    this.#world = world;
+    this.events = new Map<string, WorldEvent>([
+      ...world.losable.map((fact): [string, WorldEvent] => {
+        const [event, label] = LOSSES[fact] ?? [`lose-${fact}`, isGone(fact)];
+        return [event, { label, happen: () => world.lose(fact) }];
+      }),
+      [
+        "turn",
+        { label: "The next step ends another way", happen: () => world.turn() },
+      ],
+      [
+        "new-run",
+        {
+          label: "Start a new run",
+          happen: () => {
+            world.nextRun();
+            this.#begin();
+          },
+        },
+      ],
+      [
+        "new-account",
+        {
+          label: "Start with a new account",
+          happen: () => {
+            world.startOver();
+            this.#begin();
+          },
+        },
+      ],
+    ]);
   }
-  // The page only ever names an action; the kernel accepts it if offered.
-  return {
-    requestId: page.requestId,
-    action: action.id,
-    ...(values ? { values } : {}),
-  };
-}
 
-async function step(page: PageAnswer): Promise<unknown> {
-  const deps = {
-    runId: `run-${run}`,
-    adapters: adapters(github),
-    journal: memoryJournal(entries),
-    vault: memoryVault(vaultValues),
-  };
-  const open = await advance(ceremony, deps);
-  const answer =
-    open.status === "awaiting"
-      ? answerFor(open.request.operator, page)
-      : undefined;
-  const status: RunStatus =
-    answer === undefined ? open : await advance(ceremony, deps, answer);
-  const next =
-    status.status === "awaiting"
-      ? status.wakeAt
-      : status.status === "busy"
-        ? status.until
+  /** How many answers the page gave to a request that was open. */
+  get answers(): number {
+    return this.#answers;
+  }
+
+  get title(): string {
+    return this.#ceremony.title;
+  }
+
+  /** Go on with the run, with what the page sent. */
+  answer(page: PageAnswer): Promise<unknown> {
+    return this.#inTurn(() => this.#step(page));
+  }
+
+  /** Let something happen and see where that leaves the run. */
+  disturb(event: string): Promise<unknown> {
+    return this.#inTurn(() => {
+      this.events.get(event)?.happen();
+      return this.#step({});
+    });
+  }
+
+  close(): void {
+    clearTimeout(this.#timer);
+  }
+
+  #begin(): void {
+    this.#entries = [];
+    this.#run += 1;
+  }
+
+  /**
+   * Do `work` once everything asked for before it is done. Pages and the timer
+   * share one run, and two calls that go on with it at once race for its journal.
+   */
+  #inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.#last.then(work);
+    this.#last = done.catch(() => undefined);
+    return done;
+  }
+
+  /** Go on with the run with nobody asking. This also sets the next timer. */
+  #wake(): void {
+    this.answer({}).catch((error: unknown) => {
+      console.error(`the run of ${this.#name} could not be woken:`, error);
+    });
+  }
+
+  async #step(page: PageAnswer): Promise<unknown> {
+    const run = `${this.#name}-${this.#run}`;
+    const deps = {
+      runId: run,
+      adapters: this.#world.adapters(),
+      journal: memoryJournal(this.#entries),
+      vault: memoryVault(this.#vault),
+    };
+    const open = await advance(this.#ceremony, deps);
+    // An answer to a request that is not open any more changes nothing.
+    const answer =
+      open.status === "awaiting" && page.requestId === open.request.requestId
+        ? await this.#world.answer(open.request.operator, page)
         : undefined;
-  clearTimeout(timer);
-  timer = next === undefined ? undefined : wakeAt(next, wake);
-  if (status.status === "failed") {
-    const failure = status.failure;
+    if (answer !== undefined) this.#answers += 1;
+    const status: RunStatus =
+      answer === undefined ? open : await advance(this.#ceremony, deps, answer);
+    const next =
+      status.status === "awaiting" || status.status === "waiting"
+        ? status.wakeAt
+        : status.status === "busy"
+          ? status.until
+          : undefined;
+    clearTimeout(this.#timer);
+    this.#timer =
+      next === undefined ? undefined : wakeAt(next, () => this.#wake());
+    if (status.status === "failed") {
+      const { failure, leftBehind } = status;
+      const ending =
+        failure.kind === "terminal" ? failure.reason : failure.kind;
+      return { status: "failed", run, ending, leftBehind };
+    }
+    return status.status === "awaiting"
+      ? { ...status, run, request: this.#forPage(status.request) }
+      : { ...status, run };
+  }
+
+  /**
+   * The layout is proved for values up to their fact's bound, so a longer one
+   * is refused here: it is neither sent nor cut short.
+   */
+  #forPage({ shows, ...request }: InterfaceRequest): PageRequest {
+    const shown = Object.entries(shows).map(([name, value]) => {
+      const text = words[name]?.(value);
+      const longest = this.#ceremony.facts[name]?.longest;
+      if (
+        text === undefined ||
+        longest === undefined ||
+        text.length > longest
+      ) {
+        throw new Error(`"${name}" has no words that fit its bound`);
+      }
+      return [name, { text, longest }] as const;
+    });
     return {
-      status: "failed",
-      ending:
-        failure.kind === "terminal"
-          ? failure.reason
-          : failure.kind === "unreachable"
-            ? "unreachable"
-            : failure.kind,
-      leftBehind: status.leftBehind,
+      ...request,
+      shown: Object.fromEntries(shown),
+      agentAnswers: agentMayAnswer(this.#ceremony, request.operator),
     };
   }
-  return status.status === "awaiting"
-    ? { ...status, request: forPage(status.request) }
-    : status;
 }
 
-let last: Promise<unknown> = Promise.resolve();
-/**
- * Do `work` once everything asked for before it is done. Pages and the timer
- * share one run, and two calls that go on with it at once race for its journal.
- */
-function inTurn<T>(work: () => Promise<T>): Promise<T> {
-  const done = last.then(work);
-  last = done.catch(() => undefined);
-  return done;
-}
-
-/** Go on with the run with nobody asking. This also sets the next timer. */
-function wake(): void {
-  inTurn(() => step({})).catch((error: unknown) => {
-    console.error("the run could not be woken:", error);
-  });
-}
-
-function disturb(event: string): void {
-  // Removing what a token rests on revokes the token, as GitHub does.
-  if (event === "expire-token") github.tokens.clear();
-  if (event === "remove-installation") {
-    github.installations.clear();
-    github.tokens.clear();
-  }
-  if (event === "delete-app") {
-    github.apps.clear();
-    github.installations.clear();
-    github.tokens.clear();
-  }
-  if (event === "new-run") {
-    entries = [];
-    run += 1;
-  }
-  if (event === "new-account") {
-    // Nothing is known any more, so the next run asks for an account's name.
-    vaultValues.clear();
-    entries = [];
-    run += 1;
-  }
-}
+const played: ReadonlyMap<string, Played> = new Map(
+  Object.entries(flows).map(([name, flow]) => [name, new Played(name, flow)]),
+);
 
 /** A size in the step's text, which grows with the text scale. */
 const scaled = (pixels: number): string => `calc(${pixels}px * var(--scale))`;
@@ -373,12 +258,32 @@ const scaled = (pixels: number): string => `calc(${pixels}px * var(--scale))`;
 // The sizes the layout is proved for are written from its own numbers.
 const { titleFont, bodyFont, line, button, control } = SHEET_STYLE;
 
-const page = (font: FontStack): string => `<!doctype html>
+/** The page's links to every flow, in the font it has. */
+const links = (
+  name: string,
+  font: FontStack,
+): string => `<nav id="flows" aria-label="Flows">
+      <ul>
+${[...played]
+  .map(
+    ([other, { title }]) =>
+      `        <li><a href="/?font=${font}&amp;flow=${other}"${other === name ? ' aria-current="page"' : ""}>${title}</a></li>\n`,
+  )
+  .join("")}      </ul>
+    </nav>`;
+
+/** The page of one flow. */
+const page = (
+  name: string,
+  flow: Played,
+  font: FontStack,
+  alone: boolean,
+): string => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Ceremony kernel harness</title>
+    <title>${flow.title} - Ceremony kernel harness</title>
     <style>
       * { box-sizing: border-box; margin: 0; }
       body { font-family: ${FONT_STACKS[font]}; background: #f6f5f1; color: #1b1b18; }
@@ -392,28 +297,41 @@ const page = (font: FontStack): string => `<!doctype html>
       #stage button { width: 100%; height: 100%; font: inherit; line-height: ${line}; padding: ${button.paddingBlock}px ${button.paddingInline}px; border: ${button.border}px solid #1b1b18; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; cursor: pointer; }
       #stage button[data-emphasis="primary"] { background: #1b1b18; color: #fff; }
       #stage button:disabled { opacity: 0.55; cursor: default; }
-      #stage button:focus-visible, #stage input:focus-visible, #world button:focus-visible { outline: 3px solid #2f6fed; outline-offset: 2px; }
+      #stage button:focus-visible, #stage input:focus-visible, #world button:focus-visible, #flows a:focus-visible { outline: 3px solid #2f6fed; outline-offset: 2px; }
       #ending, #left-behind { padding: 24px 16px 0; }
       #left-behind { padding-bottom: 24px; }
       #world { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; border-top: 1px solid #d8d6cd; }
       #world button { min-height: 44px; min-width: 44px; padding: 0 12px; font: inherit; font-size: 14px; border: 1px solid #77756c; border-radius: 6px; background: #f6f5f1; cursor: pointer; }
+      #flows { padding: 16px; border-top: 1px solid #d8d6cd; }
+      body[data-phase="working"] #flows { visibility: hidden; }
+      #flows ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+      #flows li { max-width: 100%; }
+      #flows a { display: flex; align-items: center; min-height: 44px; min-width: 44px; padding: 4px 12px; font-size: 14px; overflow-wrap: anywhere; color: inherit; border: 1px solid transparent; border-radius: 6px; }
+      #flows a[aria-current] { border-color: #77756c; font-weight: 600; }
     </style>
   </head>
-  <body data-phase="working" data-operator="" data-ending="" data-scale="1">
+  <body data-flow="${name}" data-run="" data-phase="working" data-operator="" data-ending="" data-scale="1">
     <main id="stage" aria-live="polite"></main>
     <section id="world" aria-label="What the world does">
-      <button type="button" data-world="expire-token">Token expires</button>
-      <button type="button" data-world="remove-installation">Installation removed</button>
-      <button type="button" data-world="delete-app">App deleted</button>
-      <button type="button" data-world="new-run">Start a new run</button>
-      <button type="button" data-world="new-account">Start with a new account</button>
-      <button type="button" id="scale">Larger text</button>
+${[...flow.events]
+  .map(
+    ([event, { label }]) =>
+      `      <button type="button" data-world="${event}" disabled>${label}</button>\n`,
+  )
+  .join("")}      <button type="button" id="scale" disabled>Larger text</button>
     </section>
+    ${alone ? "" : links(name, font)}
     <script type="module" src="/app.js"></script>
   </body>
 </html>`;
 
-export async function start(port: number): Promise<{ close(): void }> {
+export interface Harness {
+  /** How many answers pages have given to open requests, in all flows. */
+  answers(): number;
+  close(): void;
+}
+
+export async function start(port: number): Promise<Harness> {
   const bundle = await build({
     entryPoints: [new URL("./app.ts", import.meta.url).pathname],
     bundle: true,
@@ -435,13 +353,20 @@ export async function start(port: number): Promise<{ close(): void }> {
       request.url ?? "/",
       "http://127.0.0.1",
     );
+    const name = searchParams.get("flow") ?? FIRST;
+    const flow = played.get(name);
+    if (flow === undefined) return send(404, "text/plain", "no such flow");
     if (request.method === "GET" && pathname === "/") {
       const font = searchParams.get("font") ?? "fixed";
       return isFontStack(font)
-        ? send(200, "text/html; charset=utf-8", page(font))
+        ? send(
+            200,
+            "text/html; charset=utf-8",
+            page(name, flow, font, searchParams.has("alone")),
+          )
         : send(404, "text/plain", "no such font stack");
     }
-    if (request.method === "GET" && request.url === "/app.js") {
+    if (request.method === "GET" && pathname === "/app.js") {
       return send(200, "text/javascript; charset=utf-8", script);
     }
     if (request.method !== "POST") return send(404, "text/plain", "not found");
@@ -455,14 +380,13 @@ export async function start(port: number): Promise<{ close(): void }> {
           const body = JSON.parse(raw === "" ? "{}" : raw) as PageAnswer & {
             event?: string;
           };
-          const inWorld = request.url === "/api/world";
-          if (!inWorld && request.url !== "/api/advance") {
+          const inWorld = pathname === "/api/world";
+          if (!inWorld && pathname !== "/api/advance") {
             return send(404, "text/plain", "not found");
           }
-          const status = await inTurn(() => {
-            if (inWorld) disturb(body.event ?? "");
-            return step(inWorld ? {} : body);
-          });
+          const status = await (inWorld
+            ? flow.disturb(body.event ?? "")
+            : flow.answer(body));
           send(200, "application/json", JSON.stringify(status));
         } catch {
           send(
@@ -478,8 +402,10 @@ export async function start(port: number): Promise<{ close(): void }> {
     server.listen(port, "127.0.0.1", resolve),
   );
   return {
+    answers: () =>
+      [...played.values()].reduce((sum, { answers }) => sum + answers, 0),
     close: () => {
-      clearTimeout(timer);
+      for (const flow of played.values()) flow.close();
       server.close();
     },
   };

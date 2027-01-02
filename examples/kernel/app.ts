@@ -1,8 +1,8 @@
 /**
  * The page: whatever interface the ceremony is waiting on, drawn by the UI
  * SDK primitive and placed by the layout program whose rules were proved. The
- * page knows nothing about GitHub and holds no secret; it shows a request and
- * sends back which action was chosen.
+ * page knows nothing about the flow it is on and holds no secret; it shows a
+ * request and sends back which action was chosen.
  */
 import {
   measure,
@@ -26,7 +26,8 @@ type Busy = { readonly status: "busy"; readonly until: number };
 
 type Status = Busy | Settled;
 
-type Settled =
+/** Where the run stands. `run` is another one after a new run is started. */
+type Settled = { readonly run: string } & (
   | {
       readonly status: "awaiting";
       readonly request: PageRequest;
@@ -38,7 +39,12 @@ type Settled =
       readonly status: "failed";
       readonly ending: string;
       readonly leftBehind: readonly string[];
-    };
+    }
+);
+
+/** The flow the page's address names, for what is sent. The host knows its own. */
+const named = new URLSearchParams(location.search).get("flow");
+const query = named === null ? "" : `?flow=${encodeURIComponent(named)}`;
 
 const stage = document.querySelector<HTMLElement>("#stage") as HTMLElement;
 /** The text sizes the page offers, in the order its button goes through them. */
@@ -54,8 +60,56 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** How long to wait before asking again about a step another caller is on. */
 const ASK_AGAIN_MS = 500;
 
+/**
+ * How long nothing can be pressed before a step that closed by itself makes
+ * room for the next one. A press that was meant for the step that closed then
+ * lands on nothing, and does not answer the next step in its place. Between
+ * the state Bombadil chooses a click in and that click there are less than 250
+ * milliseconds.
+ */
+const CLOSING_MS = 1_000;
+
+/** Whether the page waits for where the run stands. It does from the start. */
+let working = true;
+/** The world's button that had the focus when the page went to work. */
+let pressed: HTMLButtonElement | null = null;
+
+/** The buttons under the step. They are off until the first step is drawn. */
+const others = document.querySelectorAll<HTMLButtonElement>("#world button");
+
+/**
+ * The page is at work: what it shows is out of date, so no control can be
+ * pressed until it shows where the run stands. Drawing that moves what is under
+ * the step, so another button, or a link, could be the next step's by the time
+ * it is pressed. The style sheet hides the links while the page is at work.
+ */
+function toWork(): void {
+  if (!working) {
+    const focused = document.activeElement;
+    pressed = [...others].find((button) => button === focused) ?? null;
+  }
+  working = true;
+  document.body.dataset.phase = "working";
+  for (const control of document.querySelectorAll<
+    HTMLButtonElement | HTMLInputElement
+  >("button, input")) {
+    control.disabled = true;
+  }
+}
+
+/** The buttons under the step can be pressed again. */
+function fromWork(): void {
+  working = false;
+  for (const button of others) button.disabled = false;
+  // A button that is off loses the focus to the page itself.
+  if ((document.activeElement ?? document.body) === document.body) {
+    pressed?.focus({ preventScroll: true });
+  }
+  pressed = null;
+}
+
 async function send(path: string, body: unknown): Promise<Status> {
-  const response = await fetch(path, {
+  const response = await fetch(`${path}${query}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -75,7 +129,7 @@ async function post(
 ): Promise<Settled> {
   acts += 1;
   clearTimeout(timer);
-  document.body.dataset.phase = "working";
+  toWork();
   const again = path === "/api/world" ? {} : body;
   let status = await send(path, body);
   while (status.status === "busy") {
@@ -83,6 +137,27 @@ async function post(
     status = await send("/api/advance", again);
   }
   return status;
+}
+
+/**
+ * Do something and draw where that leaves the run. An answer of the host that
+ * comes after something else was done is out of date, and may be of a run that
+ * is over: the answer to the later one is drawn instead.
+ */
+async function act(
+  path: "/api/advance" | "/api/world",
+  body: unknown,
+): Promise<void> {
+  const done = post(path, body);
+  const mine = acts;
+  try {
+    const status = await done;
+    if (acts === mine) show(status);
+  } catch (error) {
+    // The host gave no answer. A button under the step asks it again.
+    if (acts === mine) fromWork();
+    throw error;
+  }
 }
 
 /** Every printable character in ASCII but the space. */
@@ -199,11 +274,11 @@ function build(request: PageRequest): NonNullable<typeof step> {
   root.dataset.request = request.requestId;
   root.addEventListener("answer", (event) => {
     const answer = (event as CustomEvent<{ value: StepAnswer }>).detail.value;
-    void post("/api/advance", {
+    void act("/api/advance", {
       requestId: request.requestId,
       action: answer.action,
       fields: answer.fields,
-    }).then(show);
+    });
   });
 
   /** An element for each box, by the box's name. */
@@ -250,7 +325,7 @@ function build(request: PageRequest): NonNullable<typeof step> {
  * Lay the page out for its present size and text. The elements of a request
  * stay and only move, so that what a person has typed, and where they are in
  * it, is still there. The first drawing changes the stage's height, so one more
- * always follows it.
+ * always follows it. A page at work stays at work.
  */
 function draw(): void {
   const status = current;
@@ -260,9 +335,10 @@ function draw(): void {
       ? Math.min(mostNarrow, narrowOf(status.request.interface.body))
       : mostNarrow;
   stage.style.setProperty("--scale", String(scale));
+  document.body.dataset.run = status.run;
   if (status.status !== "awaiting") {
     stage.replaceChildren();
-    document.body.dataset.phase = "ended";
+    if (!working) document.body.dataset.phase = "ended";
     document.body.dataset.ending =
       status.status === "success" ? "success" : status.ending;
     document.body.dataset.operator = "";
@@ -305,7 +381,7 @@ function draw(): void {
       shown.map(([name, { text }]) => [`length:${name}`, text.length]),
     ),
   });
-  document.body.dataset.phase = "awaiting";
+  if (!working) document.body.dataset.phase = "awaiting";
   document.body.dataset.operator = request.operator;
   document.body.dataset.ending = "";
   stage.style.height = `${drawn.height}px`;
@@ -323,6 +399,7 @@ function draw(): void {
 function show(status: Settled): void {
   current = status;
   step = null;
+  fromWork();
   draw();
   wakeWith(status);
 }
@@ -349,7 +426,10 @@ function wakeWith(status: Settled): void {
       next.request.requestId === status.request.requestId
     )
       again(next.wakeAt ?? 0);
-    else show(next);
+    else {
+      toWork();
+      timer = setTimeout(() => show(next), CLOSING_MS);
+    }
   };
   timer = wakeAt(status.wakeAt, () => void ask());
 }
@@ -360,7 +440,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
   "[data-world]",
 )) {
   button.addEventListener("click", () => {
-    void post("/api/world", { event: button.dataset.world }).then(show);
+    void act("/api/world", { event: button.dataset.world });
   });
 }
 document.querySelector("#scale")?.addEventListener("click", () => {
@@ -369,4 +449,4 @@ document.querySelector("#scale")?.addEventListener("click", () => {
   draw();
 });
 
-void post("/api/advance", {}).then(show);
+void act("/api/advance", {});

@@ -1,5 +1,6 @@
 /**
- * What must hold in the browser, whatever is clicked, typed or resized.
+ * What must hold in the browser, whatever is clicked, typed or resized, and
+ * whichever flow is on the page.
  *
  * Bombadil explores the harness on its own: it answers the ceremony's
  * interfaces, plays the environment (expires the token, removes the
@@ -7,17 +8,30 @@
  * resizes the window. These properties are checked in every state it reaches.
  * The model checker proves the flow and the layout prover proves the
  * geometry; this checks that the pixels and the page obey what was proved.
- * `scripts/kernel-bombadil.mjs` explores the page in each of the font stacks
- * in `fonts.ts`, and all of this must hold in every one.
+ * `scripts/kernel-bombadil.mjs` explores every flow, and the font stacks of
+ * `fonts.ts` between them, and all of this must hold in every one. What each
+ * flow may show, and in which order, is in `flows.json`.
  */
-import { always, eventually, next, now } from "@antithesishq/bombadil";
+import {
+  always,
+  eventually,
+  next,
+  now,
+  type Formula,
+} from "@antithesishq/bombadil";
 import { actions, extract } from "@antithesishq/bombadil/browser";
-import model from "./model.json" with { type: "json" };
+import generated from "./flows.json" with { type: "json" };
+import {
+  isOfFlow,
+  mayCome,
+  settled,
+  type FlowModels,
+  type Seen,
+} from "./transitions.ts"; // Bombadil finds no file by its built name.
 
 export * from "@antithesishq/bombadil/browser/defaults";
 
-/** For each interface that shows values, the facts and their longest value. */
-const shows = model.shows as Record<string, Record<string, number> | undefined>;
+const models = generated as FlowModels;
 
 const page = extract((state) => {
   const body = state.document.body;
@@ -60,6 +74,10 @@ const page = extract((state) => {
     return Math.max(longest, words.slice(from).trim().length);
   };
   return {
+    /** The document is the harness's, and not one between two of its pages. */
+    here: stage !== null,
+    flow: body.dataset.flow ?? "",
+    run: body.dataset.run ?? "",
     phase: body.dataset.phase ?? "",
     operator: body.dataset.operator ?? "",
     ending: body.dataset.ending ?? "",
@@ -121,12 +139,12 @@ const page = extract((state) => {
         };
       },
     ),
-    targets: Array.from(state.document.querySelectorAll("button, input")).map(
-      (element) => {
-        const rect = element.getBoundingClientRect();
-        return { width: rect.width, height: rect.height };
-      },
-    ),
+    targets: Array.from(
+      state.document.querySelectorAll("a, button, input"),
+    ).map((element) => {
+      const rect = element.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    }),
   };
 });
 
@@ -146,7 +164,9 @@ export const textIsNeverCutOff = always(() =>
  * for.
  */
 export const shownValuesAreNeverCutOff = always(() =>
-  Object.entries(shows[page.current.operator] ?? {}).every(([fact, longest]) =>
+  Object.entries(
+    models[page.current.flow]?.shows[page.current.operator] ?? {},
+  ).every(([fact, longest]) =>
     page.current.boxes.some(
       (box) =>
         box.name === `shows:${fact}` &&
@@ -196,13 +216,44 @@ export const nothingSpillsSideways = always(
 
 export const noSecretReachesThePage = always(() => !page.current.leaked);
 
-/** The page only ever shows an interface the flow derives, or an ending it declares. */
-export const onlyDerivedInterfacesAndDeclaredEndings = always(
-  () =>
-    (page.current.operator === "" ||
-      model.interfaces.includes(page.current.operator)) &&
-    (page.current.ending === "" || model.endings.includes(page.current.ending)),
+/**
+ * The page says which flow it is on, and shows an interface that flow derives
+ * or an ending it can come to, and nothing else.
+ */
+export const onlyDerivedInterfacesAndDeclaredEndings = always(() => {
+  const { here, flow } = page.current;
+  if (!here) return true;
+  if (models[flow] === undefined) return false;
+  const { operator, ending } = page.current;
+  if (operator === "" && ending === "") return true;
+  // Never both at once.
+  return settled(page.current) && isOfFlow(models, page.current);
+});
+
+/** A page without the harness on it is one between two of its pages. */
+export const theHarnessComesBack = always(
+  now(() => !page.current.here).implies(
+    eventually(() => page.current.here).within(10, "seconds"),
+  ),
 );
+
+/**
+ * Wait for what comes after `before`, and hold it against the model. Between
+ * the two the page may be at work, or away while it is loaded again.
+ */
+const whatComesAfter = (before: Seen): Formula =>
+  next(() =>
+    page.current.here && settled(page.current)
+      ? mayCome(models, before, page.current)
+      : whatComesAfter(before),
+  );
+
+/** Each interface and each ending comes only where the kernel lets it come. */
+export const onlyTransitionsTheKernelAllows = always(() => {
+  const { here, flow, run, request, operator, ending } = page.current;
+  const seen: Seen = { flow, run, request, operator, ending };
+  return here && settled(seen) ? whatComesAfter(seen) : true;
+});
 
 /** A step takes one answer: once answered, that request never opens again. */
 export const anAnswerIsFinal = always(
