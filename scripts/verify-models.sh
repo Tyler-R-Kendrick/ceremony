@@ -1,8 +1,7 @@
 #!/bin/sh
 # Run every TLA+ verification in verification/: each area's check.sh, which
 # compares every config's result with its expected row, more rows for the
-# kernel's two checkers, and the kernel flow model, which must pass. Exit 0
-# only when all of them do.
+# kernel's two checkers. Exit 0 only when all of them do.
 #   npm run verify:models
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,12 +16,12 @@ run() {
 }
 run sh verification/ceremony-steps/check.sh
 run sh verification/commands/check.sh
+run sh verification/connect-github/check.sh
 run sh verification/github-handoff/check.sh
 run sh verification/kernel/check.sh
 run node --no-experimental-webstorage --import tsx \
   verification/kernel/bounds-and-moves.ts
 run sh verification/persistence/check.sh
-run sh verification/tlc.sh connect-github ConnectGitHub
 if [ -n "$failed" ]; then
   echo "failed:$failed"
   exit 1

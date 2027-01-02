@@ -412,26 +412,21 @@ test("CI runs the kernel properties, the TLA+ models and the Bombadil browser pr
     withFileTypes: true,
   })) {
     if (!entry.isDirectory()) continue;
-    const check = `verification/${entry.name}/check.sh`;
-    if (
-      await readFile(join(root, check)).then(
-        () => true,
-        () => false,
-      )
-    )
-      checks.push(check);
+    const files = await readdir(join(root, "verification", entry.name));
+    if (!files.some((file) => file.endsWith(".tla"))) continue;
+    assert.ok(
+      files.includes("check.sh"),
+      `verification/${entry.name} has a model and no check.sh`,
+    );
+    checks.push(`verification/${entry.name}/check.sh`);
   }
-  assert.ok(checks.length >= 4, `found only ${checks.join(", ")}`);
+  assert.ok(checks.length >= 6, `found only ${checks.join(", ")}`);
   const modelCommands = await jobCommands(models);
   for (const check of checks)
     assert.ok(
       modelCommands.includes(check),
       `models job does not run ${check}`,
     );
-  assert.match(
-    modelCommands,
-    /verification\/tlc\.sh connect-github ConnectGitHub\b/,
-  );
   const scripts: Record<string, string> = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ).scripts;
@@ -444,7 +439,6 @@ test("CI runs the kernel properties, the TLA+ models and the Bombadil browser pr
   });
   for (const check of checks)
     assert.ok(local.includes(check), `verify:models does not run ${check}`);
-  assert.match(local, /verification\/tlc\.sh connect-github ConnectGitHub\b/);
 
   // bombadil: Chromium installed, then the browser properties for 90 seconds.
   const bombadil = workflow.jobs.bombadil!;
