@@ -300,12 +300,24 @@ RightCommand(m) ==
 (***************************************************************************)
 Fresh == [held |-> {}, absent |-> {}, blocked |-> {},
           spent |-> [o \in Operators |-> 0], probeFailures |-> 0,
-          staleReports |-> 0, residue |-> {}, unsettled |-> {}, ended |-> ""]
+          staleReports |-> 0, residue |-> {}, unsettled |-> {},
+          mayReturn |-> {}, ended |-> ""]
 
 FoundHeld(m, S) ==
-  [m EXCEPT !.held = @ \cup BelowAll(S), !.absent = @ \ BelowAll(S)]
+  [m EXCEPT !.held = @ \cup BelowAll(S), !.absent = @ \ BelowAll(S),
+            !.mayReturn = @ \ BelowAll(S)]
 FoundGone(m, S) ==
-  [m EXCEPT !.held = @ \ AboveAll(S), !.absent = @ \cup AboveAll(S)]
+  [m EXCEPT !.held = @ \ AboveAll(S), !.absent = @ \cup AboveAll(S),
+            !.mayReturn = @ \ AboveAll(S)]
+
+\* What a lost write may still make, where a probe can see it.
+MayLand(m) == UNION {Gives[o] : o \in m.unsettled} \cap Observable
+
+\* A step has spent these.  What a lost write may make again is not taken for
+\* gone: a probe has to look.
+Spent(m, S) ==
+  LET open == AboveAll(S) \cap MayLand(m)
+  IN [FoundGone(m, S) EXCEPT !.absent = @ \ open, !.mayReturn = @ \cup open]
 
 \* One attempt spent.  After the last the operator is not used again.
 Charged(m, o) ==
@@ -319,7 +331,9 @@ Stale(m, suspected, after) ==
   THEN [after EXCEPT !.staleReports = m.staleReports + 1]
   ELSE [after EXCEPT !.staleReports = m.staleReports + 1, !.ended = "unstable:" \o Join(suspected)]
 
-AfterProbeHeld(m, f) == FoundHeld(m, {f})
+\* What the run has spent and finds again was a stale belief too.
+AfterProbeHeld(m, f) ==
+  IF f \in m.mayReturn THEN Stale(m, {f}, FoundHeld(m, {f})) ELSE FoundHeld(m, {f})
 
 AfterProbeAbsent(m, f) ==
   LET n == [m EXCEPT !.unsettled = {o \in @ : f \notin Gives[o]}]
@@ -339,18 +353,26 @@ AfterValueLost(m, f) ==
 \* A lost reply is an outcome of this kind too.
 LostReply == [tag |-> "", kind |-> "unsure", facts |-> {}, reason |-> ""]
 
+\* A person's step has no key, so its success says nothing of an earlier
+\* attempt.  That matters only where a step spends what it makes.
+StaysOpen(o) ==
+  /\ Operator[o].human
+  /\ Gives[o] \cap Observable \cap UNION {Spends[x] : x \in Operators} # {}
+
 AfterOutcome(m, o, outcome) ==
   LET seen == Gives[o] \cap Observable
       charged == Charged(m, o)
       suspected == outcome.facts
       doubted == AboveAll(suspected)
   IN CASE outcome.kind = "established" ->
-            FoundHeld(FoundGone([m EXCEPT !.unsettled = @ \ {o}], Operator[o].consumes),
+            FoundHeld(Spent(IF StaysOpen(o) THEN m ELSE [m EXCEPT !.unsettled = @ \ {o}],
+                            Operator[o].consumes),
                       Gives[o])
        [] outcome.kind = "retry" -> charged
        [] outcome.kind = "unsure" ->
             [charged EXCEPT !.held = @ \ seen,
                             !.absent = @ \ seen,
+                            !.mayReturn = @ \ seen,
                             !.unsettled = @ \cup {o},
                             !.residue = IF Leaves[o] THEN @ \cup {o} ELSE @]
        [] outcome.kind = "blocked" -> [m EXCEPT !.blocked = @ \cup {o}]
@@ -537,7 +559,7 @@ Ended(step) == step.do \in {"succeed", "fail"}
 
 (***************************************************************************)
 (* What brings the end of a run nearer, in this order: that it ended, fewer *)
-(* attempts left, fewer facts unknown, less left to do.                    *)
+(* attempts left, fewer looks to take, less left to do.                    *)
 (***************************************************************************)
 RECURSIVE Left(_, _)
 Left(n, S) ==
@@ -549,7 +571,7 @@ Distance(n) ==
   <<IF n.ended = "" THEN 1 ELSE 0,
     Left(n, Operators \ n.blocked) + (ProbeAttempts - n.probeFailures)
       + (StaleReports - n.staleReports),
-    Cardinality(Unknown(n)),
+    Cardinality(Unknown(n)) + Cardinality(MayLand(n) \ n.mayReturn),
     BestPlan(n).cost>>
 
 Nearer(a, b) ==
