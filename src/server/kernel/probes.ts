@@ -57,7 +57,7 @@ export interface GitHubFacts {
 }
 
 /** How much longer a token has to last to count as one that is there. */
-const TOKEN_LEFT_MS = 60_000;
+export const TOKEN_LEFT_MS = 60_000;
 
 /** What GitHub lets into a login, and how long one is at most. */
 export const LOGIN = /^[a-zA-Z0-9-]{1,39}$/;

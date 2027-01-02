@@ -53,6 +53,11 @@ import {
   type RunRecord,
 } from "./commands.js";
 import type { ModelConfiguration } from "./agent/model.js";
+import {
+  createKernelOAuth,
+  type KernelOAuth,
+  type KernelOAuthHost,
+} from "./kernel/oauth-routes.js";
 import { createKernelGitHub, type KernelGitHub } from "./kernel/routes.js";
 import { wakesOf } from "./kernel/runs.js";
 import { AsyncPrivateCollectionBroker } from "./persistence/collections.js";
@@ -114,6 +119,12 @@ export interface GitHubRuntimeOptions {
    * to be offered at all.
    */
   kernelGitHub?: boolean;
+  /**
+   * Offer the authorization code flow on the kernel, under
+   * `/api/v1/kernel/oauth/`, for the providers this names. Off without it. It
+   * needs no GitHub, and `authorize` is asked about every run.
+   */
+  kernelOAuth?: KernelOAuthHost;
   modelConfiguration?: ModelConfiguration;
   browser?: AuthorizationBrowser;
   /**
@@ -197,8 +208,11 @@ export interface GitHubRuntimeOptions {
     actor: ActorContext,
   ): Promise<{ configurationVersion: string; app?: AsyncGitHubOptions["app"] }>;
 }
-/** The teaching runtime, and the GitHub connection on the kernel if it is on. */
-export type GitHubRuntime = TeachingRuntime & { kernelGitHub?: KernelGitHub };
+/** The teaching runtime, and the connections on the kernel that are on. */
+export type GitHubRuntime = TeachingRuntime & {
+  kernelGitHub?: KernelGitHub;
+  kernelOAuth?: KernelOAuth;
+};
 const escape = (text: string) =>
   text.replace(
     /[&<>"']/g,
@@ -614,6 +628,21 @@ export function createGitHubRuntime(
             : {}),
         })
       : undefined;
+  const { kernelOAuth: oauthHost } = options;
+  const kernelOAuth =
+    oauthHost &&
+    createKernelOAuth({
+      store,
+      identity,
+      origin,
+      environment: options.environment,
+      provider: (actor, name) => oauthHost.provider(actor, name),
+      fetch: oauthHost.fetch ?? authoredFetch,
+      returnUrl: (runId) => returnUrl(runId, "kernelRun"),
+      // These runs are under no provider entry of the teaching runtime.
+      authorize: (actor, run, operationId) =>
+        options.authorize(actor, run, operationId),
+    });
   const runtime = createTeachingRuntime({
     store,
     identity,
@@ -1443,15 +1472,19 @@ export function createGitHubRuntime(
       if (result.state !== "complete") break;
     }
   }
-  if (!kernelGitHub) return runtime;
+  const families = [kernelGitHub, kernelOAuth].filter(
+    (family) => family !== undefined,
+  );
+  if (families.length === 0) return runtime;
   const { flushContinuations } = runtime;
   return Object.assign(runtime, {
-    kernelGitHub,
+    ...(kernelGitHub ? { kernelGitHub } : {}),
+    ...(kernelOAuth ? { kernelOAuth } : {}),
     // The two have different tasks, and one that fails does not stop the other.
     flushContinuations: async (actor: ActorContext) => {
       const passes = await Promise.allSettled([
         flushContinuations(actor),
-        deliverContinuations(store, actor, wakesOf([kernelGitHub], actor)),
+        deliverContinuations(store, actor, wakesOf(families, actor)),
       ]);
       for (const pass of passes)
         if (pass.status === "rejected") throw pass.reason;
