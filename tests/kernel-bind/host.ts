@@ -143,7 +143,14 @@ export class GitHub {
    * signed in there. Where GitHub sends them then.
    */
   create(page: string, signedIn = "someone"): string {
-    const { action, state, manifest } = formOf(page);
+    return this.confirm(formOf(page), signedIn);
+  }
+
+  /** The same for a manifest that a browser has posted to GitHub. */
+  confirm(
+    { action, state, manifest }: Omit<ReturnType<typeof formOf>, "method">,
+    signedIn: string,
+  ): string {
     const [, organization] =
       /^\/organizations\/([^/]+)\/settings\/apps\/new$/.exec(action.pathname) ??
       [];
@@ -315,6 +322,8 @@ export interface Browser {
 
 export interface Host {
   readonly github: GitHub;
+  /** Answers a request as it is, with whatever origin and cookies it has. */
+  http(request: Request): Promise<Response>;
   readonly store: AsyncCeremonyStore;
   /** How much later it is for the host and its store than for this machine. */
   later(ms: number): void;
@@ -382,20 +391,19 @@ export function open(
     github: { fetch: github.fetch, ...options.github },
   } as GitHubRuntimeOptions);
 
+  const http: Host["http"] = async (request) => {
+    const response = await hostedHttp(request, runtime, async () => {});
+    const said = `${JSON.stringify([...response.headers])} ${await response.clone().text()}`;
+    for (const secret of SECRETS) {
+      assert.ok(!said.includes(secret), `a secret is in: ${said}`);
+    }
+    return response;
+  };
+
   const as = (person: Person = {}): Browser => {
     const cookie = encodeURIComponent(JSON.stringify({ ...alice, ...person }));
-    const send = async (address: string, init: RequestInit) => {
-      const response = await hostedHttp(
-        new Request(new URL(address, ORIGIN), init),
-        runtime,
-        async () => {},
-      );
-      const said = `${JSON.stringify([...response.headers])} ${await response.clone().text()}`;
-      for (const secret of SECRETS) {
-        assert.ok(!said.includes(secret), `a secret is in: ${said}`);
-      }
-      return response;
-    };
+    const send = (address: string, init: RequestInit) =>
+      http(new Request(new URL(address, ORIGIN), init));
     const post: Browser["post"] = (address, body, headers = {}) =>
       send(address, {
         method: "POST",
@@ -440,6 +448,7 @@ export function open(
 
   return {
     github,
+    http,
     store,
     later: (ms) => {
       ahead += ms;
