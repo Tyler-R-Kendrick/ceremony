@@ -301,6 +301,12 @@ console.log(JSON.stringify(report));
 
 const kernelEntries = ["./kernel", "./kernel/interface", "./kernel/flows"];
 
+/**
+ * A run's journal in a store of the server. It has an entry of its own, since
+ * it may load what the store is made of, and the three above may not.
+ */
+const storeEntry = "./kernel/store";
+
 /** Packages a kernel entry may import. Each must be an optional peer. */
 const kernelPeers = ["@ui-sdk/core"];
 
@@ -329,7 +335,7 @@ function conditions(subpath: string): { types: string; import: string } {
 }
 
 test("PKG-03: the export map publishes the kernel and declares its peer optional", () => {
-  for (const subpath of kernelEntries) {
+  for (const subpath of [...kernelEntries, storeEntry]) {
     const target = conditions(subpath);
     assert.match(
       target.import,
@@ -649,6 +655,32 @@ test(
         "dist/kernel/interface/prove.js",
       ])
         assert.ok(reached.has(module), `${module} is reachable from an entry`);
+      assert.deepEqual(
+        [...reached].filter((path) => path.startsWith("dist/kernel/store/")),
+        [],
+        "the journal on a store is reached by its own entry only",
+      );
+
+      const store = walk([storeEntry]);
+      assert.deepEqual(
+        [...store.reached].filter(
+          (path) =>
+            !path.startsWith("dist/kernel/") &&
+            !path.startsWith("dist/server/persistence/"),
+        ),
+        [],
+        "the journal on a store loads the kernel and the store, and no other part of the server",
+      );
+      assert.deepEqual(
+        [...store.packages].filter(
+          (name) =>
+            !name.startsWith("node:") &&
+            !(name in manifest.dependencies) &&
+            !kernelPeers.includes(name),
+        ),
+        [],
+        "the journal on a store imports declared dependencies only",
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

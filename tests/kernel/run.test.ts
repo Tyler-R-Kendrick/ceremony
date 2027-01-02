@@ -31,77 +31,29 @@ import {
   type Vault,
 } from "../../src/kernel/index.js";
 import { githubAppAccess } from "../../src/kernel/flows/github-app.js";
-import { options, wellFormedDecl, withStringValues } from "./support.js";
-import { runAndCheck, tally, withDeadlines, World } from "./world.js";
+import { options, withStringValues } from "./support.js";
+import { scriptedRuns, unreached, World } from "./world.js";
 
-const script = fc.array(fc.nat({ max: 1_000 }), {
-  minLength: 40,
-  maxLength: 40,
-});
+const everyRun = { runs: options.numRuns };
 
 test("the interpreter survives crashes, lost replies and removals on any well-formed ceremony", async () => {
-  await fc.assert(
-    fc.asyncProperty(wellFormedDecl, script, async (decl, choices) => {
-      const ceremony = defineCeremony(decl as never) as unknown as Ceremony;
-      await runAndCheck(ceremony, choices, []);
-    }),
-    { ...options, includeErrorInReport: true },
-  );
+  await scriptedRuns["any well-formed ceremony"](everyRun);
 });
 
-const deadlines = fc.nat({ max: 5 ** 8 });
-
 test("any well-formed ceremony with deadlines takes an answer up to its deadline and none from then on", async () => {
-  await fc.assert(
-    fc.asyncProperty(
-      wellFormedDecl,
-      deadlines,
-      script,
-      async (decl, pick, choices) => {
-        await runAndCheck(withDeadlines(decl, pick), choices, []);
-      },
-    ),
-    { ...options, numRuns: options.numRuns * 3, includeErrorInReport: true },
-  );
+  await scriptedRuns["any well-formed ceremony with deadlines"](everyRun);
 });
 
 test("the GitHub App ceremony with deadlines does the same", async () => {
-  const ceremony = withStringValues(githubAppAccess as unknown as Ceremony);
-  await fc.assert(
-    fc.asyncProperty(deadlines, script, async (pick, choices) => {
-      await runAndCheck(withDeadlines(ceremony, pick), choices, []);
-    }),
-    { ...options, numRuns: options.numRuns * 3, includeErrorInReport: true },
-  );
+  await scriptedRuns["the GitHub App ceremony with deadlines"](everyRun);
 });
 
 test("the interpreter survives the same on the GitHub App ceremony from any start", async () => {
-  // The scripted world makes up string values; only the shape is under test.
-  const ceremony = withStringValues(githubAppAccess as unknown as Ceremony);
-  const starts = [
-    [],
-    ["target"],
-    ["target", "appConfig"],
-    ["target", "app"],
-    ["target", "app", "installation"],
-    ["target", "app", "installation", "token"],
-  ];
-  await fc.assert(
-    fc.asyncProperty(
-      script,
-      fc.constantFrom(...starts),
-      async (choices, start) => {
-        await runAndCheck(ceremony, choices, start);
-      },
-    ),
-    { ...options, numRuns: options.numRuns * 3, includeErrorInReport: true },
-  );
+  await scriptedRuns["the GitHub App ceremony from any start"](everyRun);
 });
 
 test("the scripted runs reached every kind of ending and disturbance", () => {
-  for (const [kind, count] of Object.entries(tally)) {
-    assert.ok(count > 0, `no run exercised "${kind}"`);
-  }
+  assert.deepEqual(unreached(), []);
 });
 
 test("a second writer on the same journal is refused", async () => {

@@ -292,6 +292,23 @@ jobs:
       - run: npm run test:kernel
         env:
           FUZZ_RUNS: "1000"
+  kernel-store:
+    # The kernel on a real store: a run's journal on SQLite and on an embedded
+    # PostgreSQL. Not part of the kernel job or its mutation test, whose tests
+    # open no database. Node 24 waits for a test that never settles until its
+    # time limit is over, so the tests are given one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: node --no-experimental-webstorage --import tsx --test --test-timeout=300000 "tests/kernel-store/*.test.ts"
+        env:
+          FUZZ_RUNS: "1000"
   kernel-mutation:
     name: kernel-mutation (${{ matrix.file }}, ${{ matrix.part }})
     # The kernel's mutation test, whole and with its threshold of 80 per cent.
