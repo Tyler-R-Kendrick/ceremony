@@ -39,6 +39,26 @@ const page = extract((state) => {
     }
     return widest;
   };
+  /** The most characters on one line of an element's text, as it is drawn. */
+  const longestLineOf = (element: Element): number => {
+    const text = element.firstChild;
+    const words = text?.textContent ?? "";
+    let longest = 0;
+    let from = 0;
+    let top = Number.NEGATIVE_INFINITY;
+    for (let index = 0; index < words.length; index += 1) {
+      const range = state.document.createRange();
+      range.setStart(text as Node, index);
+      range.setEnd(text as Node, index + 1);
+      // A space that ends a line may take no room and have no place.
+      const rect = range.getClientRects()[0];
+      if (rect === undefined || rect.top <= top + 2) continue;
+      longest = Math.max(longest, words.slice(from, index).trim().length);
+      from = index;
+      top = rect.top;
+    }
+    return Math.max(longest, words.slice(from).trim().length);
+  };
   return {
     phase: body.dataset.phase ?? "",
     operator: body.dataset.operator ?? "",
@@ -50,14 +70,13 @@ const page = extract((state) => {
     leaked: ["PRIVATE-KEY-", "ghs_SECRET_", "manifest-code-"].some((marker) =>
       html.includes(marker),
     ),
+    /** The most characters on one line of the body. */
+    perLine: copy === null ? 0 : longestLineOf(copy),
     /**
-     * How many of the body's widest character fit on one of its lines: in a
-     * fixed-width font, how many of any.
+     * The most the page told the layout a character takes, as a share of its
+     * font size. Zero where it states no number, which no character keeps to.
      */
-    perLine:
-      copy === null ? 0 : copy.getBoundingClientRect().width / widestOf(copy),
-    /** The most the page told the layout a character takes, as a share of its font size. */
-    counted: stage?.getAttribute("data-advance") ?? null,
+    counted: Number.parseFloat(stage?.getAttribute("data-advance") ?? "") || 0,
     /** The most a character takes in each piece of text, as a share of its font size. */
     advances: Array.from(
       state.document.querySelectorAll(
@@ -141,24 +160,18 @@ export const shownValuesAreNeverCutOff = always(() =>
 
 /**
  * No character of the real font is wider than the bound the page measured and
- * laid its text out for. That the page states a bound, close to the font's
- * widest and in the range of the proof, is checked in
- * `tests/browser/kernel-harness.spec.ts`; with none stated nothing exceeds it.
+ * laid its text out for. With no bound stated, any text on the page breaks
+ * this. That the bound is close to the font's widest and in the range of the
+ * proof is checked in `tests/browser/kernel-harness.spec.ts`.
  */
 export const noCharacterIsWiderThanMeasured = always(() => {
   const { counted, advances } = page.current;
-  return (
-    counted === null ||
-    advances.every((advance) => advance <= Number(counted) + 0.005)
-  );
+  return advances.every((advance) => advance <= counted + 0.005);
 });
 
-/**
- * A line of the body holds no more characters than its rule allows, counted
- * in the font's widest: a fixed-width font has no other.
- */
+/** A line of the body, as the browser draws it, is at most 75 characters. */
 export const bodyLinesAreShortEnoughToFollow = always(
-  () => page.current.perLine < 76,
+  () => page.current.perLine <= 75,
 );
 
 /** Tab goes right within a row and down everywhere else, never back. */

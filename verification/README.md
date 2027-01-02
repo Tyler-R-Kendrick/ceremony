@@ -17,6 +17,7 @@ charts with its `statechart` skill.
 | [commands](commands/README.md)             | An external effect is never repeated blind, and an interrupted command always ends on record as uncertain  | `verification/commands/check.sh`         | 3 rules hold. 4 findings open                 |
 | [ceremony-steps](ceremony-steps/README.md) | The screen changes only by an offered button, a pending provider answer or the deadline; end screens stay  | `verification/ceremony-steps/check.sh`   | Rules hold for six flows. 2 findings open     |
 | [github-handoff](github-handoff/README.md) | One conversion per one-time code, nothing recorded after cancel, a token only after a checked installation, no dead end | `verification/github-handoff/check.sh`   | 3 parts hold. 4 dead ends open                |
+| [kernel](kernel/README.md)                 | The vault follows the journal with several callers on one run; a step is never repeated because a value went missing | `verification/kernel/check.sh`           | Rules hold. 1 stated limit (a vault change that lands after its lease) |
 | [connect-github](connect-github/chart.mmd) | The new kernel's GitHub flow as the person meets it (a chart; the flow itself is checked in `src/kernel`)  | `verification/tlc.sh connect-github ConnectGitHub` | 6 rules hold                        |
 
 Every check compares what TLC finds with what its README records, so it exits
