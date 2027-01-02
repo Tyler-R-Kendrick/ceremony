@@ -653,6 +653,8 @@ export async function advance<F extends Facts, O extends Operators>(
    * them. All is read again as long as something is stored meanwhile, so that
    * the values belong together. One that is only dropped meanwhile is handed on
    * as it was found, and its version, which is gone, changes nothing any more.
+   * Each turn is there only because another run has stored something, which takes
+   * it far longer than this reads.
    */
   const together = async (
     names: readonly string[],
@@ -748,6 +750,9 @@ export async function advance<F extends Facts, O extends Operators>(
      * `made` says that this caller has just made the values. Another run may
      * have dropped the one they replace meanwhile, which is no reason to lose
      * them: where nothing is left they are stored, unless this run has gone on.
+     * A caller that finishes the changes of one that is gone cannot tell whether
+     * what was dropped is the value before or this very one, found bad since. It
+     * stores nothing there, and the run finds the value missing.
      */
     const apply = async (
       { key, stage }: Found,

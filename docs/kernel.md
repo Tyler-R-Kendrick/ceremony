@@ -92,7 +92,24 @@ when it is made, or the one it used. A change that is refused is not made:
 somebody has stored something since. If what is there is then no use to the run,
 the run finds the value missing and looks for it again. One case is made good at
 once. When another run drops the value that a new one was about to replace, the
-new one is stored all the same.
+caller that made the new one stores it all the same.
+
+That holds only for the caller that made it. If that caller dies after its result
+is journaled and another run drops what is there, the caller that takes over
+leaves the place empty: what was dropped may as well have been the new value,
+stored just before the first caller died and found bad since. The run then finds
+the value missing and gets another, from a probe or a step. For a value that
+nothing but a person can bring back, such as a refresh token that was just
+rotated, the person is asked again.
+
+Some of this is done over when another run changes the same name in between:
+reading values that belong together, keeping a page, and adding to what another
+run found a token to have lost. None of these loops has a count that ends it, and
+none needs one. Each turn is there only because somebody else's change was made,
+and it takes a few calls to the vault, where a run that stores a value anew has
+had to ask a provider or a person first. A page is written only by callers of the
+one run, twice each at most. A caller held up past its lease is taken over from
+like any other, and the journal then refuses what it found.
 
 **A page shows one thing.** What a page shows is kept in the vault from just
 before its request is opened until it is closed, apart from the facts. A page
@@ -562,13 +579,18 @@ values count as its facts.
   little is not deleted: it stays for a run that asks for less.
 - A token that a probe finds to have lost some of its scopes is kept for the
   scopes it still has. A later run that asks for no more than those asks nobody.
-  When two runs have each seen another scope gone, only what both saw is left.
+  When two runs have each seen another scope gone, only what both saw is left,
+  also when the token is of no more use to the run that adds its finding. A lost
+  scope comes back only when a later probe finds all that its run asks for.
 - A run that finds a token gone drops it only if nobody has written about it
   since. If another run has just recorded that it lost a scope, the token stays
   until the next probe.
 - A value stored without `asking` has no record of its access. What a run learns
   about it is kept beside it and counts only as long as the value is there
-  unchanged. A run that replaces it drops it.
+  unchanged. A run that replaces it drops it. That takes two changes, so the
+  newer value is stored with the version of the one it replaces, and from then on
+  no run that was asked for an access finds the older one, also when the newer one
+  is dropped or the run dies before it has deleted the older.
 - The scopes of a token are the ones its value states in `scope`. When it states
   none, they are the ones that were approved or, for a refresh, the ones asked
   for. A probe that states none says nothing about a token the vault does not
