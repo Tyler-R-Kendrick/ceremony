@@ -834,6 +834,48 @@ export class ConnectorCommandService {
       .map((binding) => this.reference(binding));
   }
 
+  /**
+   * An approved binding this actor may connect for themselves now, and the
+   * configuration review let it read. For a host that connects it with a flow
+   * of its own: `connect` refuses what this answers nothing for.
+   */
+  async connectable(
+    actor: ActorContext,
+    bindingRef: string,
+  ): Promise<
+    | {
+        readonly binding: RuntimeBinding;
+        readonly configuration: ConfigurationPort;
+      }
+    | undefined
+  > {
+    requireCapability(actor, "executor");
+    const binding = await this.ports.definitions.getBinding(
+      actor.tenantId,
+      bindingRef,
+    );
+    if (
+      binding?.tenantId !== actor.tenantId ||
+      binding.status !== "approved" ||
+      !(await this.policy.allowOwnerKind(actor, "user", binding))
+    )
+      return undefined;
+    try {
+      await this.authorize(actor, { kind: "binding", binding }, "connect");
+      await this.requireSupport(actor, this.adapterFor(binding), binding);
+    } catch (error) {
+      if (error instanceof ConnectorError) return undefined;
+      throw error;
+    }
+    return {
+      binding,
+      configuration: narrowConfiguration(
+        this.options.configuration(actor),
+        this.configurationNames(binding),
+      ),
+    };
+  }
+
   private reference(binding: RuntimeBinding): BindingReference {
     return bindingReferenceSchema.parse({
       bindingRef: binding.bindingRef,
