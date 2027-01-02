@@ -1208,6 +1208,16 @@ The state machines already in the server are verified separately, as TLA+
 models that point at the code, each with a project skill that reruns it. See
 [verification](../verification/README.md).
 
+## Coming from an earlier version
+
+Two things changed for a host with declarations or a store of its own:
+
+- A `Vault` also has `version(name)`, and its `put` and `delete` take the version
+  they are to replace and answer whether they did.
+- A fact that an interface shows has to say how long it can be, with `longest`. A
+  ceremony that shows one without is refused (`shows-unbounded`). `CHARACTER` is no
+  longer exported from `@ceremony/auth/kernel/interface`.
+
 ## Not done
 
 - The existing server does not run on the kernel, but for the GitHub connection
