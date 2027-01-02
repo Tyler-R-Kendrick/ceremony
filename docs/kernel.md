@@ -735,9 +735,14 @@ client credentials, token exchange, JWT assertion and MCP authorization.
 
 ## The GitHub routes
 
-A deployment with `CEREMONY_KERNEL_GITHUB=1` serves GitHub App access on the
-kernel under `/api/v1/kernel/github/`, beside the path that was there before,
-which does not change. An embedded host passes `kernelGitHub: true` to
+A deployment serves GitHub App access on the
+kernel under `/api/v1/kernel/github/`, in place of the path that was there
+before, `AsyncGitHubChildren`, unless `CEREMONY_KERNEL_GITHUB` is `0`. No run begins on that path while the flag is on: a
+connection, a recipe with a step at GitHub and an agent's `ceremony_connect` are
+refused before there is a run. A run that was begun there goes on and ends there,
+and connecting again in its session goes on with it. With the flag off the old
+path is as it was, and the runs of the kernel are kept for when it is on again. An
+embedded host passes `kernelGitHub: true` to
 `createGitHubRuntime`. The routes are in `src/server/kernel/routes.ts`, and
 `hostedHttp` mounts them:
 
@@ -830,7 +835,8 @@ models that point at the code, each with a project skill that reruns it. See
 ## Not done
 
 - The existing server does not run on the kernel, but for the GitHub connection
-  where `CEREMONY_KERNEL_GITHUB` is `1`. It is off by default.
+  of a deployment, where `CEREMONY_KERNEL_GITHUB` is not `0`. An embedded host has
+  that off unless it passes `kernelGitHub: true`.
 - The journal of a run, its record and the `state` of its hand-offs stay in the
   store after the run is over. Nothing deletes them.
 - The harness keeps its journal in memory and sets a timer for `wakeAt`. It sets

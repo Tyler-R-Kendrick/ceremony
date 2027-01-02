@@ -18,7 +18,8 @@
  *   exists already has that address at GitHub.
  *
  * A run is in `storeJournal` under its `runId` and the tenant of who began it.
- * `GitHubRuntimeOptions.kernelGitHub` is the flag.
+ * `GitHubRuntimeOptions.kernelGitHub` is the flag. Two hosts with one store and
+ * one GitHub are one deployment before and after the flag was turned.
  *
  * GitHub's answers have the shape it documents. Nothing here says that GitHub
  * itself answers this way. Every credential is made up.
@@ -37,6 +38,7 @@ import type { JournalEntry, RunStatus } from "../../src/kernel/index.js";
 import { storeJournal } from "../../src/kernel/store/index.js";
 import {
   createGitHubRuntime,
+  type GitHubRuntime,
   type GitHubRuntimeOptions,
 } from "../../src/server/github-runtime.js";
 import { dispatchHostedContinuations } from "../../src/server/hosted/continuations.js";
@@ -322,6 +324,8 @@ export interface Browser {
 
 export interface Host {
   readonly github: GitHub;
+  /** What a route is mounted on that `hostedHttp` does not serve by itself. */
+  readonly runtime: GitHubRuntime;
   /** Answers a request as it is, with whatever origin and cookies it has. */
   http(request: Request): Promise<Response>;
   readonly store: AsyncCeremonyStore;
@@ -365,7 +369,7 @@ export function open(
     Date.now = clock;
     await backing.close();
   });
-  const store: AsyncCeremonyStore = {
+  const store: AsyncCeremonyStore = options.store ?? {
     close: () => backing.close(),
     transaction: (work) =>
       backing.transaction((tx) =>
@@ -373,7 +377,6 @@ export function open(
       ),
   };
   const runtime = createGitHubRuntime({
-    store,
     identity: {
       authenticate: async (request) => {
         const who = request.headers.get("cookie");
@@ -388,6 +391,7 @@ export function open(
     kernelGitHub: true,
     authorize: async () => allowed,
     ...options,
+    store,
     github: { fetch: github.fetch, ...options.github },
   } as GitHubRuntimeOptions);
 
@@ -448,6 +452,7 @@ export function open(
 
   return {
     github,
+    runtime,
     http,
     store,
     later: (ms) => {

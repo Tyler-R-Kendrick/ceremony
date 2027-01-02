@@ -198,6 +198,8 @@ test("AGT AC-34 actual Workflow worker SIGKILL and replacement resumes persisted
     CEREMONY_OIDC_CLIENT_ID: "fixture",
     CEREMONY_TENANT_ID: "tenant",
     CEREMONY_GITHUB_ACCOUNT: "fixture-owner",
+    // The run below is one of the teaching runtime, not of the kernel.
+    CEREMONY_KERNEL_GITHUB: "0",
     CEREMONY_CONFIGURATION_VERSION: "fixture",
     CEREMONY_MODEL: "fixture",
     CEREMONY_MODEL_URL: `${origin}/v1/chat/completions`,

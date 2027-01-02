@@ -93,8 +93,8 @@ export async function createHostedRuntime(
         .regex(/^[A-Za-z0-9-]{1,100}$/)
         .optional(),
       configurationVersion: z.string().min(1).max(100),
-      /** The GitHub connection on the kernel: "1" is on, "0" or unset is off. */
-      kernelGitHub: z.enum(["0", "1"]).default("0"),
+      /** The GitHub connection on the kernel: "1" or unset is on, "0" is off. */
+      kernelGitHub: z.enum(["0", "1"]).default("1"),
       jiraSetupOwner: actorIdentifierSchema.optional(),
     })
     .safeParse({

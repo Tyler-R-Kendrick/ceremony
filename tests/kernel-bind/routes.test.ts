@@ -550,13 +550,16 @@ test("a run of the old path ends on it with the flag on, beside one of the kerne
   const host = open(t);
   const { github } = host;
   const { browser, runId } = await withApp(host);
+  // It was begun while the flag was off, in the same session.
+  const { store } = host;
+  const before = open(t, { kernelGitHub: false, store }, github).as();
   const teaching = "/api/v1/teaching";
   const old = async () =>
     (await (await browser.get(`${teaching}/runs/${id}`)).json()) as {
       status: string;
       revision: number;
     };
-  const started = await browser.post(`${teaching}/runs`, {
+  const started = await before.post(`${teaching}/runs`, {
     connectorId: "github",
   });
   assert.equal(started.status, 200);
