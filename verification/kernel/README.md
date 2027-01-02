@@ -12,7 +12,7 @@ that nobody calls.
 runs every config and compares it with the row it has in that script, then asks
 two checkers about every flow (see "The second checker"). It took
 seventeen minutes on four cores that other work was using too, and `Wakes`, added
-since, takes four more on one. `verification/tlc.sh kernel <Spec> <Config>` runs one
+since, takes fourteen more on one. `verification/tlc.sh kernel <Spec> <Config>` runs one
 config.
 
 ## Leases.tla: leases, stages and claims
@@ -194,52 +194,91 @@ pass is still at it.
 | Rule          | What it says                                                                                  |
 | ------------- | --------------------------------------------------------------------------------------------- |
 | `NotStranded` | A run that waits, or is in the middle of its work, has an entry left that goes on with it      |
-| `OldIsLeft`   | The first entry of a wait does nothing when the run had left that wait before                 |
+| `OldIsLeft`   | The first entry of a wait does nothing when the run had left that wait before, nor the entry of some work once that is done |
 | `OverIsLeft`  | No other entry does anything when the record of the run said that it is over, or was deleted   |
 | `PassCloses`  | Nobody changes an entry while a pass delivers it                                              |
+| `Woken`       | From its first `begin` until its record says that it is over, a run that does not wait has an entry left that goes on with it, whoever has it |
+| `AnswerWoken` | The same while a person's answer is in the vault and the journal does not say so yet          |
+| `WorkClosed`  | Once the run waits or its record says that it is over, no entry of its work is left but one that a pass was delivering then |
+| `NothingKept` | When the record says that a run is over, the vault has nothing left that was to go with the run |
 
 | Action                       | Code                                                                                              |
 | ---------------------------- | ------------------------------------------------------------------------------------------------- |
 | `Claim`, `Mark`              | `deliverContinuations` in `src/server/commands.ts`: the first and the last transaction            |
 | `Look`, `Arm`, `Resolve`     | `wakeRuns` in `src/kernel/store/wakes.ts`: the first `look()`; `wakeAgain`; `resolve`      |
+| `Ask`                        | `wakeAfterLease` in `src/kernel/store/wakes.ts`, by a caller that was told "busy"                  |
 | `Reject`, `Failed`           | the `catch` around `go` there                                                                     |
 | `Take`, `Answer`             | `hold` and `release` around `proceed` in `advance`, and what the handler makes of the answer       |
-| `Leave`, `Wait`, `End`       | `append` in `src/kernel/store/journal.ts`; in `Wait` with `addWake`, in one transaction           |
-| `Note`                       | `ended` in `src/kernel/store/journal.ts`, after the `over` entry of a run that succeeded; after it `proceed` in `run.ts` only answers |
-| `Reopen`                     | an ending with a value missing: `inCustody` in `run.ts`, and the entry it appends                  |
+| `Leave`, `Wait`, `End`       | `append` in `src/kernel/store/journal.ts`, with `workWith`; in the same transaction `wakeForWork` and `closeMade` in `Leave`, `wakeAt` and `closeWake` in `Wait` |
+| `Answering`, `Give`          | `Held.answering` in `commit` in `run.ts`, which is `wakeForAnswer`; the stage it puts in the vault after that |
+| `Rested`                     | the same `append`, for an entry with a rest and `goesOn`, which `settle` in `run.ts` says          |
+| `Drop`                       | `ended` in `journalOf` in `src/server/kernel/credential-routes.ts`, before the `ended` of the journal |
+| `Note`                       | `ended` in `src/kernel/store/journal.ts`, with `closeWake`, after the `over` entry of a run that succeeded; after it `proceed` in `run.ts` only answers |
+| `Reopen`                     | an ending with a value missing: `inCustody` in `run.ts`, and the entry it appends, with `wakeForWork` |
 | `Delete`                     | the host: `tx.delete` on the run's `kernel-journal` record                                         |
 | `Come`, `Due`                | the clock of the run and that of the store                                                        |
 | `ClaimEnds`, `LeaseEnds`     | the end of the claim on an entry and on the run                                                   |
 
 `ent` is what is pending in the outbox, `claim` and `holder` are rows of the
 store's claims, `by` stands for the revision `wakeAgain` answers, `noted` is `over`
-in the run's record, and `moved` is the comparison of the journal's length. Each
+in the run's record and `work` is `work` there, `given` is a stage for the request that
+is open, and `moved` is the comparison of the journal's length. Each
 `Broken` variant takes one check out:
 
-- `WithEntry`: `addWake` in the transaction of the append.
-- `LooksFirst`: the look for an entry after the one the delivery is about.
+- `WithEntry`: `wakeAt` in the transaction of the append.
+- `LooksFirst`: `gone` in `wakeRuns`: the look for an entry after the one the delivery is
+  about.
+- `LooksWork`: `gone` there for the entry of some work: whether the run is still at that.
 - `ArmFirst`: `wakeAgain` before `go`.
 - `KeepsUnmoved`: the two returns that leave that entry, for a run that is busy and
   for one whose clock is behind.
 - `LeavesInUse`: `wakeAgain` passes over entries that are pending. Two passes would
   share one otherwise, and the first to be done would close it for both.
-- `LeavesClaimed`: `tx.claim` in `resolve`.
+- `LeavesClaimed`: `tx.claim` in `close`, which `resolve`, `closeWake` and `closeMade` share.
 - `LooksOver`: the return in `wakeRuns` for a run whose record says that it is over.
 - `LooksThere`: the return beside it for a journal that does not reach the entry the
   delivery is about.
 - `Reopens`: an append leaves `over` out of the record it writes.
 - `UndoneOnly`: the comparison of the journal's length after a `go` that failed.
+- `WithWork`: `wakeForWork` in the append that begins the work of the run.
+- `OwnName`: the position of that entry of the journal in the name. With one name for all
+  work of a run, a pass that is about to close the entry of the work before takes away
+  the one of the next.
+- `WithAnswer`: `Held.answering` before an answer is staged.
+- `OnlyNext`: `goesOn` in the journal, which `restOf` in `src/kernel/store/wakes.ts` looks at.
+  A provider may ask to be left alone with the last answer a step is given.
+- `Closes`: `closeWake` in the append after which the run waits, and in `ended`.
+- `DropsFirst`: a host with something in the vault that goes with the run drops it before
+  the journal's own `ended`. That is where the routes for API keys and HTTP Basic drop what
+  a person has entered. Nobody goes on with a run that is over, so what a process that
+  dies between the two leaves would stay for good.
+
+`BrokenWakesUndoesAll` and `ReachWakesSlowPass` have `WithWork` out too. The entry of the
+work makes up for what they show, so with it nothing is stranded there. The check and the
+limit are about what a pass makes for itself, which is all there is for a run that a
+version without that entry has left in the middle of its work.
 
 **The limits.** A pass is taken to have the lease of the run within a minute of
 making the entry for itself (`Quick`). Held up longer than that, its entry may be
-delivered and closed first, and if it then goes on with the run and dies, nobody
-makes up for it (`ReachWakesSlowPass`). The same holds for a pass that has taken a
+delivered and closed first, and if it then goes on with the run and dies, only the entry
+of the work makes up for it (`ReachWakesSlowPass`, without that one). The same holds for a pass that has taken a
 run just after it was over: if it adds an entry, as a value is gone, it is taken to
-do so within that minute. Only passes are made up for. Another caller that dies in
-the middle of its work leaves the run there, until somebody calls
-(`ReachWakesCallerDied`), or one that found the run busy has made an entry for it with
-`wakeAfterLease`, which the model does not have. Such an entry is made by `wakeAgain`,
-under a name of its own, and is delivered as the others of that kind.
+do so within that minute. And a caller is taken to put an answer in the vault within a
+minute of making the entry for that. One held up for longer may leave it there until
+somebody calls.
+
+**Whichever caller dies.** `WakesCallerDies` has a caller that is no pass die anywhere, and
+all rules hold. The work of a run has an entry from the transaction that begins it until
+the one that ends it. A pass that finds the run busy closes that entry and leaves its own
+(`KeepsUnmoved`), so `Woken` counts both. `ReachWakesByWork` shows that such an entry goes
+on with a run whose caller died, and `ReachWakesAnswer` that a pass takes up an answer that
+its caller never journaled. A caller that found the run busy may leave one more entry with
+`wakeAfterLease` (`Ask`, and `ReachWakesAsked` shows that it is reached).
+
+A rest is a wait only where the step that is next is the one it is for. Any other one is
+`Rested`: the run stays in the middle of its work, and `Woken` holds for it. The model has
+no moment for such a rest. `tests/kernel-store/wakes-rests.test.ts` looks at the outbox for
+one, and has a caller die at every transaction around it.
 
 A run is left alone once its record says that it is over. A pass that has looked at
 the record before that goes on with the run all the same (`ReachWakesOverMeanwhile`).
@@ -251,7 +290,10 @@ begun anew under its old name, by such a pass or by a caller, is not in the mode
 `tests/kernel-store/wakes-over.test.ts` plays one that a caller begins.
 
 **Bounds.** Two passes and two waits, or a pass, another caller and three waits.
-Two entries besides the first ones may be pending at one time.
+Two entries besides those of waits and work may be pending at one time (`Agains`). Of work
+there may be two with one pass and another caller, and one with two passes (`Works`): there
+new work begins only once the entry of the work before is closed. Answers with values are
+played in `WakesCallerDies` and the configs on its bounds (`Values`).
 
 **Left out.** That a due entry is delivered at all: that is the host's to do. The
 list `deliverContinuations` reads, which may be old: it claims an entry only at the
@@ -402,13 +444,13 @@ description is in both.
 ## Configs
 
 - `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Wakes`,
-  `WakesCaller`, `Custody`, `CustodyUnfindable`, `CustodyDies`, `CustodyUnfindableDies`: the
+  `WakesCaller`, `WakesCallerDies`, `Custody`, `CustodyUnfindable`, `CustodyDies`, `CustodyUnfindableDies`: the
   rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
   break, or the rule proves nothing about that check.
 - `Reach*`: a statement that must be false. It shows the runs explored get as
-  far as the hard cases. `ReachStagesLeft`, `ReachWakesSlowPass` and
-  `ReachWakesCallerDied` break a rule outside its limit.
+  far as the hard cases. `ReachStagesLeft` and `ReachWakesSlowPass`
+  break a rule outside its limit.
 
 ## What ties the models to the code
 
@@ -417,7 +459,14 @@ PostgreSQL that are early, late, side by side or die on the way, with the real
 `advance`. `tests/kernel-store/wakes-over.test.ts` does so with runs that are over,
 or whose journal is deleted, and makes the two races of `BrokenWakesTakesPending` and `BrokenWakesNoClaim`.
 `tests/kernel-store/wakes-again.test.ts` counts the entries that are left
-after a pass that failed or found the run busy.
+after a pass that failed or found the run busy. `tests/kernel-store/wakes-died.test.ts`
+has callers that are no passes die at every write: `Woken` on the code.
+`tests/kernel-store/wakes-entries.test.ts` makes and closes the entries of an answer and of
+work one at a time. `tests/kernel-bind/credential-ends.test.ts` kills a process at every
+change until a run with a secret has failed: `NothingKept` on the code.
+`tests/kernel-bind/credential-died.test.ts` does so while a secret is taken: `AnswerWoken`.
+`tests/kernel-store/wakes-answered.test.ts` kills a caller at every write, between `Answering`
+and `Give` too, and asks for an entry due within a lease whenever an answer is in the vault.
 
 `tests/kernel-store/lease.test.ts` kills processes that hold a run on SQLite and
 PostgreSQL and wakes callers whose lease is over, at the places of `Held.tla`.
