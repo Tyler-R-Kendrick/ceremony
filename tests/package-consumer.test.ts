@@ -523,7 +523,7 @@ test(
         operatorsUnused: [],
         refused: "consumed-detectable,stale-precondition",
         family: { complete: true, violations: 0 },
-        families: 11,
+        families: 20,
         composed: true,
         proof: "proved",
         domain: { width: [320, 1280], scale: [1, 2] },
