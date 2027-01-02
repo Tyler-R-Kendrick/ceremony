@@ -13,8 +13,9 @@ import {
 } from "../../src/kernel/interface/sheet.js";
 import {
   defineCeremonyStep,
+  type CeremonyStepElement,
   type StepAnswer,
-} from "../../src/react/ceremony-step.js";
+} from "../../src/kernel/ui/index.js";
 import type { PageRequest } from "./server.js";
 import { wakeAt } from "./wake.js";
 
@@ -192,7 +193,9 @@ function place(el: HTMLElement, name: string, box: Box): void {
 /** The elements of a request, not yet placed. */
 function build(request: PageRequest): NonNullable<typeof step> {
   const spec = request.interface;
-  const root = document.createElement("ceremony-step");
+  const root = document.createElement("ceremony-step") as CeremonyStepElement;
+  root.request = request;
+  root.agentAnswers = request.agentAnswers;
   root.dataset.request = request.requestId;
   root.addEventListener("answer", (event) => {
     const answer = (event as CustomEvent<{ value: StepAnswer }>).detail.value;

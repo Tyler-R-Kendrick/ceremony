@@ -32,6 +32,7 @@ import {
   type GitHubTarget,
 } from "../../src/kernel/flows/github-app.js";
 import { SHEET_STYLE } from "../../src/kernel/interface/sheet.js";
+import { agentMayAnswer } from "../../src/kernel/ui/agent.js";
 import { FONT_STACKS, isFontStack, type FontStack } from "./fonts.js";
 import { wakeAt } from "./wake.js";
 
@@ -188,6 +189,8 @@ export interface ShownValue {
 /** A request as the page gets it: the words of each value, never the value. */
 export type PageRequest = Omit<InterfaceRequest, "shows"> & {
   readonly shown: Readonly<Record<string, ShownValue>>;
+  /** Whether an agent on the page may answer. */
+  readonly agentAnswers: boolean;
 };
 
 /** The words an interface shows for each fact it may show. */
@@ -208,7 +211,11 @@ function forPage({ shows, ...request }: InterfaceRequest): PageRequest {
     }
     return [name, { text, longest }] as const;
   });
-  return { ...request, shown: Object.fromEntries(shown) };
+  return {
+    ...request,
+    shown: Object.fromEntries(shown),
+    agentAnswers: agentMayAnswer(ceremony, request.operator),
+  };
 }
 
 /** Whether `login` is written as GitHub writes one and fits where it is shown. */

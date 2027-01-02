@@ -68,6 +68,8 @@ interface Awaiting {
   readonly request: {
     readonly requestId: string;
     readonly operator: string;
+    /** Whether an agent on the page may answer. */
+    readonly agentAnswers?: boolean;
     /** The words the page draws for each shown fact, and their bound. */
     readonly shown?: Readonly<
       Record<string, { readonly text: string; readonly longest: number }>
@@ -136,6 +138,20 @@ test("the harness sends the page the words of each shown value, whole and with t
   });
   assert.equal(install.request.operator, "installApp");
   assert.deepEqual(install.request.shown, shown);
+});
+
+test("the harness tells the page which request an agent may answer: the account's name, and no hand-off", async (t) => {
+  const send = await harness(t);
+  const asked = await send({});
+  assert.equal(asked.request.operator, "chooseTarget");
+  assert.equal(asked.request.agentAnswers, true);
+  const register = await send({
+    requestId: asked.request.requestId,
+    action: "continue",
+    fields: { login: "octo" },
+  });
+  assert.equal(register.request.operator, "registerApp");
+  assert.equal(register.request.agentAnswers, false);
 });
 
 test("an account name longer than its bound is asked for again, never cut short and shown", async (t) => {
