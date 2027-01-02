@@ -138,6 +138,8 @@ export function prove(
     },
   ];
   let boxes = 0;
+  /** The first range that could not be settled. */
+  let unsettled: Extract<Proof, { status: "undecided" }> | undefined;
   while (stack.length > 0) {
     const { box, assumed } = stack.pop() as Task;
     boxes += 1;
@@ -227,7 +229,7 @@ export function prove(
       }
     }
     if (widest === "" || boxes >= maxBoxes) {
-      return {
+      unsettled ??= {
         status: "undecided",
         quantity: open,
         within: Object.fromEntries(
@@ -238,17 +240,25 @@ export function prove(
         ),
         boxes,
       };
+      // A range too small to split says nothing about the others, and one of
+      // them may hold a counterexample.
+      if (boxes < maxBoxes) continue;
+      return { ...unsettled, boxes };
     }
     const side = box[widest] as Interval;
     const middle = side.lo + (side.hi - side.lo) / 2;
-    stack.push({
-      box: { ...box, [widest]: { lo: side.lo, hi: middle } },
-      assumed,
-    });
+    // The half pushed last is looked at first: the lower one, which in a
+    // layout is the narrow page, where a rule that can break mostly does.
     stack.push({
       box: { ...box, [widest]: { lo: middle, hi: side.hi } },
       assumed,
     });
+    stack.push({
+      box: { ...box, [widest]: { lo: side.lo, hi: middle } },
+      assumed,
+    });
   }
-  return { status: "proved", boxes };
+  return unsettled === undefined
+    ? { status: "proved", boxes }
+    : { ...unsettled, boxes };
 }

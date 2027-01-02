@@ -16,7 +16,6 @@ import fc from "fast-check";
 import type { InterfaceSpec } from "../../src/kernel/index.js";
 import type { Domain } from "../../src/kernel/interface/prove.js";
 import {
-  CHARACTER,
   measure,
   proveSheet,
   SHEET_DOMAIN,
@@ -35,6 +34,9 @@ const DOMAIN: Domain = {
   "length:address": [0, 39],
   "length:code": [0, 9],
 };
+
+/** What a character takes in a fixed-width font, as a share of its size. */
+const FIXED = 0.62;
 
 /** A layout with no boxes, whose rules are the quantities given. */
 function ruled(
@@ -137,9 +139,11 @@ test("a value one character past its full lines has another line, where a line l
   };
   const layout = sheetLayout(spec, { longest: { address: longest } });
   let drawn = 0;
-  for (const scale of [1, 1.25, 1.5, 1.75, 2]) {
-    const advance = CHARACTER * 16 * scale;
-    for (let perLine = 10; perLine < 130; perLine += 1) {
+  for (const [scale, em] of [1, 1.25, 1.5, 1.75, 2].flatMap((scale) =>
+    [0.55, FIXED, 0.9, 1.15].map((em) => [scale, em] as const),
+  )) {
+    const advance = em * 16 * scale;
+    for (let perLine = 7; perLine < 130; perLine += 1) {
       const room = (perLine + 1) * advance - 0.01;
       // The gutters are 16 wide on a phone and 24 on anything wider.
       const width = room + 32 < 480 ? room + 32 : room + 48;
@@ -148,6 +152,7 @@ test("a value one character past its full lines has another line, where a line l
         const { boxes } = measure(layout, {
           width,
           scale,
+          advance: em,
           "length:address": full * perLine + 1,
         });
         const box = boxes["shows:address"];
@@ -171,7 +176,10 @@ const SCREEN = { width: 320, height: 568 };
 const CONTENT = 400;
 /** The most characters on one line of body text. */
 const MEASURE = 75;
-/** The advance of the narrowest fixed-width font the page asks for, in ems. */
+/**
+ * The least a line of body text is counted in, in ems. A font whose widest
+ * character takes less fits more on a line, and is counted in that.
+ */
 const NARROWEST = 0.6;
 
 type Kind = "tab" | "reach" | "body" | "baseline";
@@ -218,7 +226,11 @@ const inOneRow = (a: Box, b: Box): boolean =>
 function judge(
   spec: InterfaceSpec,
   layout: SheetLayout,
-  at: { readonly width: number; readonly scale: number },
+  at: {
+    readonly width: number;
+    readonly scale: number;
+    readonly advance: number;
+  },
 ): Record<Kind, Verdict> {
   const { boxes } = measure(layout, at);
   const box = (name: string): Box => {
@@ -250,19 +262,19 @@ function judge(
       ? "kept"
       : verdict(bottom(box(`action:${primary.id}`)) - SCREEN.height);
 
-  const character = NARROWEST * 16 * at.scale;
+  const character = Math.min(NARROWEST, at.advance) * 16 * at.scale;
   const perLine = Math.min(
     spec.body.length,
     boxes.body === undefined ? 0 : boxes.body.width / character,
   );
 
-  const advance = CHARACTER * 16 * at.scale;
+  const advance = at.advance * 16 * at.scale;
   /** A button centres its label; the first line's baseline moves with its top. */
   const textTop = (id: string, label: string, room: number): number => {
     const button = box(`action:${id}`);
     const lines = wrappedLines(
       label,
-      Math.max(1, Math.floor((button.width - 32 - room) / advance)),
+      Math.max(1, Math.floor((button.width - 34 - room) / advance)),
     );
     return button.y + (button.height - lines * 1.5 * 16 * at.scale) / 2;
   };
@@ -332,7 +344,7 @@ const uneven: InterfaceSpec = {
   ],
 };
 
-const wide = { width: 1280, scale: 1 };
+const wide = { width: 1280, scale: 1, advance: FIXED };
 
 test("the primary action comes first wherever it is declared, the others keep their order, and the page is told the order", () => {
   const { order } = sheetLayout(lastly);
@@ -353,14 +365,14 @@ test("body text is as wide as 75 characters allow and the page has room for, and
   const layout = sheetLayout(lastly);
   for (const scale of [1, 1.5, 2]) {
     for (let width = 320; width <= 1280; width += 40) {
-      const { boxes } = measure(layout, { width, scale });
+      const { boxes } = measure(layout, { width, scale, advance: FIXED });
       const body = boxes.body as Box;
       const column = boxes.title as Box;
       const drawn = `${body.width}px at ${width} and ${scale}`;
       assert.equal(body.x, column.x);
       assert.ok(body.width < (MEASURE + 1) * NARROWEST * 16 * scale, drawn);
       // A column of a few words would keep the rule and be no easier to read.
-      const readable = 60 * CHARACTER * 16 * scale;
+      const readable = 60 * FIXED * 16 * scale;
       assert.ok(body.width >= Math.min(column.width, readable) - 0.1, drawn);
     }
   }
@@ -433,6 +445,7 @@ for (const kind of KINDS) {
     const at = {
       width: proof.at.width as number,
       scale: proof.at.scale as number,
+      advance: proof.at.advance ?? FIXED,
     };
     assert.notEqual(judge(spec, layout, at)[kind], "kept");
   });
@@ -473,6 +486,102 @@ const anySpec: fc.Arbitrary<InterfaceSpec> = fc
     })),
   }));
 
+/** The most a character takes, from a narrow fixed-width font to a wide bold one. */
+const anyAdvance = fc.oneof(
+  fc.constantFrom(0.55, FIXED, 1.15),
+  fc.double({ min: 0.55, max: 1.15, noNaN: true }),
+);
+
+test("the proof covers what a character takes in every font from a narrow fixed-width one to a wide bold one", () => {
+  for (const domain of [SHEET_DOMAIN, sheetLayout(lastly).domain]) {
+    const range = domain.advance;
+    assert.ok(range, "the layout is proved for one font: it takes no advance");
+    assert.ok(range[0] <= 0.55 && range[1] >= 1.15, range.join(" to "));
+  }
+  // A range no rule rests on would be covered and prove nothing.
+  const layout = sheetLayout(lastly);
+  const heights = [0.55, 1.15].map(
+    (advance) => measure(layout, { width: 320, scale: 2, advance }).height,
+  );
+  assert.ok((heights[0] as number) < (heights[1] as number), heights.join());
+});
+
+test("every text is given the lines it needs in a font of any width, and no more than a pixel less room would need", () => {
+  const seen = { more: 0, fewer: 0 };
+  fc.assert(
+    fc.property(
+      anySpec,
+      fc.oneof(
+        fc.constant(SCREEN.width),
+        fc.double({ min: 320, max: 1280, noNaN: true }),
+      ),
+      fc.oneof(
+        fc.constantFrom(1, 2),
+        fc.double({ min: 1, max: 2, noNaN: true }),
+      ),
+      anyAdvance,
+      (spec, width, scale, advance) => {
+        const { boxes } = measure(sheetLayout(spec), { width, scale, advance });
+        const line = 1.5 * 16 * scale;
+        const control = Math.max(44, 44 * scale) + 4;
+        const texts = [
+          { name: "title", words: spec.title, size: 20, padding: 0, rest: 0 },
+          { name: "body", words: spec.body, size: 16, padding: 0, rest: 0 },
+          ...(spec.fields ?? []).map(({ name, label }) => ({
+            name: `field:${name}`,
+            words: label,
+            size: 16,
+            padding: 0,
+            rest: control,
+          })),
+          ...spec.actions.map(({ id, label }) => ({
+            name: `action:${id}`,
+            words: label,
+            size: 16,
+            padding: 34,
+            rest: 20,
+          })),
+        ];
+        for (const { name, words: copy, size, padding, rest } of texts) {
+          if (copy === "") continue;
+          const box = boxes[name] as Box;
+          const needed = (em: number, spare: number): number =>
+            wrappedLines(
+              copy,
+              Math.max(
+                1,
+                Math.floor((box.width - padding - spare) / (em * size * scale)),
+              ),
+            );
+          // A hair of room, so a line that fits exactly is not lost to rounding.
+          const least = needed(advance, -1e-6);
+          const most = needed(advance, 1);
+          const at = `${name} at ${width}, ${scale} and ${advance}`;
+          const lineHeight = (line * size) / 16;
+          const height = (lines: number): number =>
+            name.startsWith("action:")
+              ? Math.max(44, lines * lineHeight + rest)
+              : lines * lineHeight + rest;
+          assert.ok(
+            box.height >= height(least) - 0.01,
+            `${at} needs ${least} lines and is ${box.height} high`,
+          );
+          assert.ok(
+            box.height <= height(most) + 0.01,
+            `${at} needs at most ${most} lines and is ${box.height} high`,
+          );
+          const fixed = needed(FIXED, -1e-6);
+          if (least > fixed) seen.more += 1;
+          if (least < fixed) seen.fewer += 1;
+        }
+      },
+    ),
+    { ...options, numRuns: Math.max(options.numRuns, 2_000) },
+  );
+  // Otherwise every font needed the lines a fixed-width one does.
+  assert.ok(seen.more >= 100 && seen.fewer >= 20, JSON.stringify(seen));
+});
+
 test("each rule is negative exactly where the boxes show it broken, for any copy, order and variant", () => {
   const broken = { tab: 0, reach: 0, body: 0, baseline: 0 };
   fc.assert(
@@ -491,12 +600,13 @@ test("each rule is negative exactly where the boxes show it broken, for any copy
         fc.constantFrom(1, 2),
         fc.double({ min: 1, max: 2, noNaN: true }),
       ),
-      (spec, variant, width, scale) => {
+      anyAdvance,
+      (spec, variant, width, scale, advance) => {
         const layout = sheetLayout(
           spec,
           variant === undefined ? {} : variants[variant].options,
         );
-        const at = { width, scale };
+        const at = { width, scale, advance };
         const found = judge(spec, layout, at);
         const stated = quantities(layout, at);
         for (const kind of KINDS) {

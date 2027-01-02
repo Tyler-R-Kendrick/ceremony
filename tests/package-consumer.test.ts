@@ -526,7 +526,7 @@ test(
         families: 20,
         composed: true,
         proof: "proved",
-        domain: { width: [320, 1280], scale: [1, 2] },
+        domain: { width: [320, 1280], scale: [1, 2], advance: [0.5, 1.3] },
       });
 
       writeFileSync(
