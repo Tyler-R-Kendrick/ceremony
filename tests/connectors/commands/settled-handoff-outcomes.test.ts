@@ -166,6 +166,31 @@ for (const way of ["callback", "poll"] as const) {
     assert.equal(record.lifecycle, "authorization-required");
     assert.equal(record.lastOutcome, "external-id.invalid");
   });
+
+  test(`a further step that stored a new credential names it and drops the old one (${way})`, async (t) => {
+    const { rig, next, connectionRef, ways, reconnect } = await host(t);
+    next.answer = signIn;
+    await ways[way]();
+    const before = (await rig.record(connectionRef)).credentialRef!;
+    await reconnect();
+    next.answer = async (ctx) => {
+      await settle(ctx, "completed");
+      return {
+        state: "human-required",
+        claims: [],
+        code: "host.choose",
+        credentialRef: await store(ctx),
+        adapterState: { choice: "open" },
+      };
+    };
+    await ways[way]();
+    const record = await rig.record(connectionRef);
+    assert.equal(record.lifecycle, "human-required");
+    assert.equal(record.credentialRef, rig.stored[1]);
+    assert.equal(record.state.choice, "open");
+    assert.equal(await rig.held(connectionRef, rig.stored[1]!), true);
+    assert.equal(await rig.held(connectionRef, before), false);
+  });
 }
 
 test("a poll shows the provider's page only while the hand-off is open", async (t) => {

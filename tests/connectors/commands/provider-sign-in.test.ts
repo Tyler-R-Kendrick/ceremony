@@ -16,6 +16,7 @@ import {
 import {
   managementBinding,
   ORGANIZATION_SLUG,
+  OTHER_PROJECT_REF,
   PROJECT_REF,
 } from "../fixtures/supabase/harness.js";
 import {
@@ -338,4 +339,78 @@ test("Supabase: a hand-off superseded by a changed app is shown as superseded, n
     handoff: "superseded",
     outcome: "supabase.oauth.client-changed",
   });
+});
+
+/** Signs in with two projects permitted, up to the choice between them. */
+async function toTheChoice(
+  t: TestContext,
+  options: Parameters<typeof supabase>[1] = {},
+) {
+  const setup = await supabase(t, {
+    permitted: [PROJECT_REF, OTHER_PROJECT_REF],
+    ...options,
+  });
+  const { connectionRef, handoff } = await setup.rig.connect();
+  await setup.rig.service.callback(
+    setup.rig.person,
+    await setup.approve(handoff.private.url!),
+  );
+  return { ...setup, connectionRef, signIn: handoff };
+}
+
+test("Supabase: a sign-in that needs a choice asks for it and names the stored credential", async (t) => {
+  const { rig, connectionRef, signIn } = await toTheChoice(t);
+  assert.equal((await rig.handoff(signIn.handoffRef)).state, "completed");
+  const record = await rig.record(connectionRef);
+  assert.equal(record.lifecycle, "human-required");
+  assert.equal(record.handoff?.kind, "input-required");
+  assert.equal(record.handoff?.state, "issued");
+  assert.equal(rig.stored.length, 1);
+  assert.equal(
+    record.credentialRef,
+    rig.stored[0],
+    "the choice is made with the credential the sign-in stored",
+  );
+});
+
+test("Supabase: choosing a project makes the connection active on it", async (t) => {
+  const { rig, connectionRef } = await toTheChoice(t);
+  const choice = (await rig.record(connectionRef)).handoff!;
+  await rig.service.provideInput(rig.person, connectionRef, choice.handoffRef, {
+    targetKind: "supabase-project",
+    targetId: OTHER_PROJECT_REF,
+  });
+  const record = await signedIn(rig, connectionRef, choice.handoffRef);
+  assert.deepEqual(record.target, project(OTHER_PROJECT_REF));
+});
+
+test("Supabase: the same choice submitted twice at once is answered twice from one run", async (t) => {
+  const { rig, connectionRef } = await toTheChoice(t);
+  const choice = (await rig.record(connectionRef)).handoff!;
+  const choose = () =>
+    rig.service.provideInput(rig.person, connectionRef, choice.handoffRef, {
+      targetKind: "supabase-project",
+      targetId: OTHER_PROJECT_REF,
+    });
+  const views = await Promise.all([choose(), choose()]);
+  for (const view of views)
+    assert.equal((view as { lifecycle: string }).lifecycle, "active");
+  await signedIn(rig, connectionRef, choice.handoffRef);
+});
+
+test("Supabase: choosing a project the grant does not reach is denied, and the credential stays named", async (t) => {
+  const { rig, connectionRef } = await toTheChoice(t, {
+    granted: [PROJECT_REF],
+  });
+  const choice = (await rig.record(connectionRef)).handoff!;
+  await rig.service.provideInput(rig.person, connectionRef, choice.handoffRef, {
+    targetKind: "supabase-project",
+    targetId: OTHER_PROJECT_REF,
+  });
+  const record = await rig.record(connectionRef);
+  assert.equal(record.lifecycle, "authorization-required");
+  assert.equal(record.lastOutcome, "supabase.target.unavailable");
+  assert.equal(record.handoff?.state, "denied");
+  assert.equal((await rig.handoff(choice.handoffRef)).state, "denied");
+  assert.equal(record.credentialRef, rig.stored[0]);
 });
