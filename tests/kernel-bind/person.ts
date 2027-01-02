@@ -55,7 +55,9 @@ export const textOf = (response: Response): Promise<string> => response.text();
  * said they were there. The store measures that by its own clock, which `later`
  * does not move, so their leases are ended instead: nothing they do counts now.
  */
-export const givenUpOn = (host: Host): Promise<void> =>
+export const givenUpOn = (
+  host: Pick<Host, "store"> & { readonly as?: unknown },
+): Promise<void> =>
   host.store.transaction(async (tx) => {
     for (const { id } of await tx.list(TENANT, "kernel-journal", 1000)) {
       await tx.cancel({ tenant: TENANT, kind: "kernel-journal", id });
