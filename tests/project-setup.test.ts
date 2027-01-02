@@ -450,7 +450,7 @@ test("CI runs the kernel properties, the TLA+ models and the Bombadil browser pr
   const bombadil = workflow.jobs.bombadil!;
   assert.ok(
     (bombadil.steps ?? []).some((step) =>
-      /playwright install\b.*\bchromium\b/.test(step.run ?? ""),
+      /scripts\/install-browsers\.sh\b.*\bchromium\b/.test(step.run ?? ""),
     ),
     "bombadil job does not install Chromium",
   );
