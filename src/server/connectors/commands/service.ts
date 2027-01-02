@@ -1757,6 +1757,16 @@ export class ConnectorCommandService {
         };
     };
     const scope = this.scope(record);
+    // The credential a new one replaces is dropped by `commit`, after the
+    // write: a write that loses leaves the record naming it.
+    const name = (credentialRef: string | undefined) => {
+      if (!credentialRef) return {};
+      patch.credentialRef = credentialRef;
+      const replaced = record.credentialRef;
+      if (!replaced || replaced === credentialRef) return {};
+      patch.state = noteDropped(patch.state ?? record.state, replaced);
+      return { replaced };
+    };
     switch (result.state) {
       case "complete": {
         const claims = this.stampClaims(record, result.claims);
@@ -1801,20 +1811,10 @@ export class ConnectorCommandService {
               this.ports.evidence.append(actor, record.connectionRef, claim),
             ),
           );
-        // The credential this one replaces is dropped by `commit`, after the
-        // write: a write that loses leaves the record naming it.
-        const replaced =
-          record.credentialRef &&
-          result.credentialRef &&
-          result.credentialRef !== record.credentialRef
-            ? { replaced: record.credentialRef }
-            : {};
         patch.evidenceRefs = evidenceRefs.slice(-256);
-        if (result.credentialRef) patch.credentialRef = result.credentialRef;
         patch.externalIds = this.externalIds(record, result.externalIds);
         patch.state = boundedState(record.state, result.adapterState);
-        if (replaced.replaced)
-          patch.state = noteDropped(patch.state, replaced.replaced);
+        const replaced = name(result.credentialRef);
         patch.configurationRevision = await this.options
           .configuration(actor)
           .revision();
@@ -1902,15 +1902,21 @@ export class ConnectorCommandService {
         patch.lastOutcome = code(result.code, "human.required");
         if (result.adapterState)
           patch.state = boundedState(record.state, result.adapterState);
+        // What the person has to do next is done with the credential this
+        // step stored, so the connection names it already.
+        const replaced = name(result.credentialRef);
         if (result.handoff)
-          return this.issueHandoff(
-            actor,
-            { ...record, ...patch } as ConnectionRecord,
-            result.handoff,
-            intent,
-            patch,
-          );
-        return { patch };
+          return {
+            ...(await this.issueHandoff(
+              actor,
+              { ...record, ...patch } as ConnectionRecord,
+              result.handoff,
+              intent,
+              patch,
+            )),
+            ...replaced,
+          };
+        return { patch, ...replaced };
       }
     }
   }
