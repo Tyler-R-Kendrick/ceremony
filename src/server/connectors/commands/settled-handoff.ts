@@ -27,7 +27,9 @@ export type WatchedHandoff = HandoffHandle & {
 /**
  * The handoff port for one completion of `handle`. Settling another handoff,
  * or a settling the store refuses, notes nothing: a call that found the
- * handoff settled by someone else has no answer to give for it.
+ * handoff settled by someone else has no answer to give for it. A settling
+ * without an attempt is made as this call's attempt, so an adapter whose claim
+ * passed to another submission cannot settle what that one is working.
  */
 export function watchHandoff(
   handoffs: HandoffPort,
@@ -51,7 +53,7 @@ export function watchHandoff(
           handoffRef,
           generation,
           state,
-          attempt,
+          attempt ?? handle.attempt,
         );
         settled = record.state;
         return record;
