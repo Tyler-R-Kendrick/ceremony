@@ -754,11 +754,19 @@ that address at GitHub for good. Its `state` says which path it is for.
 
 - A run belongs to the browser session that began it. Another session of the same
   person begins a run of its own, and finds what the person has made before.
+- Two runs of one person share one app. A run that would have the person create an
+  app where another run has made one by now hands over to a new run, which finds
+  that app. The address of the old run then answers for the new one, `runId`
+  included. If the person has created a second app from a page that was open
+  already, its code is not traded, and they are told that they can delete the app.
 - A hand-off has a `state` of 32 random bytes, for one request of one run. The
   return becomes an outcome the host reports for that request, so it counts once
-  and only while the request is open. One that comes again changes nothing.
+  and only while the request is open. One that comes again changes nothing. The
+  exception is an installation: where its request is over and the run asks for an
+  installation again, the return counts for that request, as GitHub confirms it.
 - An installation is only claimed by the address the person comes back to. The
-  host asks GitHub, signed by the app, whether it is there, on the target and
+  host asks GitHub, signed by the app, whether it is there, on the target,
+  without permissions the connection does not ask for, and
   usable, before the run hears of it. `setup_action=request` is reported as
   `approvalRequested`, which ends the run as `awaiting-approval`.
 - A page sends the name of an action. An action that is done at GitHub is refused
