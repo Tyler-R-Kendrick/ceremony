@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
 import { parse } from "yaml";
 import { Instrumenter } from "../node_modules/@stryker-mutator/instrumenter/dist/src/index.js";
 import { shardRange, withShard } from "../scripts/mutation-shard.js";
-import { fastFirst, KillOrder } from "../scripts/stryker-fast-first.mjs";
+import {
+  fastFirst,
+  fileLimit,
+  KillOrder,
+} from "../scripts/stryker-fast-first.mjs";
 
 const read = (path: string) =>
   readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -233,4 +241,79 @@ test("the file that ends an endless mutant keeps its first place", async () => {
     testFilter: ["other", "quick"],
   });
   assert.deepEqual(fake.ran, ["quick"]);
+});
+
+/** A tap runner whose test files are real processes; "loop.js" never ends. */
+function processRunner(directory: string) {
+  const ran: string[] = [];
+  return {
+    ran,
+    testFiles: ["quick.js", "loop.js", "last.js"],
+    async runFile(file: string, options: { activeMutant?: string }) {
+      ran.push(file);
+      const child = childProcess.spawn(process.execPath, [
+        "--eval",
+        file === "loop.js" && options.activeMutant === "endless"
+          ? "for (;;);"
+          : "",
+      ]);
+      const [status] = await once(child, "exit");
+      if (status !== 0) throw new Error("the file left no result");
+      return { testResult: {} };
+    },
+    async dryRun(options: object) {
+      for (const file of this.testFiles) await this.runFile(file, options);
+      return { status: "complete" };
+    },
+    async mutantRun(options: {
+      activeMutant: string;
+      testFilter?: string[] | undefined;
+    }): Promise<{ status: string }> {
+      try {
+        for (const file of options.testFilter ?? this.testFiles)
+          await this.runFile(file, options);
+      } catch {
+        return { status: "error" };
+      }
+      return { status: "survived" };
+    },
+    limits: { directory, slackMs: 300 },
+  };
+}
+
+test("a file that hangs on a mutant is stopped by its own time, not by that of all files", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "fast-first-"));
+  try {
+    const spawn = childProcess.spawn;
+    const first = processRunner(directory);
+    await fastFirst(first, new KillOrder(), first.limits).dryRun({});
+
+    // Another worker, which made no dry run, reads what the first one measured.
+    const fake = processRunner(directory);
+    const runner = fastFirst(fake, new KillOrder(), fake.limits);
+    const started = performance.now();
+    const { status } = await runner.mutantRun({ activeMutant: "endless" });
+    assert.equal(status, "timeout");
+    assert.ok(performance.now() - started < 20_000);
+    assert.equal(fake.ran.at(-1), "loop.js");
+
+    // The next mutant is not blamed for it, and runs every file.
+    fake.ran.length = 0;
+    assert.deepEqual(await runner.mutantRun({ activeMutant: "none" }), {
+      status: "survived",
+    });
+    assert.deepEqual(fake.ran.sort(), ["last.js", "loop.js", "quick.js"]);
+    assert.equal(childProcess.spawn, spawn);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test("a file is given four times what it took without a mutant, and more", () => {
+  fc.assert(
+    fc.property(fc.nat(600_000), (ms) => {
+      assert.ok(fileLimit(ms) >= 4 * ms + 10_000);
+    }),
+  );
+  assert.equal(fileLimit(undefined), undefined);
 });

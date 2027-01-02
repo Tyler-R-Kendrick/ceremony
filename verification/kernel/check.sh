@@ -6,6 +6,7 @@
 # a time (default 3), and compares each result with the expected one below.
 # Then second-checker.ts asks TLC about every flow in src/kernel/flows, through
 # the module toTla makes of it, and compares the answer with check's.
+# Last, ci.test.ts reads verify.yml: CI has to run the kernel's mutation test.
 # Exit 0: every config did what is recorded and the two checkers agree.
 # Exit 1: something changed, or one of the two checkers is wrong.
 set -u
@@ -98,4 +99,5 @@ cd "$here/../.."
 node="node --no-experimental-webstorage --import tsx"
 $node --test verification/kernel/tlc.test.ts || status=1
 $node verification/kernel/second-checker.ts || status=1
+$node --test verification/kernel/ci.test.ts || status=1
 exit "$status"
