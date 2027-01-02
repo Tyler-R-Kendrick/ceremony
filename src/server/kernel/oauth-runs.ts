@@ -30,6 +30,7 @@ import {
   type Adapters,
   type Ceremony,
   type Facts,
+  type Held,
   type Operators,
   type RunStatus,
   type Vault,
@@ -612,6 +613,21 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
     return { actor, run, provider };
   };
 
+  /** By what a request has admitted: the lease it has its run under. */
+  const leases = new WeakMap<AdmittedOAuth, Held>();
+  /**
+   * `alone`, for who has the run by its lease: one that was given up on leaves the
+   * trade of the next caller of its run alone.
+   */
+  const aloneAs = <T>(
+    admitted: AdmittedOAuth,
+    vault: Vault,
+    work: () => Promise<T>,
+  ): Promise<T | undefined> =>
+    alone(store, admitted, vault, work, {
+      renew: async () => leases.get(admitted)?.renew(),
+    });
+
   /**
    * The steps that are the same in every flow. Each sends what is good for once
    * only once. `operatorsBy` has the calls of the flow by one way to the provider.
@@ -635,7 +651,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
       keepAll: (values: Refreshed) => Promise<void>,
     ) => {
       const one = tokenOf(admitted, token);
-      return alone(store, admitted, one.vault, async () => {
+      return aloneAs(admitted, one.vault, async () => {
         if ((await one.next()) !== undefined) return "replaced" as const;
         const asked = isoNow();
         let mark: string | undefined;
@@ -692,7 +708,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
 
     return {
       registerClient: async (context) =>
-        (await alone(store, admitted, clients.vault, async () => {
+        (await aloneAs(admitted, clients.vault, async () => {
           const there = await clients.held();
           return there === undefined
             ? registerClient(context)
@@ -703,7 +719,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
         })) ?? TAKEN,
 
       refresh: async (context) => {
-        const done = await alone(store, admitted, vault, async () => {
+        const done = await aloneAs(admitted, vault, async () => {
           const known = {
             refreshToken: await view.version("refreshToken"),
             accessToken: await view.version("accessToken"),
@@ -776,7 +792,7 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
   const tokenBy: OAuthTools["tokenBy"] = async (admitted, found, ask) => {
     const vault = vaultOf(admitted);
     const view = askedOf(admitted).view(vault);
-    const done = await alone(store, admitted, vault, async () => {
+    const done = await aloneAs(admitted, vault, async () => {
       const known = await view.version("accessToken");
       const there = await freshIn(view);
       if (there !== undefined) return found(there);
@@ -872,14 +888,22 @@ export function createOAuthRuns<F extends Facts, O extends Operators>(
       run.configurationVersion,
     advance: async (admitted, answer) => {
       const { actor, run } = admitted;
+      const kept = storeJournal(store, {
+        tenant: actor.tenantId,
+        runId: run.id,
+        subjectId: run.subjectId,
+      });
       return askedOf(admitted).advance(
         {
           runId: run.id,
-          journal: storeJournal(store, {
-            tenant: actor.tenantId,
-            runId: run.id,
-            subjectId: run.subjectId,
-          }),
+          journal: {
+            ...kept,
+            hold: async (owner) => {
+              const held = await kept.hold?.(owner);
+              if (held !== undefined) leases.set(admitted, held);
+              return held;
+            },
+          },
           vault: vaultOf(admitted),
           adapters: await adaptersOf(admitted),
         },
