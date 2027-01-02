@@ -14,6 +14,11 @@
  * hands over to a new run, and whoever asks for the old one gets the new one.
  * Only one of a person's runs trades a code at a time, and it does so only where
  * there is no app: a run that comes to that step later takes the app there is.
+ *
+ * Where the host names no account, the person does, and what they make is kept
+ * for each account. The name they gave is for the runs of one session. It holds
+ * until a run ends on what the person or GitHub said of that account, or the host
+ * no longer allows it. Then the next run asks for a name again.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -126,6 +131,8 @@ interface Run {
   readonly subjectId: string;
   readonly sessionId: string;
   readonly configurationVersion: string;
+  /** Under what the account is kept that the person names for this run. */
+  readonly choice: string;
   /** The hand-off for the request that was open when a page was last asked for. */
   readonly handOff?: { readonly requestId: string; readonly state: string };
   /** The run that goes on in place of this one. */
@@ -138,6 +145,14 @@ interface Trade {
   readonly id: string;
 }
 const TRADE = "#trade";
+/** The account the person named for their last connection, kept beside it. */
+const CONNECTED = "#connected";
+/** What is of one account, where a person may name several. */
+const OF_ACCOUNT: ReadonlySet<string> = new Set([
+  "app",
+  "installation",
+  "token",
+]);
 
 type Place = "registerApp" | "installApp";
 
@@ -220,6 +235,9 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
    * What the person has made, for all their runs. Only the code of a new app is
    * kept for each session, whose runs come one after the other: the return of
    * one session does not replace the code that another one is about to trade.
+   *
+   * Where the person names the account, two of their sessions may name two. So the
+   * name and the code are kept for each choice, and the rest for each account.
    */
   const vaultOf = ({ actor, run }: Admitted): Vault => {
     const shared = storeVault(store, {
@@ -231,13 +249,25 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         account?.toLowerCase() ?? null,
       ]),
     });
-    const own = (name: string): string =>
-      name === "manifestCode" ? `${name}:${digest(run.sessionId)}` : name;
+    const chosen = `target:${run.choice}`;
+    const own = async (name: string): Promise<string> => {
+      if (account !== undefined) {
+        return name === "manifestCode"
+          ? `${name}:${digest(run.sessionId)}`
+          : name;
+      }
+      if (name === "target") return chosen;
+      if (name === "manifestCode") return `${name}:${run.choice}`;
+      if (!OF_ACCOUNT.has(name)) return name;
+      const target = (await shared.get(chosen)) as GitHubTarget | undefined;
+      return `${name}:${target?.login.toLowerCase() ?? ""}`;
+    };
     return {
-      get: (name) => shared.get(own(name)),
-      version: (name) => shared.version(own(name)),
-      put: (name, value, over) => shared.put(own(name), value, over),
-      delete: (name, over) => shared.delete(own(name), over),
+      get: async (name) => shared.get(await own(name)),
+      version: async (name) => shared.version(await own(name)),
+      put: async (name, value, over) =>
+        shared.put(await own(name), value, over),
+      delete: async (name, over) => shared.delete(await own(name), over),
     };
   };
   const targetOf = async (admitted: Admitted) =>
@@ -421,6 +451,17 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       return done ?? { outcome: "unavailable", retryAfter: LEASE_MS };
     };
 
+  /** Keeps the account the person named, once there is a connection to it. */
+  const remember = async (admitted: Admitted): Promise<void> => {
+    if (account !== undefined) return;
+    const vault = vaultOf(admitted);
+    const target = (await vault.get("target")) as GitHubTarget | undefined;
+    const last = (await vault.get(CONNECTED)) as GitHubTarget | undefined;
+    if (target !== undefined && target.login !== last?.login) {
+      await vault.put(CONNECTED, target);
+    }
+  };
+
   const goOn = async (
     admitted: Admitted,
     answer?: HumanAnswer,
@@ -428,7 +469,7 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     const { actor, run } = admitted;
     const operators = githubOperators(options.calls);
     try {
-      return await advance(
+      const status = await advance(
         githubAppAccess,
         {
           runId: run.id,
@@ -451,6 +492,8 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         },
         answer,
       );
+      if (status.status === "success") await remember(admitted);
+      return status;
     } catch (error) {
       // Another caller has the run by now, and it can be asked for at once.
       if (error instanceof JournalConflict) {
@@ -476,6 +519,41 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
     }
   };
 
+  /** Whether a run ended on what was said of the account it was for. */
+  const endsChoice = (status: RunStatus): boolean => {
+    if (status.status !== "failed") return false;
+    const { failure } = status;
+    return (
+      failure.kind === "terminal" ||
+      (failure.kind === "unreachable" &&
+        failure.blocked.some(({ operator }) => operator === "registerApp"))
+    );
+  };
+
+  /** Has the first run of a session go on with the person's last connection. */
+  const recall = async (admitted: Admitted): Promise<void> => {
+    if (account !== undefined) return;
+    const vault = vaultOf(admitted);
+    const target = (await vault.get(CONNECTED)) as GitHubTarget | undefined;
+    // An account the host refuses by now is not taken up again.
+    if (target !== undefined && (await permits(admitted, target.login))) {
+      await vault.put("target", target);
+    }
+  };
+
+  /** The actor's run, or nothing where the host allows it no longer. */
+  const stillAdmitted = async (
+    actor: ActorContext,
+    run: Run,
+  ): Promise<Admitted | undefined> => {
+    try {
+      return await admit(actor, run);
+    } catch (error) {
+      if (error instanceof AuthorizationError) return undefined;
+      throw error;
+    }
+  };
+
   const begin = async (actor: ActorContext): Promise<Response> => {
     const key = latestKey(actor);
     for (;;) {
@@ -484,10 +562,17 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         tx.get<{ runId: string }>(key),
       );
       const last = latest && (await read(actor.tenantId, latest.value.runId));
+      let choice: string | undefined;
       if (last?.configurationVersion === configurationVersion) {
-        const status = await goOn(await admit(actor, last));
-        if (status.status !== "success" && status.status !== "failed") {
-          return json(last.id, status);
+        // The host may refuse only the account of that run, and allow another.
+        // Where it refuses the person, it refuses the new run below as well.
+        const admitted = await stillAdmitted(actor, last);
+        const status = admitted && (await goOn(admitted));
+        if (status !== undefined) {
+          if (status.status !== "success" && status.status !== "failed") {
+            return json(last.id, status);
+          }
+          if (!endsChoice(status)) choice = last.choice;
         }
       }
       const run: Run = {
@@ -496,8 +581,12 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
         subjectId: actor.subjectId,
         sessionId: actor.sessionId,
         configurationVersion,
+        choice: choice ?? randomUUID(),
       };
       const admitted = await admit(actor, run);
+      if (last?.configurationVersion !== configurationVersion) {
+        await recall(admitted);
+      }
       try {
         await store.transaction(async (tx) => {
           await tx.put(key, { runId: run.id }, latest?.revision ?? null);
@@ -586,14 +675,24 @@ export function createKernelGitHub(options: KernelGitHubOptions): KernelGitHub {
       // It is done at GitHub, and the return from there says that it was.
       throw new AuthorizationError("invalid_request");
     }
-    return json(
-      admitted.run.id,
-      await goOnSoon(admitted, {
-        requestId,
-        action: action.id,
-        ...(values ? { values } : {}),
-      }),
-    );
+    const status = await goOnSoon(admitted, {
+      requestId,
+      action: action.id,
+      ...(values ? { values } : {}),
+    });
+    // The run looked for an app before the account was named. A new one finds
+    // what the person has made for it. If GitHub does not say now, the page that
+    // hands them over asks again.
+    if (
+      operator === "chooseTarget" &&
+      status.status === "awaiting" &&
+      status.request.operator === "registerApp" &&
+      (await holdsApp(admitted).catch(() => false))
+    ) {
+      const next = await admit(admitted.actor, await handOver(admitted));
+      return json(next.run.id, await goOnSoon(next));
+    }
+    return json(admitted.run.id, status);
   };
 
   /** The state of the hand-off for this request. It has one, however often. */
