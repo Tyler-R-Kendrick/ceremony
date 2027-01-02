@@ -10,6 +10,7 @@ left behind. Each of these protocols has a model of its own here:
 | --- | --- | --- |
 | `refresh` | `Refresh.tla` | a refresh token that is replaced whenever it is used |
 | `told` | `Told.tla` | what a person is told of an access token that may have ended, or come since |
+| `poll` | `Poll.tla` | the polls for one device code, and how it ended |
 | `shared` | `Shared.tla` | the token that all runs of a tenant share, for which nobody approves |
 
     verification/kernel-tokens/check.sh
@@ -375,6 +376,155 @@ session gets a token, or the token ends. Every answer is one that TLC prints (`T
 the other way round: `MeetsAsked` (2 answers), `MeetsConnected` (3) and `MeetsEnding` (2). It fails
 without either half of `isBehind`. Another test loads the address of a run that was over and asks
 again, after its session has begun another one, and fails without `lastOf`.
+
+## The polls for a device code
+
+`Poll.tla` has one code, two callers and two requests that show it, one after the other. Time
+goes in ticks. A caller looks what is known of the code, says that it polls, polls, keeps what
+came of it, and tells the run. The person may approve or decline at the provider at any time,
+and may cancel here.
+
+| Rule | What it says | Result |
+| --- | --- | --- |
+| `OneAtATime` | One caller at a time is out with a poll | Holds, also where a caller is held up before its poll (finding 2, closed), up to the limit below (`LimitPollsLate`) |
+| `NeverEarly` | No poll comes before the interval that the provider has given for the code has passed since the last one | Holds where a caller dies (finding 5, closed) or is held up before its poll. Holds where it is held up anywhere else, but for the moment after its last look (`ClosedSlowLate`, `LimitSlowLate`) |
+| `NotEarly` | The same, unless a caller has died that was told of the longer interval and had not kept it | Holds as `OneAtATime` does |
+| `NeverShorter` | The interval of a code never gets shorter | Holds |
+| `IntervalKept` | It is kept as long as the provider has made it, with the same exception | Holds as `OneAtATime` does |
+| `AsksWhileOpen` | Nobody polls for a code that has ended here | Holds as `OneAtATime` does |
+| `EndingStays` | How a code ended stays until a run has taken it. Only a cancellation of the person comes over it | Holds |
+| `ApprovalNotLost` | No run is told that a code has expired whose approval was heard, unless the caller that heard it died with it in hand | Holds as `OneAtATime` does |
+| `ToldOnce` | One approval is told to one request | Holds |
+
+| Action | Code (`device-routes.ts`) | Config without it |
+| --- | --- | --- |
+| `Looks` | `hear`, lines 253 to 282 | `BrokenNextAt` (line 278), `BrokenTakenLooked` (line 267), `BrokenSlowUnheard` (lines 284 to 287) |
+| `TakesEnding` | line 272: over the version it has read | `BrokenEndingCompared` |
+| `Marks` | lines 284 to 294 | `BrokenFreeLate` (line 292), `BrokenFreeLonger` (line 290), `BrokenFreeRead` (line 291), `BrokenMarkCompared`, `BrokenMarkShorter` (line 294) |
+| `LooksAgain`, `Polls`, `Hears` | `poll`, line 302: the last look `isMine`, lines 295 to 298, called in line 189, and the request, line 192. Line 305 where there is no answer | `BrokenLookOut`, `BrokenLookTime` (line 297, one half each), `BrokenLookRoom` (the lease in place of `POLL_OUT_MS` there), `BrokenLookAgain` (both) |
+| `Keeps` | `keepHeard`, lines 207 to 219, called in lines 311 and 318. The longer interval (`Slower`) is made in `device.ts`: line 237 for `slow_down`, and `unanswered`, lines 183 to 191, for a reply that is lost | `BrokenSlower` (line 310), `BrokenOutCompared` (line 216), `BrokenKeptFirst` (line 318) |
+| `Notes`, `Tells` | the version read in line 344, then `goOnSoon` and `isTaken`, lines 347 to 353, and lines 358 to 363 | |
+| `Forgets`, `Drops` | lines 354 and 355; `Drops` only over the version of `Notes` | |
+| `Cancels` | `answered`, lines 407 to 419 | `BrokenCancelOut` (`out` goes, line 412) |
+
+`hear` reads the version before the value, and changes the value only over that version: what comes
+in between makes the change fail, which in the model is `knows`. `keepHeard` reads and puts in a
+loop until nothing came in between, so it is one step. Where nothing is known of the code any more,
+a poll that has ended it tells its run that it has expired (line 320), and one that has not tells it
+nothing (line 313). `Cancels` reads and puts without a comparison. What comes between those two is
+lost to the cancellation, and that is what it is for. The longer interval counts from the moment the
+provider gives it (`given` in `Polls`), whoever hears of it. `Tells` is one step of a run, which
+`verification/kernel/` has.
+
+A caller that looks again and does not poll goes on as one whose reply was lost: the interval gets
+longer, where the poll is still its own. `Polls` has the look and the request in one step. A caller
+that is held up between those two polls beside the next one, and nothing in this process can prevent
+that: `LimitPollsLate` shows it, and the `Meets` configs have it too (`SendsLate`).
+
+A tick is a quarter of a lease, which is as long as a call may take (`CALL_MS`). A caller that is not
+held up has sent its poll two ticks after it looked (`POLL_OUT_MS`), and has kept the answer before four
+have passed. One that was held up polls until then and not after that (line 297). An answer comes one
+tick after its poll has left at the latest (`Call`, `left`), however late that was. The provider may read the poll at any time until then
+(`arrived`), and counts from there. So the next poll comes the longer interval after the last moment at
+which this one may be read (`BrokenFreeRead`). The answer is there a
+tick before the next caller may poll, and that tick is to keep it. Without that (`BrokenLookRoom`) a poll
+leaves in the last tick of the lease, and its answer comes when the next caller polls.
+
+Bounds: two callers, three requests to the host, two requests of the run, seven ticks, an interval of one
+tick that can become three (two in the `Limit` and `Reach` configs, in `FindingSlowUnheard`, and in the
+`Broken` ones of findings 2 and 5 but for `BrokenFreeLonger` and `BrokenFreeRead`), or that stays at one
+(`ClosedLatePoll`, `FindingLatePoll`, `FindingLatePollEarly`, `BrokenLookRoom`), one cancellation and one
+fault. Where the interval stays at one tick, the next caller polls right at the end of the lease, as it
+does in the code for an interval of five seconds. With a longer one it polls later than that, and then no
+answer comes too late to be kept. The bounds are room for three polls. Left out: a third caller, another
+code with the same letters, which is what the comparisons of lines 354 and 355 are for (with one code, no
+rule here needs them, so they have no config, and the one of line 354 is not in the model: nothing but
+`Forgets` changes that value), the approval of one code that is told to another run of the person (the
+same lines with another run in place of another request), that a cancellation or an expiry is told to no
+other run (line 266: `device-deadline.test.ts` in `tests/kernel-bind/` fails without that, and the tests
+here do not), a provider that says for how long to leave it alone (`Retry-After`, line 309: here the next
+poll always comes after the interval, and `poll.test.ts` has the other case), a client that is refused,
+and a store that fails. The group takes about seven minutes, with a minute and a quarter to a minute and
+three quarters each for `Poll`, `ClosedLatePoll`, `ClosedSlowUnheard` and `ClosedSlowLate`.
+
+### Finding 2, closed: a late poll loses the approval
+
+The path is that of `BrokenLookAgain`, which has the code without the last look. `poll.test.ts` and
+`tests/kernel-bind/device-held-up.test.ts` go there on the real routes.
+
+1. A caller A says that it polls (line 294), and is held up for longer than its lease before
+   the request leaves: in `serverOf`, which may ask the issuer for its metadata, or because its
+   process stands still.
+2. `nextAt` has passed. A caller B says that it polls, as it may.
+3. A goes on, and looks again right before the request (line 189): the poll that is out is that of
+   B, or half a lease has passed since A looked first (line 297). It does not poll.
+4. B polls, and is given the approval.
+
+A need not be held up for a whole lease. One that polls just before its lease is over gets its answer
+after that, while B polls. So the look leaves time for the answer, and to keep it (`BrokenLookRoom`).
+`tests/kernel-bind/device-room.test.ts` has a caller that is held up for less than a lease, and an answer
+that takes nearly as long as it may.
+
+Without the look A polls in step 3 and is given the tokens. `keepHeard` finds that B polls now (line
+216) and drops them, and B is told `invalid_grant`. The person, who has approved, is asked to do so
+once more.
+
+`FindingLatePoll` and `FindingLatePollEarly` are the shortest ways there, and hold. `ClosedLatePoll`
+has every rule but `NeverEarly` for a caller that is held up before its request, and
+`ClosedSlowUnheard` has that one too. A caller that is held up later, with the approval in hand,
+loses it still (`LimitHeardLate`). An approval that `keepHeard` kept while the code has no other
+ending would close that too, and is not modelled.
+
+### Finding 5, closed: nobody hears that a code is to be polled less often
+
+The path is that of `BrokenSlowUnheard`, which has the code without lines 284 to 287. `poll.test.ts`
+and `tests/kernel-bind/device-unheard.test.ts` go there on the real routes.
+
+1. A caller A polls. The provider answers `slow_down`: from now on the interval is five seconds
+   longer (RFC 8628, 3.5).
+2. A dies before `keepHeard` has stored that (line 311).
+3. Its lease is over, and the longer interval has passed since the provider has read its poll at the
+   latest (`BrokenFreeLonger` and `BrokenFreeRead` without that, lines 290 and 291). A caller B finds that a poll is out (`out`) of which nobody has heard. It takes
+   that for a reply that is lost, which makes the interval longer, and polls.
+4. The next poll comes after the longer interval.
+
+Without lines 284 to 287 B keeps the interval from before, and the poll of step 4 comes too soon.
+`FindingSlowUnheard` is the shortest way there, and holds. The longer interval is a guess: a provider
+that named one of more than that in its `slow_down`, or a `Retry-After`, has told nobody.
+
+A caller that is given up on and comes back with `slow_down` in hand loses it as well: another
+one polls by then, and `keepHeard` drops what it brings (line 216). That poll
+comes after the longer interval all the same (`ClosedSlowLate`), as the late one left within
+`POLL_OUT_MS`. Only one that is held up after its last look leaves later. The provider counts from that
+poll, and the callers from when it was to leave, so the next one can come too soon (`LimitSlowLate`).
+
+### Against the code
+
+`poll.test.ts` has two requests for a run that shows a code meet at the real routes, as
+`refresh.test.ts` does. The end is what the run was told, whether it still has the code, what
+is known of the code, what the provider says of it, and whether a poll came too soon. The
+model prints the same ends (`PollMeets.tla`).
+
+| Config | What meets | Ends |
+| --- | --- | --- |
+| `MeetsPending` | two requests for the run, before the person has decided | 5 |
+| `MeetsApproved` | the same, after the approval | 12 |
+| `MeetsCancel` | a request for the run and a cancellation, after the approval | 13 |
+
+Tests of their own have a provider that asks for more time, does not answer, or says nothing that
+can be used (`Hears`, `Keeps`, the look at `nextAt`), one that asks for more time and names a
+shorter interval (`Slower`), one that sends `Retry-After`, a poll that brings nothing after the run
+was told (`Keeps`), a run that shows a code of which it was told before (`isTaken`), a person who
+cancels while a poll is out, and one who cancels while another request takes an approval that was
+kept for the one before. `poll.test.ts` fails without any one of lines 216, 267, 294, 305, 309, 310,
+355 and 412, and where line 272 puts without a comparison. It does not notice line 292, whose ends
+are those of other schedules too: `device-deadline.test.ts` and `device-routes.test.ts` in
+`tests/kernel-bind/` fail without it. It fails without the look of line 189, and not without line 290, line 291
+or one half of line 297: `device-unheard.test.ts` there fails without the first two, or without the lease
+in line 292, and
+`device-held-up.test.ts` without either half. `device-room.test.ts` fails where the second half allows more
+than `POLL_OUT_MS`. `device-given-up.test.ts` fails where the first half asks
+only whether something is known of the code.
 
 ## The token of a tenant
 
