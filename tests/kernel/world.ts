@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import fc from "fast-check";
+import { z } from "zod";
 import {
   advance,
   bits,
   decide,
   defineCeremony,
+  established,
+  fact,
   memoryVault,
+  of,
+  operator,
   rank,
   replay,
   DEFECT_TAG,
@@ -30,6 +35,85 @@ import { options, wellFormedDecl, withStringValues } from "./support.js";
  * another process, with nothing in common but what is stored.
  */
 export type Journals = () => () => Journal;
+
+/** Where one scripted run keeps its values. */
+export interface KeptAt {
+  /** Opens the vault, anew for every call of it: as from another process. */
+  readonly open: () => Vault;
+  /** Called once the run has ended, with what a vault in memory has by then. */
+  readonly ended: (values: ReadonlyMap<string, unknown>) => Promise<void>;
+}
+
+/** It is asked once for every run, and what it gives is empty. */
+export type Vaults = () => KeptAt;
+
+/**
+ * The vault `open` gives, held to what `memory` does. Every call is made of both
+ * and has to be answered alike. Versions are strings of each vault's own, so
+ * what has to agree is whether the version of a name is one it had before.
+ */
+export function heldTo(
+  memory: Vault,
+  open: () => Vault,
+  problem: (what: string) => void,
+): Vault {
+  /** By name: the version in memory for each one the other vault has given. */
+  const known = new Map<string, Map<string, string>>();
+  const change = async (
+    how: string,
+    name: string,
+    over: string | undefined,
+    make: (vault: Vault, over: string | undefined) => Promise<boolean>,
+  ): Promise<boolean> => {
+    const done = await make(open(), over);
+    const expected = await make(
+      memory,
+      over === undefined ? undefined : (known.get(name)?.get(over) ?? over),
+    );
+    if (done !== expected) {
+      problem(
+        `${how} ${name} ${over === undefined ? "over anything" : "over a version"} answered ${done}, not ${expected}`,
+      );
+    }
+    return done;
+  };
+  return {
+    get: async (name) => {
+      const value = await open().get(name);
+      const expected = await memory.get(name);
+      if (!isDeepStrictEqual(value, expected)) {
+        problem(
+          `kept ${JSON.stringify(expected)} as ${name} and got ${JSON.stringify(value)}`,
+        );
+      }
+      return value;
+    },
+    version: async (name) => {
+      const version = await open().version(name);
+      const expected = await memory.version(name);
+      const before = known.get(name) ?? new Map<string, string>();
+      known.set(name, before);
+      for (const [had, inMemory] of before) {
+        if ((had === version) === (inMemory === expected)) continue;
+        problem(
+          had === version
+            ? `a version of ${name} came back`
+            : `the version of ${name} is another one, and nothing was changed`,
+        );
+      }
+      before.set(version, expected);
+      return version;
+    },
+    put: (name, value, over) =>
+      change("a put of", name, over, (vault, version) =>
+        vault.put(name, value, version),
+      ),
+    delete: (name, over) =>
+      change("a deletion of", name, over, (vault, version) =>
+        vault.delete(name, version),
+      ),
+  };
+}
 
 class Crash extends Error {}
 
@@ -135,6 +219,8 @@ export class World {
     start: readonly string[],
     /** Without it the run is journaled in `entries` alone. */
     private readonly open?: () => Journal,
+    /** Without it the run keeps its values in `values` alone. */
+    private readonly at?: KeptAt,
   ) {
     for (const name of start) {
       this.held.add(name);
@@ -256,7 +342,7 @@ export class World {
    * no probe can find was held by nobody else, so it is gone with all that
    * rests on it. While a person's request is open the vault keeps its values.
    */
-  private drop(name: string): void {
+  private async drop(name: string): Promise<void> {
     const compiled = this.ceremony.compiled;
     const fact = compiled.factIndex.get(name);
     if (fact === undefined || this.drops === 0 || !this.values.has(name)) {
@@ -274,7 +360,7 @@ export class World {
     }
     if (this.next(8) !== 0) return;
     this.drops -= 1;
-    this.values.delete(name);
+    await this.kept.delete(name);
     tally["values dropped"] += 1;
     if ((compiled.discoverable & (1 << fact)) !== 0) return;
     for (const gone of this.remove(compiled.above[fact] as number)) {
@@ -282,15 +368,37 @@ export class World {
     }
   }
 
-  private readonly kept = memoryVault(this.values);
+  /** Set before anything is asked of the vault. */
+  private kept = memoryVault(this.values);
 
   readonly vault: Vault = {
-    ...this.kept,
     get: async (name) => {
-      this.drop(name);
+      await this.drop(name);
       return this.kept.get(name);
     },
+    version: (name) => this.kept.version(name),
+    put: (name, value, over) => this.kept.put(name, value, over),
+    delete: (name, over) => this.kept.delete(name, over),
   };
+
+  /** Store what the run starts with, where it keeps its values elsewhere too. */
+  async begin(): Promise<void> {
+    if (this.at === undefined) return;
+    const { open } = this.at;
+    for (const [name, value] of this.values) await open().put(name, value);
+    this.kept = heldTo(memoryVault(this.values), open, (what) =>
+      this.problems.push(what),
+    );
+  }
+
+  /** What is left in the vault once the run has ended: facts and nothing else. */
+  async end(): Promise<void> {
+    const left = [...this.values.keys()].filter((name) =>
+      /^#(staged|page)/.test(name),
+    );
+    assert.deepEqual(left, [], "the run has ended and left these behind");
+    await this.at?.ended(this.values);
+  }
 
   /** What every caller of this run is given. */
   deps() {
@@ -702,9 +810,11 @@ export async function runAndCheck(
   script: readonly number[],
   start: readonly string[],
   open?: () => Journal,
+  at?: KeptAt,
 ): Promise<void> {
   const compiled = ceremony.compiled;
-  const world = new World(ceremony, script, start, open);
+  const world = new World(ceremony, script, start, open, at);
+  await world.begin();
   const status = await drive(world);
 
   assert.deepEqual(world.problems, []);
@@ -763,6 +873,7 @@ export async function runAndCheck(
     status.status === "success" ? "succeed" : "fail",
     "the journal alone does not reproduce the ending",
   );
+  await world.end();
 }
 
 const scripts = fc.array(fc.nat({ max: 1_000 }), {
@@ -788,30 +899,37 @@ export interface Scripted {
   readonly runs: number;
   readonly seed?: number;
   readonly journals?: Journals;
+  readonly vaults?: Vaults;
 }
 
 const parameters = (
-  { seed = options.seed, journals }: Scripted,
+  { seed = options.seed, journals, vaults }: Scripted,
   numRuns: number,
 ) => ({
   seed,
   numRuns,
   includeErrorInReport: true,
   // The smallest script that fails is often one that only crashes, which ends on
-  // no journal. On another journal the first failure says more about it.
-  endOnFailure: journals !== undefined,
+  // no journal. On another journal or vault the first failure says more about it.
+  endOnFailure: journals !== undefined || vaults !== undefined,
 });
 
 /**
  * Every property of scripted runs, by name, so that a test which runs them on
- * another journal runs all of them.
+ * another journal or vault runs all of them.
  */
 export const scriptedRuns = {
   "any well-formed ceremony": (how: Scripted) =>
     fc.assert(
       fc.asyncProperty(wellFormedDecl, scripts, async (decl, choices) => {
         const ceremony = defineCeremony(decl as never) as unknown as Ceremony;
-        await runAndCheck(ceremony, choices, [], how.journals?.());
+        await runAndCheck(
+          ceremony,
+          choices,
+          [],
+          how.journals?.(),
+          how.vaults?.(),
+        );
       }),
       parameters(how, how.runs),
     ),
@@ -823,7 +941,13 @@ export const scriptedRuns = {
         scripts,
         async (decl, pick, choices) => {
           const ceremony = withDeadlines(decl, pick);
-          await runAndCheck(ceremony, choices, [], how.journals?.());
+          await runAndCheck(
+            ceremony,
+            choices,
+            [],
+            how.journals?.(),
+            how.vaults?.(),
+          );
         },
       ),
       parameters(how, how.runs * 3),
@@ -832,7 +956,13 @@ export const scriptedRuns = {
     fc.assert(
       fc.asyncProperty(deadlines, scripts, async (pick, choices) => {
         const ceremony = withDeadlines(app, pick);
-        await runAndCheck(ceremony, choices, [], how.journals?.());
+        await runAndCheck(
+          ceremony,
+          choices,
+          [],
+          how.journals?.(),
+          how.vaults?.(),
+        );
       }),
       parameters(how, how.runs * 3),
     ),
@@ -842,7 +972,13 @@ export const scriptedRuns = {
         scripts,
         fc.constantFrom(...starts),
         async (choices, start) => {
-          await runAndCheck(app, choices, start, how.journals?.());
+          await runAndCheck(
+            app,
+            choices,
+            start,
+            how.journals?.(),
+            how.vaults?.(),
+          );
         },
       ),
       parameters(how, how.runs * 3),
@@ -857,3 +993,302 @@ export function startTally(): void {
 /** The endings and disturbances no run has reached since `startTally`. */
 export const unreached = (): string[] =>
   Object.entries(tally).flatMap(([kind, count]) => (count > 0 ? [] : [kind]));
+
+/** A code is shown to a person, whose approval gives a token, and that a session. */
+const handingOver = defineCeremony({
+  id: "handing-over",
+  title: "handing-over",
+  facts: {
+    code: fact({ description: "", value: of<string>(), longest: 80 }),
+    approval: fact({
+      description: "",
+      value: of<string>(z.string()),
+      observable: true,
+      discoverable: true,
+    }),
+    token: fact({
+      description: "",
+      value: of<{ readonly token: string }>(),
+      secret: true,
+    }),
+    session: fact({
+      description: "",
+      value: of<string>(),
+      requires: ["token"],
+    }),
+    report: fact({
+      description: "",
+      value: of<string>(),
+      observable: true,
+      discoverable: true,
+    }),
+  },
+  operators: {
+    make: operator({
+      description: "",
+      establishes: ["code"],
+      actor: "machine",
+      idempotent: true,
+      attempts: 4,
+      outcomes: { made: established("") },
+    }),
+    approve: operator({
+      description: "",
+      establishes: ["approval"],
+      requires: ["code"],
+      actor: "human",
+      idempotent: true,
+      attempts: 4,
+      outcomes: { approved: established("") },
+      interface: {
+        title: "Approve",
+        body: "Is this the code you see?",
+        shows: ["code"],
+        actions: [
+          { id: "yes", label: "Yes", outcome: "approved", emphasis: "primary" },
+        ],
+      },
+    }),
+    issue: operator({
+      description: "",
+      establishes: ["token"],
+      requires: ["approval"],
+      actor: "machine",
+      idempotent: true,
+      attempts: 4,
+      outcomes: { issued: established("") },
+    }),
+    open: operator({
+      description: "",
+      establishes: ["session"],
+      requires: ["token"],
+      actor: "machine",
+      idempotent: true,
+      attempts: 4,
+      outcomes: { opened: established("") },
+    }),
+    send: operator({
+      description: "",
+      establishes: ["report"],
+      requires: ["token", "session"],
+      actor: "machine",
+      idempotent: true,
+      attempts: 4,
+      outcomes: { sent: established("") },
+    }),
+  },
+  goal: ["report"],
+}) as unknown as Ceremony;
+
+/** At which of its writes a process dies, and whether that one is still made. */
+export interface Death {
+  readonly at: number;
+  readonly made: boolean;
+}
+
+/** Where one run of `handOver` is kept. Each call opens it as another process. */
+export interface HandOver {
+  readonly journal: () => Journal;
+  readonly vault: () => Vault;
+  /** Part of every value of a fact. */
+  readonly mark: string;
+  /** The write each process in turn dies at, counted from 0. The rest live on. */
+  readonly dies?: readonly Death[];
+  /** Called after every write that was made. */
+  readonly wrote?: () => Promise<void>;
+}
+
+/**
+ * One run to its end. A process may die at one of its writes, to the journal or
+ * the vault, before the write is made or just after. From then on it does nothing
+ * at all, and the next goes on a day later. Once in the run, the vault loses the
+ * token that the session was opened with.
+ */
+export async function handOver(at: HandOver): Promise<{
+  /** How many processes died. */
+  readonly died: number;
+  /** The vault lost the token, and the journal says so. */
+  readonly lost: boolean;
+  /** What the vault has for each fact at the end. */
+  readonly facts: Readonly<Record<string, unknown>>;
+  /** Every value the run was given. */
+  readonly given: readonly unknown[];
+}> {
+  const { mark, dies = [], wrote = async () => {} } = at;
+  const given: unknown[] = [];
+  const next = <T>(make: (text: string) => T): T => {
+    const value = make(`${mark} ${given.length + 1}`);
+    given.push(value);
+    return value;
+  };
+  const world: Record<string, unknown> = {};
+  let clock = 1_000_000;
+  let died = 0;
+  let sessions = 0;
+  let lose = true;
+
+  const life = () => {
+    let dead = false;
+    let writes = 0;
+    const death = dies[died];
+    const alive = (): void => {
+      if (dead) throw new Error("the process died");
+    };
+    const write = async <T>(make: () => Promise<T>): Promise<T> => {
+      alive();
+      if (writes === death?.at) {
+        dead = true;
+        died += 1;
+        if (!death.made) alive();
+      }
+      writes += 1;
+      const answer = await make();
+      await wrote();
+      alive();
+      return answer;
+    };
+    const read = <T>(make: () => Promise<T>): Promise<T> =>
+      (async () => {
+        alive();
+        return make();
+      })();
+    const vault: Vault = {
+      get: (name) =>
+        read(async () => {
+          if (lose && name === "token" && sessions > 0) {
+            lose = false;
+            await at.vault().delete("token");
+          }
+          return at.vault().get(name);
+        }),
+      version: (name) => read(() => at.vault().version(name)),
+      put: (name, value, over) =>
+        write(() => at.vault().put(name, value, over)),
+      delete: (name, over) => write(() => at.vault().delete(name, over)),
+    };
+    const journal: Journal = {
+      read: () => read(() => at.journal().read()),
+      append: (entry) => write(() => at.journal().append(entry)),
+    };
+    const seen = (name: string) => async () =>
+      name in world ? { held: true, value: world[name] } : { held: false };
+    const adapters = {
+      probes: { approval: seen("approval"), report: seen("report") },
+      operators: {
+        make: async () => ({
+          outcome: "made",
+          values: { code: next((text) => text) },
+        }),
+        issue: async () => ({
+          outcome: "issued",
+          values: { token: next((text) => ({ token: text })) },
+        }),
+        open: async () => {
+          sessions += 1;
+          return {
+            outcome: "opened",
+            values: { session: next((text) => text) },
+          };
+        },
+        send: async () => {
+          world.report ??= next((text) => text);
+          return { outcome: "sent", values: { report: world.report } };
+        },
+      },
+    };
+    return (answer?: HumanAnswer) =>
+      advance(
+        handingOver,
+        {
+          runId: "run",
+          journal,
+          vault,
+          now: () => clock,
+          adapters: adapters as never,
+        },
+        answer,
+      );
+  };
+
+  let call = life();
+  let answer: HumanAnswer | undefined;
+  for (let turn = 0; ; turn += 1) {
+    assert.ok(turn < 20, "the run did not end");
+    const before = died;
+    let status: RunStatus;
+    try {
+      status = await call(answer);
+    } catch (error) {
+      // Only a process that has just died may fail.
+      if (died === before) throw error;
+      clock += 24 * 60 * 60 * 1000;
+      call = life();
+      continue;
+    }
+    // The run may end at a write whose reply never came.
+    if (died > before) {
+      clock += 24 * 60 * 60 * 1000;
+      call = life();
+    }
+    if (status.status === "success") break;
+    assert.ok(status.status === "awaiting", status.status);
+    const { requestId, shows } = status.request;
+    assert.ok(given.includes(shows.code), "the page shows no code");
+    world.approval ??= next((text) => text);
+    answer = {
+      requestId,
+      action: "yes",
+      values: { approval: world.approval },
+    };
+  }
+  const facts: Record<string, unknown> = {};
+  for (const name of Object.keys(handingOver.facts)) {
+    const value = await at.vault().get(name);
+    if (value !== undefined) facts[name] = value;
+  }
+  const lost = (await at.journal().read()).some(
+    (entry) => entry.kind === "end" && entry.result.kind === "lost",
+  );
+  return { died, lost, facts, given };
+}
+
+/**
+ * `handOver` once for every write its first process may die at, before the write
+ * and after. For each number in `again`, the next process dies as well, at that
+ * write of its own. `place` gives each run somewhere empty, and `ended` what to
+ * check of it at the end.
+ */
+export async function handOverAtEveryWrite(
+  place: (run: string) => HandOver & {
+    readonly ended: (facts: Readonly<Record<string, unknown>>) => Promise<void>;
+  },
+  again: readonly number[] = [],
+): Promise<void> {
+  const problems: string[] = [];
+  let deaths = 0;
+  let lost = 0;
+  for (const made of [false, true]) {
+    for (const second of [undefined, ...again]) {
+      for (let at = 0, died = true; died; at += 1) {
+        const dies = [
+          { at, made },
+          ...(second === undefined ? [] : [{ at: second, made }]),
+        ];
+        const name = `${at}-${second ?? "none"}-${made ? "after" : "before"}`;
+        const { ended, ...where } = place(name);
+        const run = await handOver({ ...where, dies });
+        died = run.died > 0;
+        deaths += run.died;
+        if (run.lost) lost += 1;
+        await ended(run.facts).catch((error: unknown) =>
+          problems.push(
+            `died ${made ? "after" : "before"} write ${at}${second === undefined ? "" : ` and then ${second}`}: ${(error as Error).message}`,
+          ),
+        );
+      }
+    }
+  }
+  assert.ok(deaths > 40, `only ${deaths} deaths`);
+  assert.ok(lost > 40, `the vault lost the token in ${lost} runs only`);
+  assert.deepEqual(problems, []);
+}
