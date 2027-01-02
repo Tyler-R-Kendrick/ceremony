@@ -17,6 +17,7 @@ run() {
 run sh verification/ceremony-steps/check.sh
 run sh verification/commands/check.sh
 run sh verification/github-handoff/check.sh
+run sh verification/kernel/check.sh
 run sh verification/persistence/check.sh
 run sh verification/tlc.sh connect-github ConnectGitHub
 if [ -n "$failed" ]; then

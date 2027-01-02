@@ -423,10 +423,13 @@ function learn(
 
 /**
  * A measure that strictly decreases on every controller step, in dictionary
- * order: whether the run is still open, the attempts left to spend, the facts
- * still unknown, and the cost of the plan still to run. The model checker
- * checks the decrease on every transition it visits, which is what makes "the
- * run always ends" a checked claim.
+ * order, except where a probe finds again a fact that was held and only its
+ * value was missing. That step may leave the measure where it was, and the
+ * work the value was read for follows it. The measure is: whether the run is
+ * still open, the attempts left to spend, the facts still unknown, and the
+ * cost of the plan still to run. The model checker checks the decrease on every
+ * transition it visits, which is what makes "the run always ends" a checked
+ * claim.
  */
 export function rank(compiled: Compiled, mind: Mind): readonly number[] {
   let budget = 0;
