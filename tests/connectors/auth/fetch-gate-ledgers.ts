@@ -154,4 +154,8 @@ export const BODY_READS: Record<string, Accepted> = {
     count: 1,
     why: "the acknowledgement of the host's own continuation endpoint, a one-field object",
   },
+  "verification/kernel-tokens/meets.ts": {
+    count: 2,
+    why: "the tests of the token models: their provider, in the same process, reading the form it is sent, and a test reading what the host under test answers",
+  },
 };
