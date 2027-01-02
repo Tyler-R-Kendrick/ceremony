@@ -200,6 +200,12 @@ one tick before it is taken; from `wakeAt` on every call records the declared
 outcome and ignores the answer it carries. Waking a run early, or twice, changes
 nothing. If the host never wakes it, the next call finds the deadline passed.
 
+**A provider's rest.** An adapter of a machine step may add `retryAfter` to an
+outcome that is a retry: how many milliseconds the provider asked to be left
+alone. The journal keeps the moment that ends, and until then `advance` returns
+`{ status: "waiting", wakeAt }`, asks nobody and reads no fact. A `retryAfter`
+that is no positive whole number is no rest.
+
 A request that ran out says nothing about what the person did elsewhere: a
 write behind it may still land. So a step that is not idempotent may only expire
 as `unsure`, the same ending as a lost reply. It is asked for again only after a

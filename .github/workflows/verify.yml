@@ -357,19 +357,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: src/kernel/run.ts:1-724
+          - file: src/kernel/run.ts:1-757
             part: conditions
-          - file: src/kernel/run.ts:725-1079
+          - file: src/kernel/run.ts:758-1124
             part: conditions
-          - file: src/kernel/run.ts:1080-9999
+          - file: src/kernel/run.ts:1125-9999
             part: conditions
           - file: src/kernel/run.ts
             part: bodies
           - file: src/kernel/run.ts
             part: comparisons
-          - file: src/kernel/run.ts:1-704
+          - file: src/kernel/run.ts:1-837
             part: rest
-          - file: src/kernel/run.ts:705-9999
+          - file: src/kernel/run.ts:838-9999
             part: rest
     steps:
       - uses: actions/checkout@v4

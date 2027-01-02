@@ -90,6 +90,7 @@ const everyEntry: {
       result: { kind: "probe", fact: "token", result: "held" },
       stage: "#staged:run:token:0:one",
       lease: { owner: "one", until: 1_700_000_060_002 },
+      notBefore: 1_700_000_030_002,
     },
     act: {
       seq: 0,
@@ -97,6 +98,7 @@ const everyEntry: {
       result: { kind: "act", operator: "mint", outcome: "minted" },
       stage: "#staged:run:mint:1:two",
       lease: { owner: "two", until: 1_700_000_060_003 },
+      notBefore: 1_700_000_030_003,
     },
     lost: {
       seq: 0,
@@ -104,6 +106,7 @@ const everyEntry: {
       result: { kind: "lost", fact: "token" },
       stage: "#staged:run:token:3:one",
       lease: { owner: "one", until: 1_700_000_060_004 },
+      notBefore: 1_700_000_030_004,
     },
     custody: {
       seq: 0,
@@ -111,6 +114,7 @@ const everyEntry: {
       result: { kind: "custody", facts: ["target", "app"] },
       stage: "#staged:run:none:0:one",
       lease: { owner: "one", until: 1_700_000_060_005 },
+      notBefore: 1_700_000_030_005,
     },
   },
   claim: {
