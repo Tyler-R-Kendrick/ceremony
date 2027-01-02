@@ -60,7 +60,14 @@ type Fails = "before" | "after";
  * when a run was over last.
  */
 function watched(store: AsyncCeremonyStore) {
-  const is = { out: false as false | Fails, failed: 0, over: false };
+  const is: {
+    out: false | Fails;
+    failed: number;
+    kept: boolean;
+    over: boolean;
+    /** What happens as the next run is over, before its caller goes on. */
+    onceOver?: () => Promise<void>;
+  } = { out: false, failed: 0, kept: false, over: false };
   return {
     is,
     store: {
@@ -73,11 +80,10 @@ function watched(store: AsyncCeremonyStore) {
             put: async (key, value, revision) => {
               const kept = (value as { readonly value?: unknown } | null)
                 ?.value;
-              if (
-                is.out &&
-                key.kind === "kernel-vault" &&
-                accessIn(kept) !== undefined
-              ) {
+              const isToken =
+                key.kind === "kernel-vault" && accessIn(kept) !== undefined;
+              is.kept ||= isToken;
+              if (is.out && isToken) {
                 isLost = is.out === "after";
                 is.out = false;
                 is.failed += 1;
@@ -94,6 +100,11 @@ function watched(store: AsyncCeremonyStore) {
             },
           }),
         );
+        const { onceOver } = is;
+        if (is.over && onceOver !== undefined) {
+          delete is.onceOver;
+          await onceOver();
+        }
         if (isLost) throw new Error("The reply of the store was lost");
         return done;
       },
@@ -140,6 +151,12 @@ for (const [name, opens] of stores) {
       /** The access tokens that are in a place, which are one at most. */
       stored: async () =>
         (await values()).flatMap((value) => accessIn(value) ?? []),
+      /** The refresh tokens there are in a place. */
+      refreshTokens: async () =>
+        (await values()).flatMap((value) => {
+          const kept = (value as { readonly value?: unknown } | null)?.value;
+          return typeof kept === "string" ? [kept] : [];
+        }),
       /** The refresh is not over yet, and whoever approves waits for it. */
       trades: async () =>
         (await values()).some(
@@ -258,5 +275,84 @@ for (const [name, opens] of stores) {
     assert.deepEqual(await there.stored(), there.given.slice(-1));
     assert.equal((await there.another()).status, "success");
     assert.equal(there.refreshes(), 1);
+  });
+
+  for (const fails of ["never", "before", "after"] as const) {
+    test(`${name}: an access token is not kept out by the one before it, where the store fails ${fails}`, async (t) => {
+      let over = 0;
+      await atEachStop(t, async (inner, number) => {
+        const there = await twoSessions(inner);
+        const { is, host, given } = there;
+        is.out = fails === "never" ? false : fails;
+        is.kept = false;
+        let since = 0;
+        const late = await there.callers.begin(
+          () => there.one.begin(),
+          () => is.kept && !is.over && (since += 1) === number,
+          "start",
+        );
+        if (!late.stopped) return false;
+        if (await there.trades()) {
+          await late.goesOn();
+          return true;
+        }
+        host.later(ENDED);
+        // It has its tokens, and has stored neither yet.
+        const other = await there.callers.begin(
+          () => there.another(),
+          () => given.length === 3,
+          "start",
+        );
+        assert.ok(other.stopped);
+        let kept: readonly string[] = [];
+        let isOver = false;
+        is.onceOver = async () => {
+          isOver = true;
+          over += 1;
+          await other.goesOn();
+          kept = await there.stored();
+        };
+        await late.goesOn();
+        delete is.onceOver;
+        assert.equal((await other.goesOn()).status, "success");
+        if (isOver) assert.deepEqual(kept, [given[2]]);
+        assert.deepEqual(await there.stored(), [given[2]]);
+        assert.equal((await there.another()).status, "success");
+        assert.equal(there.refreshes(), 2);
+        return true;
+      });
+      assert.ok(over > 3, `the first one was over ${over} times meanwhile`);
+    });
+  }
+
+  test(`${name}: a refresh token that was withdrawn does not come back`, async (t) => {
+    let beside = 0;
+    await atEachStop(t, async (inner, number) => {
+      const there = await twoSessions(inner);
+      const late = await held(there, number);
+      if (!late.stopped) return false;
+      const waits = await there.trades();
+      if (!waits) {
+        beside += 1;
+        there.host.later(ENDED);
+        there.crm.instead.push({
+          path: /\/token$/,
+          say: () => Response.json({ error: "invalid_grant" }, { status: 400 }),
+        });
+        asked(await there.another(), "authorize");
+        assert.deepEqual(await there.refreshTokens(), []);
+      }
+      let between: readonly string[] = [];
+      there.is.onceOver = async () => {
+        between = await there.refreshTokens();
+      };
+      await late.goesOn();
+      if (!waits) {
+        assert.deepEqual(between, []);
+        assert.deepEqual(await there.refreshTokens(), []);
+      }
+      return true;
+    });
+    assert.ok(beside > 3, `the provider withdrew it ${beside} times`);
   });
 }
