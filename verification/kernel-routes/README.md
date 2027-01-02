@@ -103,7 +103,7 @@ These are actions of `src/kernel/run.ts` and its store, which `verification/kern
 | `GivesWay` | the run, its journal, `latest` and the put; then the runs along `next` | the first four are one transaction. Who is followed after it is found by the next look |
 | `Looks` | every probe, and the request that follows from them | a probe changes nothing; what it found is compared as it is stored |
 | `BeginsTrade` | the look at the code, and the begin entry | only a run of the same session stores or drops the code. The version that is read is compared as the code is dropped (`EndsStep`) |
-| `Stages` | the version of `app` and the put of the stage. No lease is asked for in either | one app that is stored between them makes the stage as old as one stored after both |
+| `Stages` | the version of `app` and the put of the stage. `stage` of `storeVault` asks for the lease in the transaction of the put. The model does not, so it has more ways than the code | one app that is stored between them makes the stage as old as one stored after both |
 | `Settles` | the end entry and the changes to the vault | who dies after the entry leaves the same changes to the same next caller as who dies before it, once they are staged: that one makes them over the same version (`FindsStage`). `verification/kernel/` shows that the vault follows the journal |
 | `FindsStage` | the look for a stage, the end entry, and the changes | as `Settles`. A stage that is put after the look is for a step that has an end by then. Where the app that was staged is not to replace what is there, the vault is read again and GitHub is asked about both. Where GitHub does not say of the one there, that one stays (`Unsaid` in the model). Where it does not say of the one staged, that is as if it knew it, and the next look decides |
 | `TakesAnswer` | the stage, the end entry, and the changes of a person's step | the next caller takes an answer that was staged before anything else, so it is as good as taken. Where the caller lives and was given up on, it is told "busy" and the answer is taken: `LeavesAnswer`. An answer names its request, which is compared |
@@ -519,120 +519,120 @@ What is in no action is under "Left out".
 | 218-221 | a code for each session | `code` | "EndsStep", "LooksBeforeTrade" |
 | 226 | the account the person named | none | left out: naming the account |
 | 230-234 | the four ways into the vault | the action of each caller | they pass on what they are given |
-| 238 | the account of the run | `LooksForInstallation` | read only: it does not change where the host names it |
-| 245 | whether the host allows an account | none | left out: naming the account |
-| 303, 309 | the configuration, for a wake-up | `AsksIsCurrent` | as `runs.ts` 793 |
-| 304-308 | ... or both answers, from a host that gives them at once | `AsksIsCurrent` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
-| 317, 318 | the first question: the configuration of the host is that of the run | `AsksConfiguration` | `BrokenAnyConfig`; `tests/kernel-bind/routes-next.test.ts`, "a run whose configuration is gone is not gone on with" |
-| 317 | ... which a host with `admission` is not asked | `AsksConfiguration` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
-| 265, 320 | the account the person named | none | left out: naming the account. Not awaited where the host names it |
-| 278, 279 | both answers in one: the policy refuses | `AsksConfiguration` | `ClosedHostMovesOn`; `tests/kernel-bind/routes-host.test.ts` |
-| 284 | the policy | `AsksPolicy` | `BrokenPolicyNotAsked`; meeting "a return and a refusal" |
-| 285, 287 | the configuration once more, after the policy, and it is that of the run | `AsksConfiguration` with "again" | `BrokenHostNotAskedAgain`; "FindingHostMovesOn" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
-| 294 | the same for an account that is named | none | left out: naming the account |
-| 327, 346, 347 | whether there is an app | `ReadsApp`, `LooksForApp` | meeting "two returns" |
-| 338-340 | GitHub's word for the app that was read | `LooksBeforeTrade`, `LooksForApp` | "BrokenNothingKept", "LooksBeforeTrade" |
-| 406 | the app that is taken in place of a trade | `TakesExisting`, `Keeps` | `ReachSparedGone`; meeting "two returns" |
-| 442 | all of it alone, under the lease of the run | `FindsTradeFree` to `EndsTrade` | `BrokenNotAlone`; "BrokenTakesAnyTrade" |
-| 443, 444 | ... and with the step of a lost run ended first: `ends` | `FreesOther` | `BrokenOtherNotEnded`; `tests/kernel-bind/routes-kept.test.ts`, "a run that has its code already" |
-| 409 | the version of `app` | `ReadsVersion`, or `LooksBeforeTrade` | meeting "a return given up on, and another run's return" |
-| 412 | the look | `ReadsApp`, `LooksBeforeTrade` | `BrokenAppNotLookedFor`; "BrokenEndsAnyTrade" |
-| 413-415 | GitHub does not say, so nothing is sent | `LooksBeforeTrade` | "LooksBeforeTrade" |
-| 417-419 | there is one, so nothing is sent | `TakesExisting` | `BrokenAppNotLookedFor`; "BrokenEndsAnyTrade"; meeting "two returns" that it is noted |
-| 426, 427 | the code is sent | `Sends` | every meeting with a return |
-| 416 | the end of the step may replace what was there before the look: `got.over` | `Keeps`, `TakesExisting` | `BrokenEndOverAnything`; "FindingGoneApp" and "FindingKeptAppReplaced" of `findings.test.ts` |
-| 416 | ... which is that from before the look, also where the look found an app (417) | `Keeps`, `TakesExisting` | `tests/kernel-bind/routes-over.test.ts`, "the end of a trade does not replace an app that was kept as the look before it ended" and "the end of a return that took an app" |
-| 423 | the code is noted before it is sent | `NotesCode` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts`. That it is noted first: `tests/kernel-bind/routes-kept.test.ts`, "a code that the store has not noted" |
-| 423, 424 | ... and is not sent where it was given up: the run asks for an app again, or looks for one | `NotesCode` | `BrokenGivenUpCodeSent`; `tests/kernel-bind/routes-given-up.test.ts` |
-| 430, 376 | the app is kept, over the version from before the look | `Keeps` | `BrokenAppKeptLate`, `BrokenKeptOverAnything`; "FindsStage" that it is kept, meeting "a return given up on, and another run's return" for the version |
-| 377-381 | ... or, where that is refused, over nothing or over an app that GitHub does not know, if GitHub has just given it: `isNew`. GitHub is not asked about it, as it may not know it yet, or its answer may be lost | `Keeps` | `BrokenNothingKept`, `BrokenNewAppAsked`; "BrokenNothingKept"; `tests/kernel-bind/routes-over.test.ts`, "an app that GitHub has just given"; `tests/kernel-bind/routes-unsaid.test.ts`, "a new app is not given up"; `tests/kernel-bind/routes-between.test.ts` for the version that is read first |
-| 381 | ... or if GitHub knows it, for an app that the end of a step stores: that one may be what was dropped | `Settles`, `FindsStage`, `FreesOther` | `BrokenLeftAppDropped`; `tests/kernel-bind/routes-lost.test.ts`; `tests/kernel-bind/routes-kept.test.ts`, "the next caller of a run does not store an app that was dropped since". One that this caller has made itself `apply` in `run.ts` stores there |
-| 372, 381 | ... also where GitHub does not say, as no other one works | `Settles`, `FindsStage` | `tests/kernel-bind/routes-over.test.ts`, "an app that was staged is kept where nothing is"; `tests/kernel-bind/routes-unsaid.test.ts`, "an app that a lost caller had staged beside a deleted one is kept" |
-| 379 | another app is there that GitHub knows, so that one is used | `Keeps` | `BrokenKeptOverAnything`; "FindingKeptAppReplaced" of `findings.test.ts` |
-| 379 | ... where there is one: `there !== undefined` | `Keeps` | read only: `isUsable` says no of none. The compiler asks for it |
-| 371, 437 | where GitHub does not say, the trade is left to the end of the step, which asks once more: `isTriedAgain` | `Keeps` with the fault "github" | `BrokenSilentLookDecides`; `tests/kernel-bind/routes-unsaid.test.ts`, "a new app is not given up" and "a run whose app waits for GitHub's word" |
-| 372, 487 | ... and where it is silent then too, the app there stays, and the request goes on | `Settles`, `FindsStage`, `EndsLeft` with the fault "github" | `LimitSilentTwice`; `tests/kernel-bind/routes-unsaid.test.ts`, "an app that is there stays where GitHub says nothing of it twice"; `tests/kernel-bind/routes-kept.test.ts`, "an app that is there stays" |
-| 379 | ... and one that GitHub does not know gives way | `Keeps`, `EndsStep` in the model | `BrokenGoneAppStays`; `tests/kernel-bind/routes-kept.test.ts`, "a deleted app that is stored once more" and "a deleted app gives way to one that GitHub has just given" |
-| 381 | ... for an app that a lost caller had staged only where GitHub does not say no to that one | `EndsStep` in the model | `tests/kernel-bind/routes-unsaid.test.ts`, "an app that a lost caller had staged beside a deleted one", for one that is deleted too and for one GitHub says nothing of |
-| 434 | what was got is used where it was kept, and the other one where not | `Keeps` | "FindingAppGivenUp" of `findings.test.ts`; `tests/kernel-bind/routes-over.test.ts`, "a trade that finds another app in use" |
-| 437 | the store has failed, so the trade is left to who has the run next: `leave` | `Keeps` with the fault "store" | `BrokenUnkeptTradeEnds`; "FindingStoreFails" of `findings.test.ts` |
-| 436, 486 | ... and the end of the step does not ask GitHub about the new app either: `got.isNew` | `Settles` | `tests/kernel-bind/routes-unsaid.test.ts`, "a deleted app gives way to a new one that the store did not keep at once" |
-| 438 | ... and what was got is used | `Keeps` | "Keeps" |
-| 472-477 | the version of `app` that the end of a step names is `got.over` | `Stages` | `BrokenEndOverAnything`; "FindingGoneApp" of `findings.test.ts` |
-| 474 | ... of `app` alone: `name !== "app"` | none | read only: once `got.over` is there, `commit` in `run.ts` asks for the version of `app` before any other, as it is the one value the step makes |
-| 475 | ... and once | `EndsStep` in the model | `tests/kernel-bind/routes-kept.test.ts`, "the end of a trade is over where its app was deleted" |
-| 479 | the other values are stored as they are: `name !== "app"` | `Settles` | every test in which a trade ends |
-| 479 | ... and so is an app that is to replace nothing: `over === undefined` | none | read only: each stage names a version for every value |
-| 484 | an app that is there already is not stored again | `Settles`, `FindsStage` | `tests/kernel-bind/routes-kept.test.ts`, "an app that is there is not stored once more" |
-| 485-488 | the end of a step stores its app only as 376 to 381 say | `Settles`, `FindsStage` | `BrokenGoneAppStays`; `tests/kernel-bind/routes-kept.test.ts`, "a deleted app gives way to one that the store did not keep at once" |
-| 507 | `advance` | the actions from `Holds` to `LetsGo` | `verification/kernel/` |
-| 553, 554 | `endsStep`: the other run and its journal | `FreesOther` | "HalfStoreFails" of `findings.test.ts` |
-| 557 | there are both | none | read only: a run that has put a trade has a record and a step, and neither is ever deleted. The compiler asks for it |
-| 558 | a run that waits for its person is left as it is | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a run that waits for its person" |
-| 562 | nothing is begun for the other run | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a run whose step was ended by another one" |
-| 563, 568 | its step ends, with the lease of that run | `FreesOther` | `BrokenOtherNotEnded`; "HalfStoreFails" of `findings.test.ts` |
-| 570 | any other error is one | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a store that fails as the step of another run is ended" |
-| 541 | `remember` | none | left out: naming the account |
-| 619-624 | `recall` | none | left out: naming the account |
-| 644, 689 | the body of a request | none | left out: before a run is looked up, or before it goes on |
-| 645, 648 | `begin` and the host's configuration | as `runs.ts` 478-546 | there |
-| 657, 658 | `recall` | none | left out: naming the account |
-| 676-681, 696-698 | `chosenTarget` | none | left out: naming the account |
-| 691 | the request that is open | `TakesAnswer` | as `runs.ts` 667, 668 |
-| 700-702 | an action that is done at GitHub is no answer | none | read only: it ends the request before anything is written |
-| 704 | the answer, for a cancel | `TakesAnswer` | meeting "a return and a cancel" |
-| 712-722 | a run that goes on once the account is named | none | left out: naming the account |
-| 742 | the run goes on before its page | `Holds` and what follows | meeting "a return and its page" |
-| 745 | it is busy | `FindsBusy` | meeting "a return and a page, with an app there" |
-| 746 | the run asks for something | `Then` in the model | meeting "a page and a cancel, with an app there" |
-| 768 | it asks for the account | none | left out: naming the account |
-| 752 | the look before the page | `LooksForApp` | meeting "a page twice, with an app there" |
-| 753, 754 | GitHub does not say | `LooksForApp`, `Silent` | "LooksForApp" |
-| 756, 757 | there is one, so the run is handed over, if it waits for this request still | `HandsOver` | meeting "a page twice, with an app there" |
-| 762, 784 | the state of the hand-off | `ServesPage` | as `runs.ts` 685-709 |
-| 772 | the app whose address it is | `ReadsAddress`, or `LooksForApp` | "FindingGoneAddress" of `findings.test.ts` stops before it and behind it |
-| 774 | there was no app to go to, whatever is there by now: `app === undefined` | `ReadsAddress` | "ReadsAddress" |
-| 775 | ... or GitHub does not know it | `LooksForApp` | `BrokenInstallNotLookedFor`; "BrokenNothingKept" |
-| 775, 339 | ... that very app, and not the one there is by then | `LooksForApp` | `BrokenAddressNotAsked`; "FindingGoneAddress" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
-| 775 | where GitHub does not say, the person goes there | `LooksForApp` | "LooksForApp: the person is sent to install the app" |
-| 777 | the run is told that the app is gone | `TakesAnswer` | "BrokenNothingKept" |
-| 777, 778 | the person goes back, also where the run is busy | `Then` in the model, with "back" | meeting "a page to the installation of an app that is gone, and a look" |
-| 811 | the run of a return, along `next` | `ReadsRun` | meeting "a return and a page, with an app there" |
-| 812 | whether it is admitted | `ReadsRun`, `AsksConfiguration`, `AsksPolicy` | meetings "a return with another's state", "a return and a refusal" |
-| 813-816 | the run goes on before the return is looked at | `Holds` and what follows | the meetings with a return |
-| 819 | it is busy | `FindsBusy` | meeting "one return twice" |
-| 822, 824 | the return is for the request that is open: `late` | `Then` in the model | `BrokenOldReturn`; meeting "a return for a request that is over, and a look" |
-| 824 | ... or the open request is for an installation: `operator === "installApp"` | `Then` in the model | `BrokenOldReturn`; the same meeting, where the run asks for an app again |
-| 824 | ... and the late return is from one too: `handOff.operator === operator` | `Then` in the model | `BrokenLateReturn`; "BrokenLateReturn" |
-| 824 | such a late return is taken for the request there is now | `Then` in the model | meeting "a late return from the installation, and a look" |
-| 829-832 | what is seen, or GitHub does not say | `LooksForApp`, `LooksForInstallation`, `Silent` | "LooksForApp" |
-| 834 | the run is told | `TakesAnswer` | every meeting with a return |
-| 834 | ... where there is something to tell: `seen &&` | `Answer` "not confirmed" | read only: without an outcome `run.ts` (1408) takes nothing, and the run waits for the same request, which 820 finds |
-| 835 | it is busy | `FindsBusy` | meeting "a return given up on, and another run's return" |
-| 836 | nothing was taken, as GitHub does not have it | `Answer` "not confirmed" | meeting "an installation GitHub does not have, and a look" |
-| 836 | ... or as the run still waits for the same request | none | read only: no way there was found. Each outcome that `observe` gives is one of its step, so `run.ts` (1406-1409) ends the request that it is for, by the answer or by its hour, and the next one has another id. A caller that cannot do that is told that the run is busy |
-| 849 | the hand-off | `ReadsRun` | as `runs.ts` 738 |
-| 851 | ... is of the first step | `ReadsRun` | meeting "a new app with the state of an installation, and a look" |
-| 852, 853 | there is a code, and it has the form of one | none | no action: it ends the request before anything is written. `tests/kernel-bind/routes.test.ts` has a test that fails for the form, and the form asks for a text |
-| 884 | another trade is out, so the code is not taken | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | "FindsTradeBusy" |
-| 887 | the look before the code is taken | `LooksForApp` | "LooksForApp" |
-| 892 | the return may have come twice | `Holds` with "again" | meeting "one return twice" |
-| 892, 893 | the person goes back, also where the run is busy | `Then` in the model | meeting "a return and a page, with an app there" |
-| 896 | the run is handed over, if it waits for this request still | `HandsOver` | meeting "a return and a page, with an app there" |
-| 152, 871 | ... which the person is told only while the vault has an app: `holds`, asked right before the put | `LooksBeforeTold` | `tests/kernel-bind/routes-kept.test.ts`, "nobody is told that their app is not used"; `tests/kernel-bind/routes-given-up.test.ts`, "nor is it given up where no app is there any more" |
-| 867 | ... and their code was sent by nobody | `GivesCodeUp` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts` |
-| 867 | ... and is given up, so nobody sends it later | `GivesCodeUp` | `BrokenToldWithCodeLeft`; `tests/kernel-bind/routes-given-up.test.ts` |
-| 897 | the person is told that their app is not used | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
-| 900-902 | ... also by a return whose code was taken, and not traded | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
-| 909, 910 | the hand-off of an installation | `ReadsRun` | the meetings with an installation. Where there is none, the answer is left to the other path |
-| 911 | ... is of the second step | `ReadsRun` | meeting "an installation with the state of a registration, and a look" |
-| 915 | an owner has to approve it | none | left out; `tests/kernel-bind/routes.test.ts` has a test that fails |
-| 916 | ... which is no answer to a later request | none | left out; `tests/kernel-bind/handover.test.ts` has a test that fails |
-| 919 | the number has the form of one | none | read only: GitHub is asked about it either way (924) |
-| 920, 921 | the app and the account | `LooksForInstallation` | the meetings with an installation |
-| 922 | there are both | `LooksForInstallation` | read only: without an app there is nobody to ask GitHub as, and the account is always there where the host names it. The compiler refuses the call without either |
-| 924 | GitHub's word for the installation | `LooksForInstallation` | meeting "an installation GitHub does not have, and a look"; "LooksForInstallation" for one of another app |
-| 666 | a look goes on with the run once | `Holds` and what follows | the meetings with a look |
+| 240 | the account of the run | `LooksForInstallation` | read only: it does not change where the host names it |
+| 247 | whether the host allows an account | none | left out: naming the account |
+| 305, 311 | the configuration, for a wake-up | `AsksIsCurrent` | as `runs.ts` 793 |
+| 306-310 | ... or both answers, from a host that gives them at once | `AsksIsCurrent` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
+| 319, 320 | the first question: the configuration of the host is that of the run | `AsksConfiguration` | `BrokenAnyConfig`; `tests/kernel-bind/routes-next.test.ts`, "a run whose configuration is gone is not gone on with" |
+| 319 | ... which a host with `admission` is not asked | `AsksConfiguration` | `tests/kernel-bind/routes-next.test.ts`, "a host that gives both answers at once" |
+| 267, 322 | the account the person named | none | left out: naming the account. Not awaited where the host names it |
+| 280, 281 | both answers in one: the policy refuses | `AsksConfiguration` | `ClosedHostMovesOn`; `tests/kernel-bind/routes-host.test.ts` |
+| 286 | the policy | `AsksPolicy` | `BrokenPolicyNotAsked`; meeting "a return and a refusal" |
+| 287, 289 | the configuration once more, after the policy, and it is that of the run | `AsksConfiguration` with "again" | `BrokenHostNotAskedAgain`; "FindingHostMovesOn" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
+| 296 | the same for an account that is named | none | left out: naming the account |
+| 329, 348, 349 | whether there is an app | `ReadsApp`, `LooksForApp` | meeting "two returns" |
+| 340-342 | GitHub's word for the app that was read | `LooksBeforeTrade`, `LooksForApp` | "BrokenNothingKept", "LooksBeforeTrade" |
+| 408 | the app that is taken in place of a trade | `TakesExisting`, `Keeps` | `ReachSparedGone`; meeting "two returns" |
+| 444 | all of it alone, under the lease of the run | `FindsTradeFree` to `EndsTrade` | `BrokenNotAlone`; "BrokenTakesAnyTrade" |
+| 445, 446 | ... and with the step of a lost run ended first: `ends` | `FreesOther` | `BrokenOtherNotEnded`; `tests/kernel-bind/routes-kept.test.ts`, "a run that has its code already" |
+| 411 | the version of `app` | `ReadsVersion`, or `LooksBeforeTrade` | meeting "a return given up on, and another run's return" |
+| 414 | the look | `ReadsApp`, `LooksBeforeTrade` | `BrokenAppNotLookedFor`; "BrokenEndsAnyTrade" |
+| 415-417 | GitHub does not say, so nothing is sent | `LooksBeforeTrade` | "LooksBeforeTrade" |
+| 419-421 | there is one, so nothing is sent | `TakesExisting` | `BrokenAppNotLookedFor`; "BrokenEndsAnyTrade"; meeting "two returns" that it is noted |
+| 428, 429 | the code is sent | `Sends` | every meeting with a return |
+| 418 | the end of the step may replace what was there before the look: `got.over` | `Keeps`, `TakesExisting` | `BrokenEndOverAnything`; "FindingGoneApp" and "FindingKeptAppReplaced" of `findings.test.ts` |
+| 418 | ... which is that from before the look, also where the look found an app (419) | `Keeps`, `TakesExisting` | `tests/kernel-bind/routes-over.test.ts`, "the end of a trade does not replace an app that was kept as the look before it ended" and "the end of a return that took an app" |
+| 425 | the code is noted before it is sent | `NotesCode` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts`. That it is noted first: `tests/kernel-bind/routes-kept.test.ts`, "a code that the store has not noted" |
+| 425, 426 | ... and is not sent where it was given up: the run asks for an app again, or looks for one | `NotesCode` | `BrokenGivenUpCodeSent`; `tests/kernel-bind/routes-given-up.test.ts` |
+| 432, 378 | the app is kept, over the version from before the look | `Keeps` | `BrokenAppKeptLate`, `BrokenKeptOverAnything`; "FindsStage" that it is kept, meeting "a return given up on, and another run's return" for the version |
+| 379-383 | ... or, where that is refused, over nothing or over an app that GitHub does not know, if GitHub has just given it: `isNew`. GitHub is not asked about it, as it may not know it yet, or its answer may be lost | `Keeps` | `BrokenNothingKept`, `BrokenNewAppAsked`; "BrokenNothingKept"; `tests/kernel-bind/routes-over.test.ts`, "an app that GitHub has just given"; `tests/kernel-bind/routes-unsaid.test.ts`, "a new app is not given up"; `tests/kernel-bind/routes-between.test.ts` for the version that is read first |
+| 383 | ... or if GitHub knows it, for an app that the end of a step stores: that one may be what was dropped | `Settles`, `FindsStage`, `FreesOther` | `BrokenLeftAppDropped`; `tests/kernel-bind/routes-lost.test.ts`; `tests/kernel-bind/routes-kept.test.ts`, "the next caller of a run does not store an app that was dropped since". One that this caller has made itself `apply` in `run.ts` stores there |
+| 374, 383 | ... also where GitHub does not say, as no other one works | `Settles`, `FindsStage` | `tests/kernel-bind/routes-over.test.ts`, "an app that was staged is kept where nothing is"; `tests/kernel-bind/routes-unsaid.test.ts`, "an app that a lost caller had staged beside a deleted one is kept" |
+| 381 | another app is there that GitHub knows, so that one is used | `Keeps` | `BrokenKeptOverAnything`; "FindingKeptAppReplaced" of `findings.test.ts` |
+| 381 | ... where there is one: `there !== undefined` | `Keeps` | read only: `isUsable` says no of none. The compiler asks for it |
+| 373, 439 | where GitHub does not say, the trade is left to the end of the step, which asks once more: `isTriedAgain` | `Keeps` with the fault "github" | `BrokenSilentLookDecides`; `tests/kernel-bind/routes-unsaid.test.ts`, "a new app is not given up" and "a run whose app waits for GitHub's word" |
+| 374, 489 | ... and where it is silent then too, the app there stays, and the request goes on | `Settles`, `FindsStage`, `EndsLeft` with the fault "github" | `LimitSilentTwice`; `tests/kernel-bind/routes-unsaid.test.ts`, "an app that is there stays where GitHub says nothing of it twice"; `tests/kernel-bind/routes-kept.test.ts`, "an app that is there stays" |
+| 381 | ... and one that GitHub does not know gives way | `Keeps`, `EndsStep` in the model | `BrokenGoneAppStays`; `tests/kernel-bind/routes-kept.test.ts`, "a deleted app that is stored once more" and "a deleted app gives way to one that GitHub has just given" |
+| 383 | ... for an app that a lost caller had staged only where GitHub does not say no to that one | `EndsStep` in the model | `tests/kernel-bind/routes-unsaid.test.ts`, "an app that a lost caller had staged beside a deleted one", for one that is deleted too and for one GitHub says nothing of |
+| 436 | what was got is used where it was kept, and the other one where not | `Keeps` | "FindingAppGivenUp" of `findings.test.ts`; `tests/kernel-bind/routes-over.test.ts`, "a trade that finds another app in use" |
+| 439 | the store has failed, so the trade is left to who has the run next: `leave` | `Keeps` with the fault "store" | `BrokenUnkeptTradeEnds`; "FindingStoreFails" of `findings.test.ts` |
+| 438, 488 | ... and the end of the step does not ask GitHub about the new app either: `got.isNew` | `Settles` | `tests/kernel-bind/routes-unsaid.test.ts`, "a deleted app gives way to a new one that the store did not keep at once" |
+| 440 | ... and what was got is used | `Keeps` | "Keeps" |
+| 474-479 | the version of `app` that the end of a step names is `got.over` | `Stages` | `BrokenEndOverAnything`; "FindingGoneApp" of `findings.test.ts` |
+| 476 | ... of `app` alone: `name !== "app"` | none | read only: once `got.over` is there, `commit` in `run.ts` asks for the version of `app` before any other, as it is the one value the step makes |
+| 477 | ... and once | `EndsStep` in the model | `tests/kernel-bind/routes-kept.test.ts`, "the end of a trade is over where its app was deleted" |
+| 481 | the other values are stored as they are: `name !== "app"` | `Settles` | every test in which a trade ends |
+| 481 | ... and so is an app that is to replace nothing: `over === undefined` | none | read only: each stage names a version for every value |
+| 486 | an app that is there already is not stored again | `Settles`, `FindsStage` | `tests/kernel-bind/routes-kept.test.ts`, "an app that is there is not stored once more" |
+| 487-490 | the end of a step stores its app only as 378 to 383 say | `Settles`, `FindsStage` | `BrokenGoneAppStays`; `tests/kernel-bind/routes-kept.test.ts`, "a deleted app gives way to one that the store did not keep at once" |
+| 509 | `advance` | the actions from `Holds` to `LetsGo` | `verification/kernel/` |
+| 555, 556 | `endsStep`: the other run and its journal | `FreesOther` | "HalfStoreFails" of `findings.test.ts` |
+| 559 | there are both | none | read only: a run that has put a trade has a record and a step, and neither is ever deleted. The compiler asks for it |
+| 560 | a run that waits for its person is left as it is | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a run that waits for its person" |
+| 564 | nothing is begun for the other run | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a run whose step was ended by another one" |
+| 565, 570 | its step ends, with the lease of that run | `FreesOther` | `BrokenOtherNotEnded`; "HalfStoreFails" of `findings.test.ts` |
+| 572 | any other error is one | `FreesOther` | `tests/kernel-bind/routes-kept.test.ts`, "a store that fails as the step of another run is ended" |
+| 543 | `remember` | none | left out: naming the account |
+| 621-626 | `recall` | none | left out: naming the account |
+| 646, 691 | the body of a request | none | left out: before a run is looked up, or before it goes on |
+| 647, 650 | `begin` and the host's configuration | as `runs.ts` 478-546 | there |
+| 659, 660 | `recall` | none | left out: naming the account |
+| 678-683, 698-700 | `chosenTarget` | none | left out: naming the account |
+| 693 | the request that is open | `TakesAnswer` | as `runs.ts` 667, 668 |
+| 702-704 | an action that is done at GitHub is no answer | none | read only: it ends the request before anything is written |
+| 706 | the answer, for a cancel | `TakesAnswer` | meeting "a return and a cancel" |
+| 714-724 | a run that goes on once the account is named | none | left out: naming the account |
+| 744 | the run goes on before its page | `Holds` and what follows | meeting "a return and its page" |
+| 747 | it is busy | `FindsBusy` | meeting "a return and a page, with an app there" |
+| 748 | the run asks for something | `Then` in the model | meeting "a page and a cancel, with an app there" |
+| 770 | it asks for the account | none | left out: naming the account |
+| 754 | the look before the page | `LooksForApp` | meeting "a page twice, with an app there" |
+| 755, 756 | GitHub does not say | `LooksForApp`, `Silent` | "LooksForApp" |
+| 758, 759 | there is one, so the run is handed over, if it waits for this request still | `HandsOver` | meeting "a page twice, with an app there" |
+| 764, 786 | the state of the hand-off | `ServesPage` | as `runs.ts` 685-709 |
+| 774 | the app whose address it is | `ReadsAddress`, or `LooksForApp` | "FindingGoneAddress" of `findings.test.ts` stops before it and behind it |
+| 776 | there was no app to go to, whatever is there by now: `app === undefined` | `ReadsAddress` | "ReadsAddress" |
+| 777 | ... or GitHub does not know it | `LooksForApp` | `BrokenInstallNotLookedFor`; "BrokenNothingKept" |
+| 777, 341 | ... that very app, and not the one there is by then | `LooksForApp` | `BrokenAddressNotAsked`; "FindingGoneAddress" of `findings.test.ts`; `tests/kernel-bind/routes-host.test.ts` |
+| 777 | where GitHub does not say, the person goes there | `LooksForApp` | "LooksForApp: the person is sent to install the app" |
+| 779 | the run is told that the app is gone | `TakesAnswer` | "BrokenNothingKept" |
+| 779, 780 | the person goes back, also where the run is busy | `Then` in the model, with "back" | meeting "a page to the installation of an app that is gone, and a look" |
+| 813 | the run of a return, along `next` | `ReadsRun` | meeting "a return and a page, with an app there" |
+| 814 | whether it is admitted | `ReadsRun`, `AsksConfiguration`, `AsksPolicy` | meetings "a return with another's state", "a return and a refusal" |
+| 815-818 | the run goes on before the return is looked at | `Holds` and what follows | the meetings with a return |
+| 821 | it is busy | `FindsBusy` | meeting "one return twice" |
+| 824, 826 | the return is for the request that is open: `late` | `Then` in the model | `BrokenOldReturn`; meeting "a return for a request that is over, and a look" |
+| 826 | ... or the open request is for an installation: `operator === "installApp"` | `Then` in the model | `BrokenOldReturn`; the same meeting, where the run asks for an app again |
+| 826 | ... and the late return is from one too: `handOff.operator === operator` | `Then` in the model | `BrokenLateReturn`; "BrokenLateReturn" |
+| 826 | such a late return is taken for the request there is now | `Then` in the model | meeting "a late return from the installation, and a look" |
+| 831-834 | what is seen, or GitHub does not say | `LooksForApp`, `LooksForInstallation`, `Silent` | "LooksForApp" |
+| 836 | the run is told | `TakesAnswer` | every meeting with a return |
+| 836 | ... where there is something to tell: `seen &&` | `Answer` "not confirmed" | read only: without an outcome `run.ts` (1439) takes nothing, and the run waits for the same request, which 822 finds |
+| 837 | it is busy | `FindsBusy` | meeting "a return given up on, and another run's return" |
+| 838 | nothing was taken, as GitHub does not have it | `Answer` "not confirmed" | meeting "an installation GitHub does not have, and a look" |
+| 838 | ... or as the run still waits for the same request | none | read only: no way there was found. Each outcome that `observe` gives is one of its step, so `run.ts` (1406-1409) ends the request that it is for, by the answer or by its hour, and the next one has another id. A caller that cannot do that is told that the run is busy |
+| 851 | the hand-off | `ReadsRun` | as `runs.ts` 738 |
+| 853 | ... is of the first step | `ReadsRun` | meeting "a new app with the state of an installation, and a look" |
+| 854, 855 | there is a code, and it has the form of one | none | no action: it ends the request before anything is written. `tests/kernel-bind/routes.test.ts` has a test that fails for the form, and the form asks for a text |
+| 886 | another trade is out, so the code is not taken | `FindsTradeFree`, `HoldsOther`, `FindsTradeBusy` | "FindsTradeBusy" |
+| 889 | the look before the code is taken | `LooksForApp` | "LooksForApp" |
+| 894 | the return may have come twice | `Holds` with "again" | meeting "one return twice" |
+| 894, 895 | the person goes back, also where the run is busy | `Then` in the model | meeting "a return and a page, with an app there" |
+| 898 | the run is handed over, if it waits for this request still | `HandsOver` | meeting "a return and a page, with an app there" |
+| 152, 873 | ... which the person is told only while the vault has an app: `holds`, asked right before the put | `LooksBeforeTold` | `tests/kernel-bind/routes-kept.test.ts`, "nobody is told that their app is not used"; `tests/kernel-bind/routes-given-up.test.ts`, "nor is it given up where no app is there any more" |
+| 869 | ... and their code was sent by nobody | `GivesCodeUp` | `BrokenNotUsedNotAsked`; `tests/kernel-bind/routes-told.test.ts` |
+| 869 | ... and is given up, so nobody sends it later | `GivesCodeUp` | `BrokenToldWithCodeLeft`; `tests/kernel-bind/routes-given-up.test.ts` |
+| 899 | the person is told that their app is not used | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
+| 902-904 | ... also by a return whose code was taken, and not traded | `NotUsed` in the model | meeting "two returns"; `tests/kernel-bind/routes-told.test.ts` |
+| 911, 912 | the hand-off of an installation | `ReadsRun` | the meetings with an installation. Where there is none, the answer is left to the other path |
+| 913 | ... is of the second step | `ReadsRun` | meeting "an installation with the state of a registration, and a look" |
+| 917 | an owner has to approve it | none | left out; `tests/kernel-bind/routes.test.ts` has a test that fails |
+| 918 | ... which is no answer to a later request | none | left out; `tests/kernel-bind/handover.test.ts` has a test that fails |
+| 921 | the number has the form of one | none | read only: GitHub is asked about it either way (926) |
+| 922, 923 | the app and the account | `LooksForInstallation` | the meetings with an installation |
+| 924 | there are both | `LooksForInstallation` | read only: without an app there is nobody to ask GitHub as, and the account is always there where the host names it. The compiler refuses the call without either |
+| 926 | GitHub's word for the installation | `LooksForInstallation` | meeting "an installation GitHub does not have, and a look"; "LooksForInstallation" for one of another app |
+| 668 | a look goes on with the run once | `Holds` and what follows | the meetings with a look |
 
 ## Findings
 
@@ -777,9 +777,9 @@ is gone. By itself that is wrong in four cases (the first three: `BrokenNotUsedN
 - The app that was found is gone before the vault is read again: its owner has deleted it, and a page of its run has
   dropped the record. The step has no app to end with, so it ends as `#defect`. The run looks for an app, finds none, and
   the same request trades its own code and keeps its own app (`FindingNotUsedInUse`).
-- The return came twice. The first has found an app of another run (868), and its run still waits for the request (873).
+- The return came twice. The first has found an app of another run (870), and its run still waits for the request (875).
   Then that app goes, and the second takes the code, trades it and keeps the app. `handOver` leaves the run as it is, as it does not wait
-  for the request any more, and the first answers all the same that its app is not used (878).
+  for the request any more, and the first answers all the same that its app is not used (880).
 - The return came twice, and the app that is found is the person's own. A caller is out with the code and is given up on. The
   second one goes on with the run, finds no app, and begins to trade the same code. Now the first keeps its app, and the
   second finds that one before it sends anything (`FindingNotUsedOwnApp`).
@@ -858,7 +858,7 @@ answers at once: see finding 7.
   (`setup_action=request`, `approvalRequested`). To the runs they are what a cancel is. A person
   who waits for an owner is outside `NobodyIsStranded`.
 - How `lapsed` abandons a run, beyond what `wake` needs of it: `credential-routes.ts` is not modelled. One
-  difference is known: `abandon` deletes what was entered (228) also where another caller has the run, and asks to be
+  difference is known: `abandon` deletes what was entered (235) also where another caller has the run, and asks to be
   woken again. The model drops nothing there.
 - What goes wrong between the installation and the token. A run whose person has installed the app can rest at
   `mintToken`, or give up there after three tries, as GitHub does not answer. It holds no trade then, and its app and

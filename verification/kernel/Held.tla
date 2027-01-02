@@ -25,6 +25,8 @@ CONSTANTS
     MaxLog,       \* bound: entries in the journal
 
     \* Each switch below is TRUE in the code.  FALSE takes one check out.
+    FenceStage,   \* the stage is put by `stage` of storeVault, which asks for the
+                  \* lease.  FALSE is `put`, for a vault that has no `stage`
     FenceAppend,  \* `assertFence` in the transaction of an append
     RenewFirst,   \* `held.renew()` between a step's begin entry and its call
     RenewWhole,   \* that renewal gives a whole lease again (`tx.heartbeat`)
@@ -187,12 +189,15 @@ StillLast(c) ==
     /\ cur' = [cur EXCEPT ![c] = NoStage]
     /\ UNCHANGED <<shared, known>>
 
-\* commit: the stage, a call on the vault, which knows no lease.
+\* commit: the stage, a call on the vault.  The lease is asked for in its
+\* transaction, and a caller that has lost the run changes nothing.
 Stage(c) ==
     /\ pc[c] = "stage"
-    /\ LET s == [at |-> known[c], by |-> c, over |-> ver] IN
-       staged' = staged \cup {s} /\ cur' = [cur EXCEPT ![c] = s]
-    /\ Go(c, "append")
+    /\ IF FenceStage => Holds(c)
+       THEN /\ LET s == [at |-> known[c], by |-> c, over |-> ver] IN
+               staged' = staged \cup {s} /\ cur' = [cur EXCEPT ![c] = s]
+            /\ Go(c, "append")
+       ELSE UNCHANGED <<staged, cur>> /\ Go(c, "release")
     /\ UNCHANGED <<holder, late, log, key, ver, known>>
 
 \* commit: the end entry.
@@ -290,6 +295,10 @@ HolderWrites == [][log' # log => log'[Len(log')].owner = holder]_vars
 \* makes it so is still staged where the journal says it is.
 VaultFollowsJournal ==
     Made(log) => LET s == log[LastAt(log)].stage IN key = Value(s) \/ s \in staged
+
+\* Rule 5.  Only who holds the run stages.
+HolderStages ==
+    [][\A s \in staged' \ staged : Holds(s.by)]_vars
 
 \* Shown to be false (the Reach*.cfg files).
 NeverTakenOver == ~\E i \in 1..Len(log) : log[i].kind = "claim"

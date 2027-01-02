@@ -107,6 +107,7 @@ until its caller's own clock says that a whole lease has passed since it asked.
 | `OneStepOut`          | Two steps are out only where the lease of one ended by its time: no caller ends another's lease |
 | `HolderWrites`        | Only the holder writes to the journal                                                           |
 | `VaultFollowsJournal` | As in `Leases.tla`                                                                              |
+| `HolderStages`        | Only the holder stages how a step ended                                                         |
 
 | Action                              | Code                                                                                      |
 | ----------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -116,13 +117,17 @@ until its caller's own clock says that a whole lease has passed since it asked.
 | `Claim`, `Again`, `Begin`, `End`    | `write` in `proceed`, and `append` with a fence in `journal.ts`                            |
 | `Renew`, `Age`                      | `beat` in `renew` in `journal.ts`: `tx.heartbeat`; the time its answer takes                |
 | `Call`, `Reply`                     | the `performance.now()` check in `renew` and the adapter's call after it; its reply       |
-| `StillLast`, `Stage`, `Look`, `Drop` | `commit` and its `catch`                                                                 |
+| `StillLast`, `Look`, `Drop`         | `commit` and its `catch`                                                                  |
+| `Stage`                             | `deps.vault.stage` in `commit`, which is `stage` in `src/kernel/store/vault.ts`: the lease (`StoreLease`) and the put are one transaction |
 | `Sweep`, `Apply`, `Unstage`         | `sweep` and `apply`                                                                       |
 | `Release`, `Fail`, `Die`            | the `finally` in `advance` and `release` in `journal.ts`; a rejected call; a process that stops |
 
 `holder` is the row of the store's claim, `late` is there for the rules only, and
 the rest is as in `Leases.tla`. Each `Broken` variant takes one check out:
 
+- `FenceStage`: `lease.assertIn(tx)` in the transaction of `stage`. A vault of the host's
+  own may have no `stage`, and is then asked for a `put`, which knows no lease:
+  `HeldOwnVault` has that, and the other four rules hold.
 - `FenceAppend`: `assertFence` in the transaction of an append.
 - `RenewFirst`: `held.renew()` between a step's begin entry and its call.
 - `RenewWhole`: `tx.heartbeat` in that renewal, where `assertFence` alone would
@@ -172,7 +177,8 @@ moment but one: while it stages, or clears that away, after another caller has
 moved the run on. `ReachStagesLeft` lets it die there too, and its stage is left.
 `StagesLost` has one caller after the other. Two at once, of which one stages a
 missing value and dies as the other goes on some other way, can leave that stage
-too.
+too. Where the vault has `stage`, as `storeVault` has, a caller that has lost its run
+stages nothing (`FenceStage` in `Held.tla`): the limit is that of a vault without it.
 
 **Bounds.** `Stages` has three calls, so two may die before the one that ends the
 run, and four journal entries. With four calls it holds too, and takes five
@@ -211,7 +217,7 @@ pass is still at it.
 | `Reject`, `Failed`           | the `catch` around `go` there                                                                     |
 | `Take`, `Answer`             | `hold` and `release` around `proceed` in `advance`, and what the handler makes of the answer       |
 | `Leave`, `Wait`, `End`       | `append` in `src/kernel/store/journal.ts`, with `workWith`; in the same transaction `wakeForWork` and `closeMade` in `Leave`, `wakeAt` and `closeWake` in `Wait` |
-| `Answering`, `Give`          | `Held.answering` in `commit` in `run.ts`, which is `wakeForAnswer`; the stage it puts in the vault after that |
+| `Answering`, `Give`          | `Held.answering` in `commit` in `run.ts`, which is `wakeForAnswer`; the stage it puts in the vault after that, which the model lets a caller that has lost the run do too |
 | `Rested`                     | the same `append`, for an entry with a rest and `goesOn`, which `settle` in `run.ts` says          |
 | `Drop`                       | `ended` in `journalOf` in `src/server/kernel/credential-routes.ts`, before the `ended` of the journal |
 | `Note`                       | `ended` in `src/kernel/store/journal.ts`, with `closeWake`, after the `over` entry of a run that succeeded; after it `proceed` in `run.ts` only answers |
@@ -385,7 +391,9 @@ it, and that a run which was over is opened again on it: nobody looks at it then
 `tests/kernel/run-lapsed.test.ts` has a caller die at each write of a probe too. What a page shows, which the vault keeps apart from the facts while
 its request is open, and a page that expires or is asked again (`keep` and `forgetPage` in `run.ts`). A lost reply takes
 effect at once or never; `model.ts` plays the ones that land late, and plays
-missing values for whole ceremonies.
+missing values for whole ceremonies. An adapter that has stored a value itself (`stored`): the
+run then stores nothing for it, which is a vault that has it already, or has dropped it.
+`tests/kernel/run-stored.test.ts` has it.
 
 ## The second checker
 
@@ -445,7 +453,7 @@ description is in both.
 
 ## Configs
 
-- `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `Stages`, `StagesLost`, `Wakes`,
+- `Leases`, `LeasesLong`, `LateVaultWrite`, `Held`, `HeldLong`, `HeldOwnVault`, `Stages`, `StagesLost`, `Wakes`,
   `WakesCaller`, `WakesCallerDies`, `Custody`, `CustodyUnfindable`, `CustodyDies`, `CustodyUnfindableDies`: the
   rules hold.
 - `Broken*`: one check taken out of the model. The rule named in the file must
@@ -476,7 +484,9 @@ PostgreSQL and wakes callers whose lease is over, at the places of `Held.tla`.
 lease in memory, through the race of `BrokenHeldDropsStage` too.
 `tests/kernel-store/held.test.ts` lets time pass for the leases in the store between
 a begin entry, the renewal and its answer, as `BrokenHeldRenewsNothing` and
-`BrokenHeldNoAgeCheck` do.
+`BrokenHeldNoAgeCheck` do. `tests/kernel-store/staged-late.test.ts` has a caller lose its run
+just before it stages, as `BrokenHeldStagesLate` does, and `vault-stage.test.ts` there asks
+`stage` alone.
 
 `tests/kernel/run-lapsed.test.ts` and `tests/kernel-store/lapsed.test.ts` have the callers of
 the real `advance` die at every write, and hours pass: `NeverLapsed` on the code.
