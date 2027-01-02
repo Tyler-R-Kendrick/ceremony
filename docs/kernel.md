@@ -863,7 +863,10 @@ values count as its facts.
 
 Scopes are compared as names. An adapter for a provider that answers with other
 names than it was asked with, or leaves some out (`offline_access` is a common
-one), has to state the names the run uses. The adapter also has to send the
+one), has to state the names the run uses. The adapter of the OAuth and device
+routes adds `offline_access` where it was asked for and the answer lets the host
+refresh. For a provider with other names, like Google with `email`, the connector
+has to ask for the names the provider answers with. The adapter also has to send the
 access that was asked for; the kernel does not. The families that can be asked
 are the ones that end with an OAuth access token: authorization code, device,
 client credentials, token exchange, JWT assertion and MCP authorization.

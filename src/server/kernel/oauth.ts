@@ -21,7 +21,7 @@ import {
   boundedResponseJson,
   tooLargeAfterSend,
 } from "../connectors/auth/response-bound.js";
-import { requestOptions } from "../connectors/auth/wire.js";
+import { requestOptions, splitScope } from "../connectors/auth/wire.js";
 import { CALL_MS, neverSent, restIn, within } from "./calls.js";
 
 /** How long one step may take. */
@@ -66,6 +66,9 @@ export type OAuthOperators = Adapters<
   typeof oauthAuthorizationCode.facts,
   typeof oauthAuthorizationCode.operators
 >["operators"];
+
+/** The scope that asks for a refresh token. */
+const OFFLINE = "offline_access";
 
 /** An answer that says something about what was asked for. */
 interface Answer {
@@ -344,6 +347,26 @@ export function providerCalls(calls: OAuthCalls) {
   });
 
   /**
+   * The same for an answer that lets the host refresh. Some providers leave
+   * `offline_access` out of its scopes: it says nothing of the access token, and the
+   * refresh token is there to see.
+   */
+  const renewableOf = (
+    tokens: Tokens,
+    began: number,
+  ): ReturnType<typeof accessTokenOf> => {
+    const { scope } = tokens;
+    const unsaid =
+      scope !== undefined &&
+      calls.scopes.includes(OFFLINE) &&
+      !splitScope(scope).includes(OFFLINE);
+    return accessTokenOf(
+      unsaid ? { ...tokens, scope: `${scope} ${OFFLINE}` } : tokens,
+      began,
+    );
+  };
+
+  /**
    * Trades for an access token in a flow where nobody approves. The step may be
    * repeated, so where nobody can say what came of the request it is asked again. A
    * refresh token beside the access token is of no use there, and is dropped.
@@ -403,7 +426,7 @@ export function providerCalls(calls: OAuthCalls) {
       throw new Error(`${step}: the provider gave no refresh token`);
     }
     return {
-      accessToken: accessTokenOf(tokens, began),
+      accessToken: renewableOf(tokens, began),
       refreshToken: tokens.refresh_token,
     };
   };
@@ -500,7 +523,7 @@ export function providerCalls(calls: OAuthCalls) {
     return {
       outcome: "refreshed",
       values: {
-        accessToken: accessTokenOf(tokens, said.began),
+        accessToken: renewableOf(tokens, said.began),
         // One that is not replaced goes on being good (RFC 6749, section 6).
         refreshToken: tokens.refresh_token ?? refreshToken,
       },

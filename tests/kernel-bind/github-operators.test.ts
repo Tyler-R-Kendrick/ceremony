@@ -222,6 +222,18 @@ for (const step of Object.keys(steps) as (keyof typeof steps)[]) {
     );
   });
 
+  test(`${step}: no rest is longer than a day`, async () => {
+    for (const headers of [
+      { "retry-after": "1798848000" },
+      { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "99999999999" },
+    ]) {
+      assert.deepEqual(await forbidden(headers), {
+        outcome: "rateLimited",
+        retryAfter: 24 * 60 * 60_000,
+      });
+    }
+  });
+
   test(`${step}: a rest that is over is not handed on`, async () => {
     for (const headers of [
       { "retry-after": "0" },
